@@ -21,6 +21,17 @@ money('1,000', 'EUR'); // throws SyntaxError
 
 If the text can have more decimals than the currency, pass `{ rounding }` (or `{ scale }`): parsing never rounds by default, so `money('1.005', 'EUR')` throws.
 
+### When bad text is expected
+
+To check a form field or a row of an import, call `tryMoney()` instead of wrapping `money()` in `try`/`catch`. It returns `undefined` where `money()` would refuse the amount or the currency, and still throws for bad options:
+
+```ts
+import { tryMoney } from '@ducatjs/money';
+
+tryMoney('12.34', 'EUR'); // → 12.34 EUR
+tryMoney('12,34', 'EUR'); // → undefined
+```
+
 ## Parse text formatted for a locale
 
 If the text has grouping, symbols or another locale's separators, import `@ducatjs/money/parse` and call `parse(text, currency, locale)`, for example `parse('1.234,50 €', 'EUR', 'de-DE')`. It takes the currency from its argument and never guesses it from the text. Group separators must be where the locale puts them: `parse('78.00', 'EUR', 'de-DE')` throws instead of becoming 7800.00. If you accept looser input, pass `{ lenient: true }`, which brings back the misreading strict parsing prevents (`1.5` in de-DE becomes 15.00); [Where money arithmetic goes wrong](../explanation/footguns.md#lenient-parsing-that-misreads-input) shows what lenient parsers do with junk.
@@ -45,7 +56,7 @@ If you only accept some currencies, pass `currencies`, which can include codes r
 
 ## Handle the errors
 
-Every parser throws a `SyntaxError` rather than guess. Catch it at the input boundary and ask the user again; don't retry with `lenient: true` silently, because `lenient` accepts any grouping.
+`money()`, `parse()` and `parseMoney()` throw a `SyntaxError` rather than guess. Catch it at the input boundary and ask the user again; don't retry with `lenient: true` silently, because `lenient` accepts any grouping.
 
 ## Related
 

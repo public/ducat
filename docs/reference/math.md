@@ -1,6 +1,6 @@
 # `@ducatjs/money/math`
 
-Averages, shares, integral division, trimming the scale, and exact arithmetic on ratios. **Installs:** `ratioOf`, `divideToIntegral`, `remainder` and `trimScale` on `Money`.
+Averages, shares, integral division, trimming and padding the scale, and exact arithmetic on ratios. **Installs:** `ratioOf`, `divideToIntegral`, `remainder`, `trimScale` and `fitScale` on `Money`.
 
 Related: [How to split and allocate amounts](../how-to/split-and-allocate.md) · [About exactness](../explanation/exactness.md)
 
@@ -50,7 +50,19 @@ What is left of `money` after taking `divisor` out a whole number of times, at t
 
 Method: `m.trimScale(minimumScale?)`.
 
-The same amount at the smallest scale that keeps it exact, but not below `minimumScale` (default: the currency's exponent). An amount at or below the minimum is returned unchanged; trimming never adds digits.
+The same amount at the smallest scale that keeps it exact, but not below `minimumScale` (default: the currency's exponent). An amount at or below the minimum is returned unchanged; trimming never adds digits (see `fitScale`).
+
+- **Throws:** `RangeError` for a minimum that isn't an integer from 0 to 1000.
+
+### fitScale
+
+`fitScale<C extends string>(money: Money<C>, minimumScale?: number): Money<C>`
+
+Method: `m.fitScale(minimumScale?)`.
+
+The same amount at the smallest exact scale that is at least `minimumScale` (default: the currency's exponent). It trims as `trimScale` does, and adds zeros to an amount below the minimum, so a price rounded to whole euros is 1500.00 EUR again. An amount already at that scale is returned unchanged.
+
+- **Throws:** as `trimScale`.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -62,6 +74,9 @@ money('9.99', 'EUR').divideToIntegral(money('2.50', 'EUR')); // → 3
 money('9.99', 'EUR').remainder(money('2.50', 'EUR')); // → 2.49 EUR
 money('-10', 'EUR').remainder(money('3', 'EUR')); // → -1.00 EUR
 money('1.2300', 'EUR', { scale: 4 }).trimScale(); // → 1.23 EUR
+money('1500', 'EUR', { scale: 0 }).trimScale(); // → 1500 EUR
+money('1500', 'EUR', { scale: 0 }).fitScale(); // → 1500.00 EUR
+money('1.5', 'EUR', { scale: 8 }).fitScale(); // → 1.50 EUR
 ```
 
 ## Functions on ratios

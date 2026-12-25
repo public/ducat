@@ -1,5 +1,6 @@
 // Aggregates, ratios and integral division between amounts: average, ratioOf, divideToIntegral,
-// remainder and trimScale, and exact arithmetic on Ratio values (ratioAdd, ratioCompare...).
+// remainder, trimScale and fitScale, and exact arithmetic on Ratio values (ratioAdd,
+// ratioCompare...).
 // Everything is exact; only `average` rounds, once, after an exact sum.
 import { currencyExponent } from './currency.js';
 import { checkScale, ratio, type Factor, type Ratio } from './decimal.js';
@@ -10,6 +11,7 @@ import {
   make,
   scaleUp,
   sum,
+  toScale,
   type Money,
   type MoneyOperand,
   type RoundingInput,
@@ -172,6 +174,17 @@ export function trimScale<C extends string>(money: Money<C>, minimumScale?: numb
     scale--;
   }
   return scale === money.scale ? money : make(money.currency, minor, scale);
+}
+
+/**
+ * The same amount at the smallest exact scale that is at least `minimumScale` (default: the
+ * currency's ISO exponent): `trimScale`, which also adds zeros. `1500 EUR` at scale 0 becomes
+ * `1500.00 EUR`, `1.50000000 EUR` becomes `1.50 EUR`, and `1.2345 EUR` stays as it is.
+ */
+export function fitScale<C extends string>(money: Money<C>, minimumScale?: number): Money<C> {
+  const minimum = minimumScale ?? currencyExponent(money.currency);
+  const trimmed = trimScale(money, minimum);
+  return trimmed.scale < minimum ? toScale(trimmed, minimum) : trimmed;
 }
 
 // ---------------------------------------------------------------------------------------------

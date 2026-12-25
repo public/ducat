@@ -42,6 +42,7 @@ describe('opt-in modules', () => {
       'divideToIntegral',
       'remainder',
       'trimScale',
+      'fitScale',
       'convert',
       'cashRound',
       'roundToIncrement',

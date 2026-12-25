@@ -8,6 +8,7 @@
 // (under vitest each hop is a getter call, which shows in the CodSpeed benchmarks).
 export {
   money,
+  tryMoney,
   fromMinor,
   zero,
   fromJSON,

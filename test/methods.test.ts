@@ -32,6 +32,7 @@ describe('Money methods', () => {
     // free functions that are not methods, on purpose (constructors, parsers, tables, types)
     const notMethods = new Set([
       'money',
+      'tryMoney',
       'fromMinor',
       'zero',
       'fromJSON',

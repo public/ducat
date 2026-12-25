@@ -197,3 +197,41 @@ fn math() -> Result {
     assert_eq!(eur("12.00").trim_scale(Some(0))?.to_string(), "12 EUR");
     Ok(())
 }
+
+#[test]
+fn fit_scale_trims_and_pads() -> Result {
+    let fitted =
+        |amount: &str, scale: u16, minimum: Option<u16>| -> std::result::Result<String, Error> {
+            Ok(
+                Money::<Eur>::parse_at(amount, scale, Rounding::Unnecessary)?
+                    .fit_scale(minimum)?
+                    .to_decimal(),
+            )
+        };
+    assert_eq!(fitted("1500", 0, None)?, "1500.00");
+    assert_eq!(fitted("-1.5", 8, None)?, "-1.50");
+    assert_eq!(fitted("0", 0, None)?, "0.00");
+    assert_eq!(fitted("1.2345", 4, None)?, "1.2345");
+    assert_eq!(fitted("1500", 2, Some(0))?, "1500");
+    assert_eq!(
+        fitted("90071992547409.91", 2, Some(8))?,
+        "90071992547409.91000000"
+    );
+    assert_eq!(
+        Money::<Jpy>::parse_at("1500.000", 3, Rounding::Unnecessary)?
+            .fit_scale(None)?
+            .to_decimal(),
+        "1500"
+    );
+    assert_eq!(
+        AnyMoney::from(Money::<Eur>::parse_at("1500", 0, Rounding::Unnecessary)?)
+            .fit_scale(None)?
+            .to_decimal(),
+        "1500.00"
+    );
+    assert!(matches!(
+        eur("1").fit_scale(Some(u16::MAX)),
+        Err(Error::InvalidScale)
+    ));
+    Ok(())
+}

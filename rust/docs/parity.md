@@ -116,6 +116,7 @@ The core: [`ducat`](../crates/ducat/src/lib.rs)'s [`Money<C>`](../crates/ducat/s
 | `isMoney` | — | not ported: by design (the type system: a value is a `Money<C>` or not) | |
 | `isMoneyIn` | `TryFrom<AnyMoney> for Money<C>` | not ported: by design (the type system) | |
 | `money` | `Money::parse_at`, `FromStr`, `from_f64`, `from_f64_at` (and `AnyMoney`'s) | same | strings at the exponent (`FromStr`) or a scale (`parse_at`), floats (`from_f64`, `from_f64_at`); a `bigint` of major units is `from_units(n, 0)?.to_scale(e, Rounding::Unnecessary)`. The same failures in ducat's order: `Syntax` (`SyntaxError`), `ExponentOutOfRange`, `InvalidScale`, `NotFinite` (`RangeError`), then `Rounding` before `TooManyDigits` for a float (`from_f64_at` checks the scale before the value, so NaN at a scale past `MAX_SCALE` is `InvalidScale`, and has no `TooManyDigits`, as ducat once a rounding is given); an unknown code fails when the `CurrencyCode` is parsed (`UnknownCurrency`) |
+| `tryMoney` | — | not ported: by design (every Rust constructor already returns a `Result`) | `.ok()` gives the `Option` |
 | `ratio` | `ducat::Ratio::new`, `Ratio`'s `FromStr`, `Ratio::div` | divergent: [a ratio string has one slash](design.md#parity-decisions) | `Ratio::new` takes two integers; two decimals are `"1.5/2"` or `Ratio::div`. `DivisionByZero` where ducat throws `RangeError`. ducat reads `"1/2/3"` as 1/(2/3) = 3/2 (it splits at the first slash and recurses), where Rust's `FromStr` refuses it with `Syntax` |
 | `sum` | `Sum` for `Money<C>`; `AnyMoney::try_sum` | divergent: [sums start at the currency's exponent](design.md#parity-decisions) | `Sum` for `Money<C>` and `AnyMoney::try_sum(items, currency)` (`Err(CurrencyMismatch)` where ducat throws); the currency is always known, so ducat's `RangeError` for an empty list without one can't happen. The result's scale is the largest of the items' *and the exponent*: one EUR item at scale 0 sums to scale 2 in Rust, scale 0 in ducat |
 | `zero` | `Money::zero`, `AnyMoney::zero` | same | at the exponent; ducat's `scale` argument is `from_units(0, scale)` (`Err(InvalidScale)` past `MAX_SCALE`) |
@@ -223,11 +224,13 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | TS | Rust | status | note |
 |---|---|---|---|
 | `Money#divideToIntegral` | `Money::divide_to_integral`, `AnyMoney::divide_to_integral` | same | an `Int`, truncated toward zero; `Err(DivisionByZero)` for a zero divisor, `Err(CurrencyMismatch)` on `AnyMoney` (ducat's `RangeError`, `CurrencyMismatchError`, currency checked first) |
+| `Money#fitScale` | `Money::fit_scale`, `AnyMoney::fit_scale` | same | the minimum and its errors as `Money#trimScale` |
 | `Money#ratioOf` | `Money::ratio_of`, `AnyMoney::ratio_of` | same | a reduced `Ratio`; `Err(DivisionByZero)`, `Err(CurrencyMismatch)` on `AnyMoney`, as `Money#divideToIntegral` |
 | `Money#remainder` | `Money::remainder`, `AnyMoney::remainder` | same | at the larger scale with the dividend's sign; errors as `Money#divideToIntegral` |
 | `Money#trimScale` | `Money::trim_scale`, `AnyMoney::trim_scale` | same | the minimum is an `Option<u16>` (`None` is the exponent, ducat's default): `Err(InvalidScale)` past `MAX_SCALE`, where ducat throws `RangeError`; the `u16` rules out negative and fractional minimums |
 | `average` | `Money::average`, `AnyMoney::average` | divergent: [no default rounding](design.md#decisions-made-while-building-milestone-1) | |
 | `divideToIntegral` | `Money::divide_to_integral`, `AnyMoney::divide_to_integral` | same | as `Money#divideToIntegral` |
+| `fitScale` | `Money::fit_scale`, `AnyMoney::fit_scale` | same | as `Money#fitScale` |
 | `ratioAdd` | `Ratio::add` | same | a method on `&Ratio`; there are no `Ratio` operators (`+`). ducat's functions take any `Factor`: parse a string to a `Ratio` first |
 | `ratioCompare` | `Ord` for `Ratio` | same | `Ordering`, ducat's −1, 0, 1 |
 | `ratioComplement` | `Ratio::complement` | same | `1 − self` |

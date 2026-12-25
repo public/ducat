@@ -9,6 +9,13 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- `tryMoney(amount, currency, options?)` is `money()` for input that may be bad: it returns
+  `undefined` for an invalid decimal string, a number `money()` refuses, too many decimals or an
+  unknown currency, and still throws for bad options, including a rounding mode that doesn't exist.
+  The core grows from 5.66 to 5.74 kB gzipped; a bundle that doesn't import it drops it.
+- `fitScale(money, minimumScale?)` and `Money#fitScale` in `/math` give the smallest exact scale
+  that is at least the minimum (default: the currency's exponent), so `1500 EUR` at scale 0 becomes
+  `1500.00 EUR`. `trimScale` still never adds digits. The Rust port has `Money::fit_scale` (#407).
 - A scale column for the Drizzle and Kysely minor-unit helpers, with the same `{ scale }` option
   and semantics as the Prisma helpers' `toMinorColumns` and `minorMoneyField`: Kysely's `setMoney`
   and `selectMoney` take `{ scale: 'amount_scale' }`, and Drizzle's `moneyMinor` takes

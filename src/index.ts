@@ -10,6 +10,7 @@ import './plugins/core.js';
 
 export {
   money,
+  tryMoney,
   fromMinor,
   zero,
   fromJSON,

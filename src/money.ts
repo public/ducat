@@ -412,6 +412,52 @@ export function money<C extends CurrencyInput>(
   throw new TypeError(`Invalid amount ${String(amount)}`);
 }
 
+/**
+ * `money()` for input that may be bad: `undefined` where it would refuse the amount or the currency
+ * (a string outside the decimal grammar, a number it refuses, too many decimals, an unknown code).
+ *
+ *     tryMoney('12.34', 'EUR') // 12.34 EUR
+ *     tryMoney('n/a', 'EUR')   // undefined
+ *
+ * Bad options are the caller's bug and throw as in `money()`, whatever the amount and currency are;
+ * so does a rounding mode that doesn't exist, which `money()` only notices when it has to round.
+ * An amount of another type (null, a boolean...) throws `money()`'s TypeError.
+ */
+export function tryMoney<C extends CurrencyInput>(
+  amount: string | number | bigint,
+  currency: C,
+  options?: MoneyOptions,
+): Money<C> | undefined {
+  // The options are checked first, outside the try, so their errors can't be taken for the
+  // amount's.
+  const scale = options?.scale;
+  if (scale !== undefined) {
+    checkScale(scale);
+  }
+  // Rounding a half is what makes the kernel look at the mode, and throw its own error.
+  const rounding = options?.rounding ?? 'unnecessary';
+  if (rounding !== 'unnecessary') {
+    divideAndRound(1, 2, rounding);
+  }
+  // Untyped input: money() would coerce it to a string, which can throw, or accept ['EUR'].
+  if (typeof currency !== 'string') {
+    return undefined;
+  }
+
+  try {
+    return money(amount, currency, options);
+  } catch (error) {
+    // With good options, money() throws these two only for what it was given: SyntaxError for the
+    // string, RangeError (RoundingError is one) for the currency, the number, its decimals or a
+    // size the engine can't hold. A stack already exhausted by the caller is a RangeError too, and
+    // there is no portable way to tell it apart.
+    if (error instanceof SyntaxError || error instanceof RangeError) {
+      return undefined;
+    }
+    throw error;
+  }
+}
+
 function fromScaled<C extends string>(
   currency: C,
   digits: number | bigint,

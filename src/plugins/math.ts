@@ -1,11 +1,12 @@
 /**
- * `@ducatjs/money/math`: averages, ratios between amounts, integral division and scale trimming.
+ * `@ducatjs/money/math`: averages, ratios between amounts, integral division, and trimming and
+ * padding the scale.
  * Importing this module adds the methods below; `average` is a plain function, like `sum`.
  */
 // every ISO 4217 code, as for every entry except /fn
 import './iso.js';
 import type { Ratio } from '../decimal.js';
-import { divideToIntegral, ratioOf, remainder, trimScale } from '../math.js';
+import { divideToIntegral, ratioOf, remainder, trimScale, fitScale } from '../math.js';
 import type { Money } from '../index.js';
 import { extendMoney, type MoneyOperand } from '../money.js';
 
@@ -21,6 +22,8 @@ declare module '../index.js' {
     remainder<O extends string = C>(divisor: MoneyOperand<C, O>): Money<C>;
     /** The smallest scale, not below `minimumScale` (default the ISO exponent), that is exact */
     trimScale(minimumScale?: number): Money<C>;
+    /** Like `trimScale`, but also adds zeros up to `minimumScale`: 1500 EUR becomes 1500.00 */
+    fitScale(minimumScale?: number): Money<C>;
   }
 }
 
@@ -34,6 +37,9 @@ extendMoney(
     },
     remainder(this: Money, divisor: Money) {
       return remainder(this, divisor);
+    },
+    fitScale(this: Money, minimumScale?: number) {
+      return fitScale(this, minimumScale);
     },
     trimScale(this: Money, minimumScale?: number) {
       return trimScale(this, minimumScale);

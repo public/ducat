@@ -56,6 +56,29 @@ money('1.005', 'EUR', { scale: 3 }); // → 1.005 EUR
 money(0.1 + 0.2, 'EUR'); // throws RoundingError
 ```
 
+### tryMoney
+
+`tryMoney<C extends CurrencyInput>(amount: string | number | bigint, currency: C, options?: MoneyOptions): Money<C> | undefined`
+
+`money()` for input that may be bad, such as a form field or a row of an import. It accepts what `money()` accepts, with the same result.
+
+- **Returns:** `undefined` for a string outside the grammar, a number `money()` refuses, too many decimals without `rounding`, or an unknown currency (a `currency` that is `null` or not a string counts as one).
+- **Throws:** what `money()` throws for a bad `scale` or `rounding`, whatever the amount and currency are; with a known currency, `TypeError` for an amount of another type, such as `null` (with an unknown one the result is `undefined`).
+
+Unlike `money()`, which only looks at the rounding mode when it has to round, `tryMoney()` throws for a mode that doesn't exist even when the amount needs no rounding.
+
+With `@ducatjs/money/fn` alone, a currency is known only once `@ducatjs/money/iso` (or `/iso/EUR`) is imported: forget that import and `tryMoney()` returns `undefined` for every amount, where `money()` throws an error naming it; `isCurrency(code)` tells the two cases apart.
+
+```ts
+import { tryMoney } from '@ducatjs/money';
+
+tryMoney('19.99', 'EUR'); // → 19.99 EUR
+tryMoney('n/a', 'EUR'); // → undefined
+tryMoney('1.005', 'EUR'); // → undefined
+tryMoney('1', 'EURO'); // → undefined
+tryMoney('1', 'EUR', { scale: -1 }); // throws RangeError
+```
+
 ### fromMinor
 
 `fromMinor<C extends CurrencyInput>(minor: number | bigint, currency: C, scale?: number): Money<C>`

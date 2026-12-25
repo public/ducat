@@ -60,7 +60,7 @@ money('1000', 'EUR').chunk(money('300', 'EUR')); // → [300.00 EUR, 300.00 EUR,
 
 ## Take an average, a share or a remainder
 
-`@ducatjs/money/math` has `average` (divides the exact sum by the count and rounds once), `ratioOf` (the exact share, as a `Ratio` that `multiply` and `allocate` accept), `divideToIntegral` and `remainder` (so `m = divisor × count + remainder` exactly), and `trimScale`:
+`@ducatjs/money/math` has `average` (divides the exact sum by the count and rounds once), `ratioOf` (the exact share, as a `Ratio` that `multiply` and `allocate` accept), `divideToIntegral` and `remainder` (so `m = divisor × count + remainder` exactly), `trimScale`, and `fitScale`, which also pads:
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -71,6 +71,7 @@ money('25', 'EUR').ratioOf(money('100', 'EUR')); // → { num: 1n, den: 4n, n: 1
 money('9.99', 'EUR').divideToIntegral(money('2.50', 'EUR')); // → 3
 money('9.99', 'EUR').remainder(money('2.50', 'EUR')); // → 2.49 EUR
 money('1.2300', 'EUR', { scale: 4 }).trimScale(); // → 1.23 EUR
+money('1500', 'EUR', { scale: 0 }).fitScale(); // → 1500.00 EUR
 ```
 
 ## Related

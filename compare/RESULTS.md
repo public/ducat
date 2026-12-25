@@ -354,7 +354,7 @@ Round-to-round range (min–max of the 5 round medians):
 | big.js | 6.8 KiB | 2.9 KiB | 6.7 KiB | 2.9 KiB |
 | dinero.js 1 | 10.1 KiB | 3.2 KiB | 10.0 KiB | 3.2 KiB |
 | monetra | 13.7 KiB | 4.5 KiB | 37.3 KiB | 11.2 KiB |
-| ducat | 12.2 KiB | 4.6 KiB | 15.0 KiB | 5.5 KiB |
+| ducat | 12.2 KiB | 4.6 KiB | 15.2 KiB | 5.6 KiB |
 | decimal.js-light | 13.5 KiB | 5.9 KiB | 13.5 KiB | 5.8 KiB |
 | money-math | 23.1 KiB | 8.3 KiB | 23.1 KiB | 8.3 KiB |
 | bignumber.js | 19.8 KiB | 8.5 KiB | 19.7 KiB | 8.5 KiB |
@@ -473,5 +473,5 @@ Legend: ✓ pass, ✗ wrong value returned silently, ~ accepted but lossy (see n
 | js-big-decimal | 9.3 KiB | 3.0 KiB | 9.2 KiB | 3.0 KiB |
 | ethers FixedNumber (import from 'ethers') | 8.5 KiB | 3.2 KiB | 376.4 KiB | 140.8 KiB |
 | ducat Fixed | 9.3 KiB | 3.5 KiB | 9.6 KiB | 3.5 KiB |
-| ducat Money | 12.2 KiB | 4.6 KiB | 15.0 KiB | 5.5 KiB |
+| ducat Money | 12.2 KiB | 4.6 KiB | 15.2 KiB | 5.6 KiB |
 | bigdecimal.js | 45.9 KiB | 11.6 KiB | 45.9 KiB | 11.6 KiB |

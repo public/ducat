@@ -94,6 +94,17 @@ impl Amount {
         Ok(Self { units, scale })
     }
 
+    /// The smallest exact scale that is at least `minimum`: [`Self::trim_scale`], then zeros up
+    /// to the minimum.
+    #[cfg(feature = "math")]
+    pub(crate) fn fit_scale(&self, minimum: u16) -> Result<Self, Error> {
+        let trimmed = self.trim_scale(minimum)?;
+        if trimmed.scale >= minimum {
+            return Ok(trimmed);
+        }
+        trimmed.rescale(minimum, Rounding::Unnecessary)
+    }
+
     pub(crate) fn rescale(&self, scale: u16, rounding: Rounding) -> Result<Self, Error> {
         let scale = check_scale(scale)?;
         if scale == self.scale {

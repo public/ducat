@@ -152,6 +152,18 @@ impl<C: Currency> Money<C> {
         let minimum = minimum_scale.unwrap_or_else(|| u16::from(C::CODE.exponent()));
         Ok(Self::from_amount(self.amount.trim_scale(minimum)?))
     }
+
+    /// The same amount at the smallest exact scale that is at least `minimum_scale` (default: the
+    /// currency's exponent): [`Money::trim_scale`], which also adds zeros. 1500 EUR at scale 0 is
+    /// 1500.00 EUR.
+    ///
+    /// # Errors
+    ///
+    /// As [`Money::trim_scale`].
+    pub fn fit_scale(&self, minimum_scale: Option<u16>) -> Result<Self, Error> {
+        let minimum = minimum_scale.unwrap_or_else(|| u16::from(C::CODE.exponent()));
+        Ok(Self::from_amount(self.amount.fit_scale(minimum)?))
+    }
 }
 
 impl AnyMoney {
@@ -215,6 +227,19 @@ impl AnyMoney {
         let minimum = minimum_scale.unwrap_or_else(|| u16::from(self.currency().exponent()));
         Ok(Self::from_parts(
             self.amount.trim_scale(minimum)?,
+            self.currency(),
+        ))
+    }
+
+    /// As [`Money::fit_scale`].
+    ///
+    /// # Errors
+    ///
+    /// As [`Money::fit_scale`].
+    pub fn fit_scale(&self, minimum_scale: Option<u16>) -> Result<Self, Error> {
+        let minimum = minimum_scale.unwrap_or_else(|| u16::from(self.currency().exponent()));
+        Ok(Self::from_parts(
+            self.amount.fit_scale(minimum)?,
             self.currency(),
         ))
     }
