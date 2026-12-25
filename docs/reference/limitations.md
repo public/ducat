@@ -13,7 +13,7 @@ Known gaps and limitations, as of this version.
 - **Withdrawn and non-ISO codes.** `@ducatjs/money/historic` covers the 54 withdrawn codes whose ISO minor units are sourced, plus CNH. Codes withdrawn before about 1995 whose exponents aren't sourced (ARY, CSK, ZRN…) and the SDR (XDR, which ISO lists without minor units, though Checkout.com accepts it) still need `defineCurrency`. The exponents come from OpenJDK's ISO-derived currency data, because ISO's List Three of withdrawn codes doesn't carry minor units. It gives withdrawal months, not days, and no replacement codes.
 - **Formatting gaps:**
   - No pluggable formatter for engines without Intl.
-  - `parse` is lenient about group sizes (it accepts `1,23,4.00` in en-US). It also doesn't check the currency symbol in the text against the `currency` argument.
+  - `parse` does not catch a long name of another currency (`12.50 US dollars`), a lowercase code or a sign Intl has for no currency; see [parse](parse.md).
 - **Not yet benchmarked:**
   - Browsers themselves; only their engines were tested via the jsvu shells.
   - Memory and GC pressure, which were reasoned about but not measured.

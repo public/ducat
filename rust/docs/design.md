@@ -144,11 +144,8 @@ generator checks), in the plural category CLDR 48's rules give (`src/cldr.rs`), 
 - **Checked against ducat:** every currency CLDR 48 or Node 24's `Intl.supportedValuesOf('currency')` names, plus
   unknown, lower-case and longer codes (315 codes), at 0, 1, 2, 21, 101, a million, two million, a million and one,
   three billion and four fractional amounts, in the seven languages: 28,189 amounts, compared with the built
-  `amountInWords` on Node 24 (ICU 78.3). All agree but the 13 of ITL in `it`: CLDR gives ITL there its own pattern
-  (`¤ #,##0.00`), and ICU puts its symbol before the name (`ITL un lire italiane e 00/100`); the crate writes
-  `un lire italiane e 00/100`, following TR35 as `ducat-format` does for names (milestone 6c), which leaves a
-  currency's own pattern and symbol out of the name form. That is a divergence from ducat's words: ducat's TypeScript
-  takes ICU's long name, garbled as in ducat#363, until [ducat#400](https://github.com/public/ducat/issues/400). `scripts/words-names-cases.mjs` writes the cases and
+  `amountInWords` on Node 24 (ICU 78.3). All agree: where ICU puts a currency's own pattern inside the long name
+  (ITL in `it`: `ITL un lire italiane`), ducat drops the symbol or code before the number ([ducat#400](https://github.com/public/ducat/issues/400)) and writes `un lire italiane`, as the crate does. `scripts/words-names-cases.mjs` writes the cases and
   `tests/it/names.rs`' ignored `matches_ducat_on_node` compares them (`data/cldr/README.md`); the test keeps a spread
   of them that runs every time.
 
@@ -183,7 +180,7 @@ ICU 78.3 carries CLDR 48, so the crate follows that release and ICU's shipped di
   en-NL, `1.234,50 euros` in en-AT); never the currency's own pattern or symbol, which ICU's code puts there and
   garbles at other scales (`KWD 1,234.56 Kuwaiti dinars7` on Node 24); ducat's TypeScript is to match (ducat#363).
 - **Conformance:** the core runner delegates `format.money`, `parse.money` and `parse.detect` to `ducat-format`'s own
-  spec test (8,388, 1,629 and 1,757 rows, all passing, the icu-overrides files included). Its proptests round-trip
+  spec test (8,388, 1,675 and 1,757 rows, all passing, the icu-overrides files included). Its proptests round-trip
   format and parse in every built locale and feed arbitrary tags, options, amounts and text to the public API.
 
 #### Coverage

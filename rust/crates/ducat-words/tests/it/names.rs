@@ -108,9 +108,9 @@ mod cldr {
     }
 
     #[test]
-    fn follows_tr35_where_icu_puts_the_currencys_own_pattern_first() {
+    fn writes_the_name_alone_where_cldr_gives_the_currency_its_own_pattern() {
         // CLDR gives ITL in it its own pattern, `¤ #,##0.00`; ICU writes its symbol before the
-        // name (`ITL un lire italiane e 00/100` on Node 24), as ducat-format declines to
+        // name, which ducat drops (#400)
         assert_eq!(
             words(100, 2, "ITL", &ITALIAN).unwrap(),
             "un lire italiane e 00/100"
@@ -158,11 +158,7 @@ mod cldr {
                 Err(Error::NoCurrencyNames) => expected.starts_with("RangeError"),
                 Err(_) => false,
             };
-            // ICU writes ITL's own symbol before its name in it (design.md); the crate doesn't
-            let documented = field("language") == "it"
-                && code == "ITL"
-                && got.as_deref().ok() == expected.strip_prefix("ITL\u{a0}");
-            if !same && !documented {
+            if !same {
                 differences.push(format!(
                     "{} {code} {units}: {expected:?}, got {got:?}",
                     field("language")

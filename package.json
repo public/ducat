@@ -485,7 +485,7 @@
     "vectors:check": "python3 scripts/gen-pydecimal-vectors.py --check && python3 scripts/gen-finance-vectors.py --check && python3 scripts/gen-exact-vectors.py --check && python3 scripts/gen-policy-math-vectors.py --check && python3 scripts/gen-currency-data-vectors.py --check && python3 scripts/gen-processor-vectors.py --check && python3 scripts/gen-rate-provider-vectors.py --check && python3 scripts/gen-rate-source-vectors.py --check && python3 scripts/gen-wire-vectors.py --check && python3 scripts/gen-money-json-vectors.py --check && python3 scripts/gen-format-vectors.py --check",
     "test:runtimes": "node scripts/smoke-runtimes.mjs",
     "gen": "node scripts/gen-currencies.mjs",
-    "gen:check": "node scripts/gen-currencies.mjs --check && node scripts/gen-kernel.mjs --verify",
+    "gen:check": "node scripts/gen-currencies.mjs --check && node scripts/gen-kernel.mjs --verify && node scripts/gen-rust-intl-currencies.mjs --check && node scripts/gen-rust-letters.mjs --check",
     "gen:kernel": "node scripts/gen-kernel.mjs",
     "gen:kernel:check": "node scripts/gen-kernel.mjs --check",
     "gen:fetch": "node scripts/gen-currencies.mjs --check --fetch",

@@ -57,7 +57,7 @@ const CASES_PER_AREA: Record<string, number> = {
   processors: 2372,
   wire: 790,
   format: 8388,
-  parse: 3386,
+  parse: 3432,
 };
 
 const schema = vectorSchema;

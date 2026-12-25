@@ -129,9 +129,6 @@ describe('parse: still strict', () => {
       ['xS/ 1,234.50', 'PEN', 'es-PE'],
       ['S/# 1,234.50', 'PEN', 'es-PE'],
       ['S/ 1,234.50 /', 'PEN', 'es-PE'],
-      // another currency's symbol isn't this one's
-      ['S/ 1,234.50', 'USD', 'es-PE'],
-      ['B/. 1,234.50', 'PEN', 'es-PA'],
       ['#1.00', 'USD', 'en-US'],
       ['US$ 1.00 *', 'USD', 'en-US'],
     ] as const) {
@@ -139,6 +136,13 @@ describe('parse: still strict', () => {
         new SyntaxError(`Cannot parse "${text}": unexpected characters`),
       );
     }
+    // another currency's symbol isn't this one's
+    expect(() => parse('B/. 1,234.50', 'PEN', 'es-PA')).toThrow(
+      new SyntaxError('Cannot parse "B/. 1,234.50": "B/." is not PEN'),
+    );
+    expect(() => parse('S/ 1,234.50', 'USD', 'es-PE')).toThrow(
+      new SyntaxError('Cannot parse "S/ 1,234.50": "S/" is not USD'),
+    );
   });
 
   it('a sign beside the name or symbol still makes it negative', () => {

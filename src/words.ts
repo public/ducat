@@ -87,17 +87,31 @@ function withCurrencyName(locale: string, currency: string, count: bigint, words
       );
     }
   });
+  const parts = format.formatToParts(count);
+  // ICU puts the currency's own pattern inside a long name for some currencies: a symbol or code
+  // beside the name (ITL in it, the euro in en-150, #363's family), before the number, or both
+  // parts before it (AED in en-DE). The name is then the last currency part: drop what stands
+  // before the number, and write the name after the number if it stood before it too. A name
+  // before the number (sw) is the only currency part and stays.
+  const names = parts.filter((part) => part.type === 'currency');
+  const isNumber = (part: Intl.NumberFormatPart) =>
+    part.type === 'integer' || part.type === 'group';
+  let isBefore = names.length > 1;
   let output = '';
   let isNumberWritten = false;
-  for (const part of format.formatToParts(count)) {
-    if (part.type === 'integer' || part.type === 'group') {
+  for (const part of parts) {
+    if (isNumber(part)) {
+      isBefore = false;
       if (!isNumberWritten) {
         output += words;
         isNumberWritten = true;
       }
-    } else {
+    } else if (!isBefore) {
       output += part.value;
     }
+  }
+  if (names.length > 1 && parts.indexOf(names[names.length - 1]!) < parts.findIndex(isNumber)) {
+    output += ` ${names[names.length - 1]!.value}`;
   }
   return output;
 }

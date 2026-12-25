@@ -3,6 +3,8 @@
 //! symbols (`Sc`), separators (`Z`), format characters (`Cf`) and letters. `core` has white space
 //! and `Alphabetic`; the rest are short, stable lists from the Unicode Character Database.
 
+use crate::not_letters::NOT_LETTERS;
+
 /// `Sc`, the currency symbols (Unicode 17).
 const CURRENCY_SYMBOLS: &[(u32, u32)] = &[
     (0x24, 0x24),
@@ -121,10 +123,25 @@ pub(crate) fn is_ignorable(ch: char) -> bool {
         || (is_separator(ch) && !matches!(ch, '\u{2028}' | '\u{2029}'))
 }
 
-/// A letter (`\p{L}`). `core`'s `Alphabetic` also takes some combining vowel signs and letter
-/// numbers; ducat's regular expression doesn't (spec/README.md does not depend on the difference).
+/// A letter (`\p{L}`), as ducat's regular expressions have it. `core`'s `Alphabetic` also takes
+/// combining vowel signs (Thai, Devanagari, Sinhala), letter numbers and a few other marks, which
+/// `NOT_LETTERS` lists (generated from Node's Unicode data, `scripts/gen-rust-letters.mjs`) and
+/// this takes away. Both lists follow their own Unicode version, so a `char` that Rust's Unicode
+/// knows and the table's doesn't (or the reverse) is judged by `is_alphabetic` alone.
 pub(crate) fn is_letter(ch: char) -> bool {
+    let code = u32::from(ch);
     ch.is_alphabetic()
+        && NOT_LETTERS
+            .binary_search_by(|&(first, last)| {
+                if code < first {
+                    core::cmp::Ordering::Greater
+                } else if code > last {
+                    core::cmp::Ordering::Less
+                } else {
+                    core::cmp::Ordering::Equal
+                }
+            })
+            .is_err()
 }
 
 /// The value of a decimal digit in the blocks parse reads (ducat's list): ASCII, Arabic-Indic,
@@ -148,11 +165,24 @@ mod tests {
 
     #[test]
     fn tables_are_sorted_and_disjoint() {
-        for table in [CURRENCY_SYMBOLS, FORMAT_CHARACTERS, SEPARATORS] {
+        for table in [
+            CURRENCY_SYMBOLS,
+            FORMAT_CHARACTERS,
+            SEPARATORS,
+            &NOT_LETTERS[..],
+        ] {
             for pair in table.windows(2) {
                 assert!(pair[0].0 <= pair[0].1 && pair[0].1 < pair[1].0, "{pair:?}");
             }
         }
+    }
+
+    #[test]
+    fn letters_are_not_marks() {
+        assert!(is_letter('A') && is_letter('ß') && is_letter('ก') && is_letter('र'));
+        // combining vowel signs and a letter number are Alphabetic, not letters
+        assert!(!is_letter('ิ') && !is_letter('ी') && !is_letter('\u{dd2}') && !is_letter('Ⅷ'));
+        assert!(!is_letter('1') && !is_letter('$') && !is_letter(' '));
     }
 
     #[test]

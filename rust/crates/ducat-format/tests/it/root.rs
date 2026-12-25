@@ -27,3 +27,40 @@ fn root_formats_and_parses_its_own_text() {
         text
     );
 }
+
+/// A build with no language still refuses another currency's code (the lists are built in, not
+/// read from English's data): `USD 12.50` as EUR, where `12.50 US dollars` and `ABC 12.50` pass.
+#[test]
+fn parse_refuses_another_currencys_code_in_every_build() {
+    let root = Locale::new("und").unwrap();
+    let eur = CurrencyCode::iso("EUR").unwrap();
+    let options = ParseOptions::new();
+    for text in [
+        "USD 12.50",
+        "12.50 USD.",
+        "$USD 12.50",
+        "DEM 12.50",
+        "XAU 12.50",
+    ] {
+        assert_eq!(
+            parse(text, eur, &root, &options),
+            Err(ducat_format::Error::Syntax(
+                ducat_format::SyntaxError::OtherCurrency
+            )),
+            "{text:?}"
+        );
+    }
+    for text in [
+        "EUR 12.50",
+        "€12.50",
+        "ABC 12.50",
+        "usd 12.50",
+        "12.50 US dollars",
+    ] {
+        assert_eq!(
+            parse(text, eur, &root, &options).unwrap().to_decimal(),
+            "12.50",
+            "{text:?}"
+        );
+    }
+}

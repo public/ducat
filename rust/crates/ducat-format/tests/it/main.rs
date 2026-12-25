@@ -33,6 +33,7 @@ mod locale;
     feature = "zh"
 ))]
 mod notation;
+mod other_currency;
 mod props;
 mod root;
 #[cfg(all(

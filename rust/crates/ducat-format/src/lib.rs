@@ -104,7 +104,9 @@ mod format;
 #[rustfmt::skip]
 #[allow(dead_code)]
 mod icu;
+mod intl_currencies;
 mod locale;
+mod not_letters;
 mod parse;
 mod pattern;
 mod plural;

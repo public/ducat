@@ -923,7 +923,7 @@ def money_at(text: str, currency: str, options: dict) -> str:
     return scaled(round_integer(units, options.get("rounding", "halfExpand")), scale)
 
 
-def parse_number(text: str, currency: str, tag: str, options: dict) -> str:
+def parse_number(text: str, currency: str, tag: str, options: dict, check_currency: bool = True) -> str:
     if not has_data(tag):
         raise Refused("range")
     decimal, group = separators(tag)
@@ -933,6 +933,9 @@ def parse_number(text: str, currency: str, tag: str, options: dict) -> str:
         raise Refused("syntax")
     first, last = digit_at[0], digit_at[-1]
     prefix, suffix = "".join(chars[:first]), "".join(chars[last + 1 :])
+    if check_currency:
+        for side in (prefix, suffix):
+            assert_no_other_currency(side, currency, tag)
     affix = prefix + suffix
     if not all(affix_allowed(ch) for ch in affix):
         raise Refused("syntax")
@@ -1008,6 +1011,146 @@ def meanings(piece: str, tag: str, options: dict) -> list:
     return []
 
 
+# The currencies Intl lists, whose symbols parse looks for in the text around the number
+# (docs/reference/parse.md): Intl.supportedValuesOf('currency') on Node 26 (ICU 78.3, CLDR 48),
+# 162 codes. It is neither ISO 4217's list (it has ANG BGN CUC HRK SLL XDR XSU ZWL, which ISO has
+# withdrawn or never listed, and lacks BOV CHE CHW CLF COU MXV USN UYI UYW VED XAD) nor CLDR's.
+INTL_CURRENCIES = (
+    "AED AFN ALL AMD ANG AOA ARS AUD AWG AZN BAM BBD BDT BGN BHD BIF BMD BND BOB BRL BSD BTN BWP BYN BZD CAD CDF CHF "
+    "CLP CNY COP CRC CUC CUP CVE CZK DJF DKK DOP DZD EGP ERN ETB EUR FJD FKP GBP GEL GHS GIP GMD GNF GTQ GYD HKD HNL "
+    "HRK HTG HUF IDR ILS INR IQD IRR ISK JMD JOD JPY KES KGS KHR KMF KPW KRW KWD KYD KZT LAK LBP LKR LRD LSL LYD MAD "
+    "MDL MGA MKD MMK MNT MOP MRU MUR MVR MWK MXN MYR MZN NAD NGN NIO NOK NPR NZD OMR PAB PEN PGK PHP PKR PLN PYG QAR "
+    "RON RSD RUB RWF SAR SBD SCR SDG SEK SGD SHP SLE SLL SOS SRD SSP STN SVC SYP SZL THB TJS TMT TND TOP TRY TTD TWD "
+    "TZS UAH UGX USD UYU UZS VES VND VUV WST XAF XCD XCG XDR XOF XPF XSU YER ZAR ZMW ZWG ZWL"
+).split()
+
+
+def currency_codes() -> set:
+    """The three-capital-letter codes parse takes for a currency: those CLDR's English names."""
+    return {code for code, entry in locale("en").currencies.items() if "displayName" in entry}
+
+
+def intl_symbol_table(tag: str) -> dict:
+    """A locale's symbols of the currencies Intl lists (a symbol that is just the code is a code)."""
+    key = ("intl", tag)
+    if key not in SYMBOL_TABLES:
+        loc = locale(tag)
+        table = {}
+        for code in INTL_CURRENCIES:
+            for display in ("symbol", "narrowSymbol"):
+                symbol = normalized(loc.symbol(code, display))
+                if symbol != code:
+                    table.setdefault(symbol, set()).add(code)
+        SYMBOL_TABLES[key] = table
+    return SYMBOL_TABLES[key]
+
+
+def own_texts(currency: str, tag: str) -> set:
+    """The text the locale writes for a currency besides the number: its symbol, narrow symbol and
+    long names in every plural form, each also without a leading symbol and a space."""
+    entry = locale(tag).currencies.get(currency, {})
+    found = {currency}
+    symbol = entry.get("symbol")
+    for key, value in entry.items():
+        if key in ("symbol", "symbol-alt-narrow") or key.startswith("displayName"):
+            found.add(value.strip())
+            if symbol is not None and value.startswith(symbol + " "):
+                found.add(value[len(symbol) :].strip())
+    return found
+
+
+def without_own_texts(side: str, currency: str, tag: str) -> str:
+    """The side with each of the currency's own texts that stands there as a whole (between the
+    side's ends, spaces, bidi marks or signs) replaced by a space, longest text first."""
+    boundary = lambda ch: ch == "" or is_space(ch) or unicodedata.category(ch) == "Cf" or ch in "()+-−"
+    for text in sorted(own_texts(currency, tag), key=len, reverse=True):
+        at = side.find(text)
+        while at >= 0:
+            end = at + len(text)
+            before = side[at - 1] if at > 0 else ""
+            after = side[end] if end < len(side) else ""
+            if boundary(before) and boundary(after):
+                side = side[:at] + " " + side[end:]
+                at = side.find(text, at + 1)
+            else:
+                at = side.find(text, at + 1)
+    return side
+
+
+def assert_no_other_currency(side: str, currency: str, tag: str) -> None:
+    """Refuses a side of the number that names another currency than `currency`: a code or a
+    symbol, which means a currency in the locale's own table, else in English's (`$` among several
+    meanings passes when `currency` is one). Two to four words, spaces left out, are tried as one
+    symbol first, the longest symbol winning ("$ US" in fr-CA is USD's), unless they lie inside
+    one of the currency's own texts. Then the currency's own texts are taken out, and a run
+    between signs is tried whole, then each word of it, then the capital codes and currency signs
+    inside a word; text that is no code or symbol is ignored."""
+
+    def named(piece: str, symbols_only: bool = False) -> bool:
+        if piece == "":
+            return False
+        if not symbols_only and re.fullmatch(r"[A-Z]{3}", piece):
+            found = {piece} if piece in currency_codes() else set()
+        else:
+            found = set()
+            for source in (tag, "en", "en-CA"):
+                found = intl_symbol_table(source).get(piece, set())
+                if found:
+                    break
+        if found and currency not in found:
+            raise Refused("syntax")
+        return bool(found)
+
+    own_words = [words for words in (split_words(text) for text in own_texts(currency, tag)) if len(words) > 1]
+    for run in re.split(r"[()+\-−]+", side):
+        words = split_words(run)
+        own = [
+            (at, at + len(text) - 1)
+            for text in own_words
+            for at in range(len(words) - len(text) + 1)
+            if words[at : at + len(text)] == text
+        ]
+        for start in range(len(words) - 1):
+            for end in range(start + 2, min(start + 4, len(words)) + 1):
+                if not any(first <= start and end - 1 <= last for first, last in own):
+                    named("".join(words[start:end]), True)
+    for run in re.split(r"[()+\-−]+", without_own_texts(side, currency, tag)):
+        if named(normalized(run)):
+            continue
+        for word in split_words(run):
+            if named(word):
+                continue
+            at = 0
+            while at < len(word):
+                if capital_code_at(word, at):
+                    named(word[at : at + 3])
+                    at += 3
+                else:
+                    if unicodedata.category(word[at]) == "Sc":
+                        named(word[at])
+                    at += 1
+
+
+def capital_code_at(word: str, at: int) -> bool:
+    """Three ASCII capitals at `at` that no letter (\\p{L}) stands beside."""
+    if not re.fullmatch(r"[A-Z]{3}", word[at : at + 3]):
+        return False
+    letter = lambda ch: unicodedata.category(ch)[0] == "L"
+    return not (at > 0 and letter(word[at - 1])) and not (at + 3 < len(word) and letter(word[at + 3]))
+
+
+def split_words(run: str) -> list:
+    """The run's words: split at spaces, separators and bidi marks."""
+    words, word = [], ""
+    for ch in run:
+        if is_space(ch) or unicodedata.category(ch) == "Cf":
+            words.append(word)
+            word = ""
+        else:
+            word += ch
+    return [word for word in words + [word] if word != ""]
+
+
 def parse_money(text: str, tag: str, options: dict) -> dict:
     if not has_data(tag):
         raise Refused("range")
@@ -1051,7 +1194,7 @@ def parse_money(text: str, tag: str, options: dict) -> dict:
     elif hint is not None and detected != hint:
         raise Refused("syntax")
     number_options = {key: value for key, value in options.items() if key in ("scale", "rounding", "lenient")}
-    return {"amount": parse_number(text, detected, tag, number_options), "currency": detected}
+    return {"amount": parse_number(text, detected, tag, number_options, False), "currency": detected}
 
 
 # --- rows ----------------------------------------------------------------------------------------
@@ -1487,6 +1630,52 @@ def parse_rows(tags: list, general: bool):
         ("1.50", "USD", "en-ZZ", None),
         ("1.50", "USD", "xx-YY", None),
         ("1,50", "EUR", "de", None),
+        ("12.50 USD", "EUR", "en-US", None),
+        ("DEM 12.50", "EUR", "en", None),
+        ("XAU 12.50", "EUR", "en", None),
+        ("BGN 12.50", "EUR", "en", None),
+        ("ALL 12.50", "EUR", "en-US", None),
+        ("12.50 USD.", "EUR", "en-US", None),
+        ("$USD 12.50", "EUR", "en-US", None),
+        ("12.50 USD", "EUR", "en-US", {"lenient": True}),
+        ("£12.50", "EUR", "en-GB", None),
+        ("(£12.50)", "EUR", "en-GB", None),
+        ("US$12,50", "EUR", "de-DE", None),
+        ("CA$12,50", "EUR", "de-DE", None),
+        ("$12,50", "TWD", "de-DE", None),
+        ("12K", "EUR", "en-US", None),
+        ("Rs 12.50", "INR", "en-IN", None),
+        ("C$12.50", "CAD", "en-US", None),
+        ("$12.50", "CAD", "en-US", None),
+        ("¥12.50", "CNY", "en", None),
+        ("kr 12,50", "SEK", "sv-SE", None),
+        ("USD$12.50", "USD", "en-US", None),
+        ("ABC 12.50", "EUR", "en", None),
+        ("XAD 12.50", "EUR", "en", None),
+        ("usd 12.50", "EUR", "en-US", None),
+        ("total 12.50", "EUR", "en-US", None),
+        ("12.50 US dollars", "EUR", "en-US", None),
+        ("₿12.50", "EUR", "en-US", None),
+        ("₿12.50", "EUR", "en", None),
+        ("12,50 DM", "EUR", "de-DE", None),
+        ("۱ فرانک CFA مرکز افریقا", "XAF", "fa", None),
+        ("\u200e−۱٬۲۳۴ فرانک CFA مرکز افریقا", "XAF", "fa-AF", None),
+        ("มีUSD 12.50", "EUR", "th", None),
+        ("12.50 USDิ", "EUR", "th", None),
+        ("रूUSD 12.50", "EUR", "hi", None),
+        ("12.50 DEMी", "INR", "hi", None),
+        ("1.00 Moldovan lei", "MDL", "en", None),
+        ("US D x 12.50", "EUR", "en-US", None),
+        ("12,50 $\u00a0US", "CAD", "fr-CA", None),
+        ("12,50 $\u00a0US", "USD", "fr-CA", None),
+        ("12,50 $\u00a0AU", "USD", "fr-CA", None),
+        ("12,50 $\u00a0AU", "CAD", "fr-CA", None),
+        ("12,50 $\u00a0US environ", "CAD", "fr-CA", None),
+        ("12,50 $\u00a0US environ", "USD", "fr-CA", None),
+        ("environ 12,50 $\u00a0HK", "CAD", "fr-CA", None),
+        ("12,50 $", "CAD", "fr-CA", None),
+        ("12,50 $", "USD", "fr-CA", None),
+        ("12,50 $\u00a0CA", "USD", "fr-CA", None),
     ]:
         parse.append(parse_row(text, currency, tag, options))
     for text, tag, options in [

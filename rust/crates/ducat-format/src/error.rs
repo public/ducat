@@ -32,6 +32,9 @@ pub enum SyntaxError {
     NoCurrency,
     /// The text names another currency than the `hint`.
     NotTheHint,
+    /// [`parse()`](crate::parse): a currency code or symbol around the number that means another
+    /// currency than the one asked for.
+    OtherCurrency,
 }
 
 impl SyntaxError {
@@ -48,6 +51,7 @@ impl SyntaxError {
             Self::TwoCurrencies => "two different currencies",
             Self::NoCurrency => "no currency in the text",
             Self::NotTheHint => "another currency than the hint",
+            Self::OtherCurrency => "a code or symbol of another currency than the one asked for",
         }
     }
 }

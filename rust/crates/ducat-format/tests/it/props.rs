@@ -17,8 +17,8 @@ use crate::common::budget::{self, Worst};
 /// The most one call may take, a generous bound for the work the limits allow.
 const SLOW: Duration = Duration::from_secs(2);
 
-const CURRENCIES: [&str; 10] = [
-    "USD", "EUR", "JPY", "KWD", "CHF", "INR", "GBP", "CLF", "BHD", "XOF",
+const CURRENCIES: [&str; 11] = [
+    "USD", "EUR", "JPY", "KWD", "CHF", "INR", "GBP", "CLF", "BHD", "XOF", "XAF",
 ];
 
 fn built() -> Vec<&'static str> {
@@ -88,6 +88,13 @@ fn text() -> impl Strategy<Value = String> {
         Just("US$".to_owned()),
         Just("$".to_owned()),
         Just("EUR".to_owned()),
+        Just("USD".to_owned()),
+        Just("DEM".to_owned()),
+        Just("£".to_owned()),
+        Just("A$".to_owned()),
+        Just("лв.".to_owned()),
+        Just(" ".to_owned()),
+        "[A-Z]{3,4}",
         Just("kr".to_owned()),
         Just("F CFA".to_owned()),
         any::<char>().prop_map(String::from),
@@ -434,7 +441,7 @@ fn reads_its_own_symbols_and_names() {
 }
 
 /// Still strict: the currency's text counts only as a whole and only the expected currency's,
-/// and a sign outside it still counts.
+/// and a sign outside it still counts. PEN's symbol as USD names another currency.
 #[cfg(all(feature = "es", feature = "en"))]
 #[test]
 fn takes_its_own_text_only_as_a_whole() {
@@ -460,7 +467,7 @@ fn takes_its_own_text_only_as_a_whole() {
     let usd = CurrencyCode::iso("USD").unwrap();
     assert_eq!(
         read("S/ 1,234.50", usd, &peru),
-        Err(Error::Syntax(SyntaxError::UnexpectedCharacters))
+        Err(Error::Syntax(SyntaxError::OtherCurrency))
     );
     assert_eq!(
         read("-S/ 1,234.50", pen, &peru).unwrap().to_decimal(),

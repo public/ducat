@@ -20,6 +20,17 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Changed
 
+- **Visible change:** `parse` throws `SyntaxError` when a code or symbol in the text means another
+  currency than the `currency` argument: `parse('£12.50', 'EUR', 'en-GB')`, `parse('USD 12.50',
+  'EUR', 'en-GB')` and `parse('$12.50', 'EUR', 'en-US')` read 12.50 EUR before. A shared symbol
+  (`$`, `kr`) passes when the currency is one of its meanings in the locale, so
+  `parse('$12.50', 'USDC', 'en-US')` now throws: read it with `parseMoney` and `symbols`. Words that
+  are a code or symbol (`ALL`, `12K`) count, and so do notations Intl gives to other currencies
+  only: `Rs 12.50` as INR in en-IN and `C$12.50` as CAD in en-US now throw; read them with
+  `parseMoney` and `symbols: { Rs: 'INR' }` or `{ 'C$': 'CAD' }`. `lenient` does not relax this. The longest symbol
+  wins: `12,50 $ US` (fr-CA's USD) as CAD throws, though `$` alone is CAD's. `parseMoney` is
+  unchanged. `/parse` grows by 0.56 KiB gzipped and the `/fn` and `/all` ceilings by 0.6 and 0.5
+  KiB, for Intl's currency names and symbol tables (#326).
 - **Breaking (0.5):** times in rate metadata and lookups are read strictly, matching the Rust port:
   `YYYY-MM-DD` must be a real calendar day, and an instant must be
   `YYYY-MM-DDTHH:MM[:SS[.sss]]` followed by `Z` or `±HH:MM` (one to three fraction digits, a real
@@ -33,6 +44,10 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Fixed
 
+- `amountInWords` no longer writes the currency's code or symbol before the number when ICU puts the
+  currency's own pattern inside its long name: ITL in Italian read `ITL un lire italiane` and now
+  reads `un lire italiane`, as the Rust port does. A name that stands before the number (sw) stays
+  (#400). `/words` grows by 0.06 KiB gzipped for it, and the `/fn` and `/all` ceilings by 0.1 KiB.
 - `adyenRate` refuses a Creation Date that isn't a real wall-clock time (such as
   `2026-02-30 14:00:00` or `2026-11-06 25:00:00`) with a `RangeError` naming it, with and without
   an account `timeZone` or TimeZone label; it no longer rolls the day over or throws an unrelated
@@ -62,6 +77,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Repository
 
+- ducat-format: `parse` refuses a code or symbol of another currency than its argument, as ducat's
+  `parse` does (`SyntaxError::OtherCurrency`); `parse_money` is not held to it. The lists of codes
+  are built in (`scripts/gen-rust-intl-currencies.mjs`); spec vectors for it. `\p{L}` letters are
+  now the same in both: a code beside a combining mark (`มีUSD 12.50`) is seen, and a mark in the
+  affix is refused, as in ducat (`scripts/gen-rust-letters.mjs`).
 - ducat-format: some `FormatOptions` combinations that returned `InvalidOptions` now format, as
   Intl does (fraction digits beside significant digits under `roundingPriority` auto;
   `roundingIncrement` 1 beside significant digits).

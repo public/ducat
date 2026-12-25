@@ -6,6 +6,7 @@ use alloc::vec::Vec;
 
 use ducat::{AnyMoney, CurrencyCode, Rounding};
 
+use crate::intl_currencies::{NAMED_CODES, SYMBOL_CODES};
 use crate::locale::Locale;
 use crate::pattern;
 use crate::tables::Numbers;
@@ -224,6 +225,205 @@ fn without_own_texts(side: &str, texts: &[String]) -> String {
     out
 }
 
+/// Whether one side of the number is empty, or just the currency's symbol or code with spaces,
+/// signs and separators around it: nothing to look up then.
+fn is_plain_affix(side: &str, code: &str, symbol: &str) -> bool {
+    let text = side.trim_matches(|ch: char| {
+        unicode::is_space(ch)
+            || unicode::is_format(ch)
+            || matches!(ch, '(' | ')' | '+' | '-' | '−' | '.' | ',' | '٫')
+    });
+    text.is_empty() || ((text == code || text == symbol.trim()) && !text.contains(['-', '−', '(']))
+}
+
+/// Whether `Intl` names `code` as a currency in English (`USD`, `XAU`, `DEM`; not `ABC`): the
+/// codes `parse` takes for a currency's.
+fn named_code(code: &str) -> Option<&'static str> {
+    NAMED_CODES
+        .split_ascii_whitespace()
+        .find(|&known| known == code)
+}
+
+/// The check of [`parse()`]: the text around the number may not name another currency. It holds
+/// the symbol tables of the locale, then English's (US$, CA$, A$), each built on first use from
+/// the currencies `Intl` has symbols for.
+struct OtherCurrencies<'a> {
+    locale: &'a Locale,
+    /// The locale's table, then English's, as far as the build has them: (symbol, code) pairs.
+    tables: Vec<Vec<(String, &'static str)>>,
+    english: Option<Vec<Locale>>,
+}
+
+impl<'a> OtherCurrencies<'a> {
+    const fn new(locale: &'a Locale) -> Self {
+        Self {
+            locale,
+            tables: Vec::new(),
+            english: None,
+        }
+    }
+
+    /// The table of one source: each symbol and narrow symbol of the currencies `Intl` lists,
+    /// without spaces and bidi marks, but a symbol that is just the code (it is read as a code).
+    fn table(source: &Locale) -> Vec<(String, &'static str)> {
+        let mut table = Vec::new();
+        for code in SYMBOL_CODES.split_ascii_whitespace() {
+            for narrow in [false, true] {
+                let symbol = normalized(crate::currency_symbol(code, source, narrow));
+                if !symbol.is_empty() && symbol != code {
+                    table.push((symbol, code));
+                }
+            }
+        }
+        table
+    }
+
+    /// The currencies a symbol means: in the locale's own table first, then in English's; the
+    /// first table that knows it wins.
+    fn symbol_meanings(&mut self, piece: &str) -> Vec<&'static str> {
+        if self.tables.is_empty() {
+            self.tables.push(Self::table(self.locale));
+        }
+        let mut index = 0;
+        loop {
+            let found: Vec<&'static str> = self.tables[index]
+                .iter()
+                .filter(|(symbol, _)| symbol == piece)
+                .map(|&(_, code)| code)
+                .collect();
+            if !found.is_empty() {
+                return found;
+            }
+            index += 1;
+            if index == self.tables.len() {
+                let english = self.english.get_or_insert_with(|| {
+                    ["en", "en-CA"]
+                        .into_iter()
+                        .filter_map(|tag| Locale::new(tag).ok())
+                        .filter(Locale::has_data)
+                        .collect()
+                });
+                match english.get(index - 1) {
+                    Some(source) => {
+                        let table = Self::table(source);
+                        self.tables.push(table);
+                    }
+                    None => return Vec::new(),
+                }
+            }
+        }
+    }
+
+    /// Whether `piece` is a currency's code or symbol; an error if it isn't `currency`'s.
+    fn is_named(&mut self, piece: &str, currency: &str) -> Result<bool, Error> {
+        if piece.is_empty() {
+            return Ok(false);
+        }
+        let is_capitals = piece.len() == 3 && piece.bytes().all(|byte| byte.is_ascii_uppercase());
+        let named = if is_capitals {
+            named_code(piece).into_iter().collect()
+        } else {
+            self.symbol_meanings(piece)
+        };
+        if !named.is_empty() && !named.contains(&currency) {
+            return Err(Error::Syntax(SyntaxError::OtherCurrency));
+        }
+        Ok(!named.is_empty())
+    }
+
+    /// Fails if some two to four words of `side` are, with the spaces left out, a symbol that the
+    /// tables give to other currencies only, though the currency's own text may be part of it
+    /// (fr-CA writes USD `$ US`, and `$` alone is CAD's): the longest symbol wins.
+    fn assert_no_longer(
+        &mut self,
+        side: &str,
+        currency: &str,
+        texts: &[String],
+    ) -> Result<(), Error> {
+        let is_sign = |ch: char| matches!(ch, '(' | ')' | '+' | '-' | '−');
+        let split = |text: &str| -> Vec<String> {
+            text.split(|ch: char| unicode::is_space(ch) || unicode::is_format(ch))
+                .filter(|word| !word.is_empty())
+                .map(String::from)
+                .collect()
+        };
+        let own_words: Vec<Vec<String>> = texts
+            .iter()
+            .map(|text| split(text))
+            .filter(|own| own.len() > 1)
+            .collect();
+        for run in side.split(is_sign) {
+            let words = split(run);
+            // where the currency's own texts of several words stand in the run, whole
+            let mut own: Vec<(usize, usize)> = Vec::new();
+            for text in &own_words {
+                for at in 0..(words.len() + 1).saturating_sub(text.len()) {
+                    if words[at..at + text.len()] == text[..] {
+                        own.push((at, at + text.len() - 1));
+                    }
+                }
+            }
+            for from in 0..words.len().saturating_sub(1) {
+                let mut joined = words[from].clone();
+                for (to, word) in words.iter().enumerate().take(from + 4).skip(from + 1) {
+                    joined.push_str(word);
+                    // a run inside one of the currency's own texts is not foreign, even if part
+                    // of it is another currency's symbol (XAF's Persian name begins with XOF's)
+                    if own.iter().any(|&(start, end)| start <= from && to <= end) {
+                        continue;
+                    }
+                    let found = self.symbol_meanings(&joined);
+                    if !found.is_empty() && !found.contains(&currency) {
+                        return Err(Error::Syntax(SyntaxError::OtherCurrency));
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Fails if `side` of the number names a currency other than `currency`: a code or a symbol
+    /// (`$` passes for any currency that uses it). A run between signs is tried whole, then each
+    /// word of it, then the capital codes and the currency signs inside a word (`$USD`, `USD.`).
+    fn assert_none(&mut self, side: &str, currency: &str) -> Result<(), Error> {
+        let is_sign = |ch: char| matches!(ch, '(' | ')' | '+' | '-' | '−');
+        for run in side.split(is_sign) {
+            if self.is_named(&normalized(run), currency)? {
+                continue;
+            }
+            for word in run.split(|ch: char| unicode::is_space(ch) || unicode::is_format(ch)) {
+                if self.is_named(word, currency)? {
+                    continue;
+                }
+                let chars: Vec<(usize, char)> = word.char_indices().collect();
+                let mut at = 0;
+                while at < chars.len() {
+                    let (start, ch) = chars[at];
+                    let is_code = ch.is_ascii_uppercase()
+                        && (at == 0 || !unicode::is_letter(chars[at - 1].1))
+                        && chars.get(at + 1..at + 3).is_some_and(|rest| {
+                            rest.iter().all(|&(_, next)| next.is_ascii_uppercase())
+                        })
+                        && chars
+                            .get(at + 3)
+                            .is_none_or(|&(_, next)| !unicode::is_letter(next));
+                    if is_code {
+                        let end = chars.get(at + 3).map_or(word.len(), |&(end, _)| end);
+                        self.is_named(&word[start..end], currency)?;
+                        at += 3;
+                    } else if unicode::is_currency_symbol(ch) {
+                        self.is_named(&word[start..start + ch.len_utf8()], currency)?;
+                        at += 1;
+                    } else {
+                        at += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
 /// Reads a locale-formatted amount in `currency`: ducat's `parse`. Currency symbols and codes,
 /// spaces and bidi marks around the number are ignored (the currency is the argument, never
 /// guessed from the text); a minus sign (ASCII or U+2212) or parentheses in them make it
@@ -234,9 +434,25 @@ fn without_own_texts(side: &str, texts: &[String]) -> String {
 /// before the decimal separator, and one decimal separator are allowed. Group separators must be
 /// where the locale puts them, unless `lenient`.
 ///
+/// A currency code or symbol in the text that means another currency than `currency` is an error
+/// (`£12.50` as EUR, `12.50 USD`, `$12,50` as TWD in de-DE); `lenient` doesn't relax that. A code
+/// is three capital letters that `Intl` has an English name for (`USD`, `DEM`, `XAU`, not `ABC`),
+/// a symbol one the locale's own table has for a currency `Intl` lists (else English's, in a build
+/// with the `en` feature: `US$`, `CA$`), and one several currencies share (`$`, `kr`) passes when
+/// `currency` is one of them. Words, lower-case codes, long currency names and signs no currency
+/// has (`₿`) aren't checked. The longest symbol wins: two to four words, spaces left out, that
+/// are a symbol of other currencies only (`$ US` in fr-CA is USD's, `$` alone CAD's) are refused,
+/// unless they lie inside one of the currency's own texts (XAF's Persian name begins with XOF's
+/// symbol), and a symbol Intl doesn't have (`$ CA` in fr-CA) is not looked for. The lists of codes are built in, from `Intl` on Node 26 (ICU 78.3),
+/// so a build without `en` differs from ducat only in English's symbols: `US$` and `CA$` are
+/// then known only where the locale's own table has them (de-DE's `$` is the dollar, so
+/// `US$12,50` as EUR is refused through it all the same), and a text with only such a symbol is
+/// read.
+///
 /// # Errors
 ///
-/// [`Error::Syntax`] for text that isn't an amount; [`Error::NoLocaleData`] for a locale the
+/// [`Error::Syntax`] for text that isn't an amount, or that names another currency
+/// ([`SyntaxError::OtherCurrency`]); [`Error::NoLocaleData`] for a locale the
 /// build has no data for; [`Error::InputTooLong`]; [`Error::Money`] with
 /// [`ducat::Error::Rounding`] for more decimals than the scale without `rounding`.
 pub fn parse(
@@ -244,6 +460,19 @@ pub fn parse(
     currency: CurrencyCode,
     locale: &Locale,
     options: &ParseOptions,
+) -> Result<AnyMoney, Error> {
+    parse_text(input, currency, locale, options, true)
+}
+
+/// [`parse()`]; `parse_money` has settled the currency from the text already and reads it
+/// unchecked (`check_currency` false: the caller's `symbols` and `currencies` may give a code or
+/// symbol a meaning the check doesn't know).
+fn parse_text(
+    input: &str,
+    currency: CurrencyCode,
+    locale: &Locale,
+    options: &ParseOptions,
+    check_currency: bool,
 ) -> Result<AnyMoney, Error> {
     require_data(locale, input)?;
     let currency_format = CurrencyFormat::of(locale, currency.as_str());
@@ -254,21 +483,34 @@ pub fn parse(
     let mut suffix: String = chars[last + 1..].iter().collect();
     // The currency's own code, symbol or name, as the locale writes it, stands for itself as a
     // whole and adds no sign: PEN's "S/" in es-PE, "(UF)" in CLF's English name. Looked up only
-    // for affixes with a sign or a character the class doesn't take, as ducat does since ducat#364.
-    let is_sign = |ch: char| matches!(ch, '-' | '−' | '(');
-    if !prefix
-        .chars()
-        .chain(suffix.chars())
-        .all(|ch| is_affix(ch) && !is_sign(ch))
+    // for affixes that are not just that symbol or code with spaces and signs around it (every
+    // plain "€12.50" skips it), and then the text left is checked for another currency's code or
+    // symbol.
+    let own_symbol = crate::currency_symbol(currency.as_str(), locale, false);
+    if !is_plain_affix(&prefix, currency.as_str(), own_symbol)
+        || !is_plain_affix(&suffix, currency.as_str(), own_symbol)
+        || !prefix.chars().chain(suffix.chars()).all(is_affix)
     {
         let texts = own_texts(locale, currency.as_str());
+        let mut others = OtherCurrencies::new(locale);
+        if check_currency {
+            others.assert_no_longer(&prefix, currency.as_str(), &texts)?;
+            others.assert_no_longer(&suffix, currency.as_str(), &texts)?;
+        }
         prefix = without_own_texts(&prefix, &texts);
         suffix = without_own_texts(&suffix, &texts);
+        if check_currency {
+            others.assert_none(&prefix, currency.as_str())?;
+            others.assert_none(&suffix, currency.as_str())?;
+        }
     }
     if !prefix.chars().chain(suffix.chars()).all(is_affix) {
         return Err(Error::Syntax(SyntaxError::UnexpectedCharacters));
     }
-    let negative = prefix.chars().chain(suffix.chars()).any(is_sign);
+    let negative = prefix
+        .chars()
+        .chain(suffix.chars())
+        .any(|ch| matches!(ch, '-' | '−' | '('));
     let group_char = {
         let mut group_chars = group.chars();
         match (group_chars.next(), group_chars.next()) {
@@ -501,5 +743,77 @@ pub fn parse_money(
         rounding: options.rounding,
         lenient: options.lenient,
     };
-    parse(input, currency, locale, &number_options)
+    parse_text(input, currency, locale, &number_options, false)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The lists are what `scripts/gen-rust-intl-currencies.mjs` wrote: sorted, no repeats.
+    #[test]
+    fn the_lists_are_sorted_codes() {
+        for list in [SYMBOL_CODES, NAMED_CODES] {
+            let codes: Vec<&str> = list.split_ascii_whitespace().collect();
+            assert!(codes.windows(2).all(|pair| pair[0] < pair[1]));
+            assert!(
+                codes
+                    .iter()
+                    .all(|code| code.len() == 3
+                        && code.bytes().all(|byte| byte.is_ascii_uppercase()))
+            );
+        }
+        assert_eq!(SYMBOL_CODES.split_ascii_whitespace().count(), 162);
+        assert_eq!(NAMED_CODES.split_ascii_whitespace().count(), 307);
+    }
+
+    /// `Intl`'s currencies are not ISO 4217's: where they differ, the symbols `parse` looks for are
+    /// `Intl`'s, so `лв.` is BGN's in bg and `kn` HRK's in hr, where ISO has dropped both.
+    #[test]
+    fn the_symbol_list_is_intls_not_isos() {
+        let iso: Vec<String> = CurrencyCode::iso_codes()
+            .map(|code| String::from(code.as_str()))
+            .collect();
+        let intl: Vec<&str> = SYMBOL_CODES.split_ascii_whitespace().collect();
+        let only_intl: Vec<&str> = intl
+            .iter()
+            .copied()
+            .filter(|code| !iso.iter().any(|known| known == code))
+            .collect();
+        let only_iso: Vec<&str> = iso
+            .iter()
+            .map(String::as_str)
+            .filter(|code| !intl.contains(code))
+            .collect();
+        assert_eq!(
+            only_intl,
+            ["ANG", "BGN", "CUC", "HRK", "SLL", "XDR", "XSU", "ZWL"]
+        );
+        assert_eq!(
+            only_iso,
+            [
+                "BOV", "CHE", "CHW", "CLF", "COU", "MXV", "USN", "UYI", "UYW", "VED", "XAD"
+            ]
+        );
+    }
+
+    /// A code is one `Intl` has an English name for: those of CLDR 48's English, which is what
+    /// the build's `en` data holds (`Intl` and CLDR 48 agree on every code).
+    #[cfg(feature = "en")]
+    #[test]
+    fn named_codes_are_the_codes_english_names() {
+        let english = Locale::new("en").unwrap();
+        for a in b'A'..=b'Z' {
+            for b in b'A'..=b'Z' {
+                for c in b'A'..=b'Z' {
+                    let code = String::from_utf8(alloc::vec![a, b, c]).unwrap();
+                    assert_eq!(
+                        crate::currency_name(&code, &english).is_some(),
+                        named_code(&code).is_some(),
+                        "{code}"
+                    );
+                }
+            }
+        }
+    }
 }

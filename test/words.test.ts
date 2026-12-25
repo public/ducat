@@ -256,3 +256,30 @@ describe('caller-supplied rules', () => {
     expect(spellOut(5, rules(small), '%s0')).toBe('x'.repeat(4096));
   });
 });
+
+// ICU puts a currency's own pattern inside its long name for some currencies: a symbol or code
+// before the number. The name stays, the extra text goes (#400); a name that stands before the
+// number in its locale stays where it is.
+describe('amountInWords: currency names with their own pattern', () => {
+  it('writes ITL in Italian without its code', () => {
+    defineCurrency('ITL', 2);
+    expect(amountInWords(money('1', 'ITL'), italian)).toBe('un lire italiane e 00/100');
+    expect(amountInWords(money('2', 'ITL'), italian)).not.toContain('ITL');
+  });
+
+  it('drops the symbol before the number in en-150 and tr', () => {
+    const rules = (locale: string): SpelloutRules => ({ ...english, locale });
+    expect(amountInWords(money('1', 'EUR'), rules('en-150'))).toBe('one euro and 00/100');
+    expect(amountInWords(money('1', 'TRY'), rules('tr'))).toBe('one Türk lirası ve 00/100');
+    // both currency parts stand before the number in en-DE: the name is the last
+    expect(amountInWords(money('1', 'AED'), rules('en-DE'))).toBe('one UAE dirham and 00/100');
+    expect(amountInWords(money('2', 'AED'), rules('en-DE'))).toBe('two UAE dirhams and 00/100');
+  });
+
+  it('keeps a name that stands before the number', () => {
+    const swahili: SpelloutRules = { locale: 'sw', rules: '%a:\n0: mbili;\n2: mbili;' };
+    expect(amountInWords(money('2', 'AED'), swahili, { ruleSet: '%a' })).toBe(
+      'dirham za Falme za Kiarabu mbili na 00/100',
+    );
+  });
+});

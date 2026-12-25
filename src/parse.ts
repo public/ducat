@@ -4,6 +4,8 @@ import { money, type CurrencyInput, type Money, type MoneyOptions } from './mone
 interface Symbols {
   group: string;
   decimal: string;
+  /** The symbol `format()` writes for the currency here, if it has one. */
+  symbol: string | undefined;
   /** The locale's group sizes, looked up the first time a group separator is seen. */
   groupSizes?: readonly GroupSizes[];
 }
@@ -26,6 +28,7 @@ function symbols(locale: string | undefined, currency: string): Symbols {
     found = {
       group: parts.find((part) => part.type === 'group')?.value ?? ',',
       decimal: parts.find((part) => part.type === 'decimal')?.value ?? '.',
+      symbol: parts.find((part) => part.type === 'currency')?.value.trim(),
     };
     if (symCache.size > 256) {
       symCache.clear();
@@ -150,6 +153,133 @@ function ownTexts(locale: string | undefined, currency: string): readonly string
   return texts;
 }
 
+const AFFIX_PADDING = /^[\s\p{Z}\p{Cf}()+\-−.,٫]+|[\s\p{Z}\p{Cf}()+\-−.,٫]+$/gu;
+
+/**
+ * Whether one side of the number is empty, or just the currency's symbol or code with spaces,
+ * signs and separators around it: nothing to look up then, which is every plain "€12.50".
+ */
+function isPlainAffix(side: string, currency: string, symbol: string | undefined): boolean {
+  if (side === '') {
+    return true;
+  }
+  const text = side.replace(AFFIX_PADDING, '');
+  return text === '' || ((text === currency || text === symbol) && !SIGN.test(text));
+}
+
+let currencyNames: Intl.DisplayNames | undefined;
+/** Whether Intl names `code` as a currency, current or not (USD, XAU, DEM; not ABC). */
+function isCurrencyCode(code: string): boolean {
+  try {
+    currencyNames ??= new Intl.DisplayNames('en', { type: 'currency', fallback: 'none' });
+    return currencyNames.of(code) !== undefined;
+  } catch {
+    return false;
+  }
+}
+
+/** Every currency code Intl has symbols for: where `parse` looks for another currency's symbol. */
+function intlCurrencies(): readonly string[] {
+  try {
+    return Intl.supportedValuesOf('currency');
+  } catch {
+    return [];
+  }
+}
+
+/**
+ * Throws if `side` of the number names a currency other than `currency`: an ISO code (also one
+ * that is no longer in use) or a symbol, as the locale's own table has it, else English (US$, CA$).
+ * A symbol several currencies share (`$`) passes when `currency` is one of them. Text that is no
+ * currency (words, ₿) is not this function's business. A piece nothing knows whole is searched for
+ * the signs and the codes in it ("$USD", "12.50 USD.").
+ */
+function assertNoOtherCurrency(
+  input: string,
+  side: string,
+  currency: string,
+  locale: string | undefined,
+): void {
+  const named = (piece: string): boolean => {
+    let meanings: readonly string[] = [];
+    if (piece === '') {
+      return false;
+    }
+    if (/^[A-Z]{3}$/.test(piece)) {
+      meanings = isCurrencyCode(piece) ? [piece] : [];
+    } else {
+      meanings = symbolMeanings(piece, locale ?? defaultLocale(), intlCurrencies, '*', () => true);
+    }
+    if (meanings.length > 0 && !meanings.includes(currency)) {
+      throw new SyntaxError(`Cannot parse "${input}": "${piece}" is not ${currency}`);
+    }
+    return meanings.length > 0;
+  };
+  for (const run of side.split(/[()+\-−]+/u)) {
+    if (!named(normalizeSymbol(run))) {
+      for (const piece of run.split(/[\s\p{Z}\p{Cf}]+/u)) {
+        if (!named(piece)) {
+          for (const [found] of piece.matchAll(/(?<!\p{L})[A-Z]{3}(?!\p{L})|\p{Sc}/gu)) {
+            named(found);
+          }
+        }
+      }
+    }
+  }
+}
+
+const splitWords = (text: string): string[] =>
+  text.split(/[\s\p{Z}\p{Cf}]+/u).filter((word) => word !== '');
+
+/**
+ * Throws if some run of words on `side` is a symbol whole that the locale's table (then English's)
+ * gives to other currencies only, though the currency's own text is part of it: fr-CA writes USD
+ * as "$ US", and `$` alone is CAD's. The longest symbol wins, so this looks at the words before
+ * the currency's own texts are taken out. Two to four words, spaces ignored as the tables do.
+ */
+function assertNoLongerSymbol(
+  input: string,
+  side: string,
+  currency: string,
+  locale: string | undefined,
+  texts: readonly string[],
+): void {
+  const ownWords = texts.map(splitWords).filter((own) => own.length > 1);
+  for (const run of side.split(/[()+\-−]+/u)) {
+    const words = splitWords(run);
+    // where the currency's own texts of several words stand in the run, whole: [first, last]
+    const own: [number, number][] = [];
+    for (const text of ownWords) {
+      for (let at = 0; at + text.length <= words.length; at++) {
+        if (text.every((word, index) => words[at + index] === word)) {
+          own.push([at, at + text.length - 1]);
+        }
+      }
+    }
+    for (let from = 0; from < words.length - 1; from++) {
+      let joined = words[from]!;
+      for (let to = from + 1; to < words.length && to < from + 4; to++) {
+        joined += words[to]!;
+        // a run inside one of the currency's own texts is not foreign, even if part of it is
+        // another currency's symbol (XAF's Persian name begins with XOF's "فرانک CFA")
+        if (own.some(([start, end]) => start <= from && to <= end)) {
+          continue;
+        }
+        const meanings = symbolMeanings(
+          joined,
+          locale ?? defaultLocale(),
+          intlCurrencies,
+          '*',
+          () => true,
+        );
+        if (meanings.length > 0 && !meanings.includes(currency)) {
+          throw new SyntaxError(`Cannot parse "${input}": "${joined}" is not ${currency}`);
+        }
+      }
+    }
+  }
+}
+
 /**
  * `side` with each of the currency's own texts that stands there as a whole (bounded by the
  * side's ends, spaces, bidi marks or signs) replaced by a space: it adds no sign and no digits.
@@ -174,8 +304,8 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
 
 /**
  * Parses a locale-formatted amount: parse('1.234,50 €', 'EUR', 'de-DE'), parse('CHF 1’234.50',
- * 'CHF', 'de-CH'), parse('١٢٣٫٤٥ US$', 'USD', 'ar-EG'). Currency symbols/codes, spaces and bidi
- * marks around the number are ignored (the currency is the `currency` argument, never guessed from
+ * 'CHF', 'de-CH'), parse('١٢٣٫٤٥ US$', 'USD', 'ar-EG'). The currency's own symbol and code, spaces and
+ * bidi marks around the number are skipped, another currency's throws (the currency is the `currency` argument, never guessed from
  * the text). A minus sign (ASCII or U+2212) or accounting parentheses anywhere in the affixes make
  * it negative. Inside the number only digits, the locale's group separator (before the decimal
  * separator) and one decimal separator are allowed.
@@ -183,12 +313,26 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
  * Group separators must be where the locale puts them (`1.234,50` in de-DE, `1,23,456.78` in
  * en-IN), because a misplaced one is usually a decimal separator from another locale: `78.00` in
  * de-DE throws instead of becoming 7800.00. Pass `{ lenient: true }` to accept them anywhere.
+ *
+ * A code or symbol in the text that means another currency than `currency` throws; `lenient` does
+ * not relax that.
  */
 export function parse<C extends CurrencyInput>(
   input: string,
   currency: C,
   locale?: string,
   options?: ParseOptions,
+): Money<C> {
+  return parseText(input, currency, locale, options, true);
+}
+
+/** `parse`; parseMoney has settled the currency from the text already and reads it unchecked. */
+function parseText<C extends CurrencyInput>(
+  input: string,
+  currency: C,
+  locale: string | undefined,
+  options: ParseOptions | undefined,
+  checkCurrency: boolean,
 ): Money<C> {
   const localeSymbols = symbols(locale, currency);
   const { group, decimal } = localeSymbols;
@@ -210,11 +354,23 @@ export function parse<C extends CurrencyInput>(
   let suffix = chars.slice(last + 1).join('');
   // The currency's own symbol, code or name, as Intl writes it for this locale, stands for itself
   // as a whole and adds no sign: PEN's "S/" in es-PE, "(UF)" in CLF's English name. Looked up only
-  // for affixes with a sign or a character outside the class below.
-  if (!AFFIX.test(prefix + suffix) || SIGN.test(prefix + suffix)) {
+  // for affixes that are not just that symbol or code, with spaces and signs around it.
+  if (
+    !isPlainAffix(prefix, currency, localeSymbols.symbol) ||
+    !isPlainAffix(suffix, currency, localeSymbols.symbol) ||
+    !AFFIX.test(prefix + suffix)
+  ) {
     const texts = ownTexts(locale, currency);
+    if (checkCurrency) {
+      assertNoLongerSymbol(input, prefix, currency, locale, texts);
+      assertNoLongerSymbol(input, suffix, currency, locale, texts);
+    }
     prefix = withoutOwnTexts(prefix, texts);
     suffix = withoutOwnTexts(suffix, texts);
+    if (checkCurrency) {
+      assertNoOtherCurrency(input, prefix, currency, locale);
+      assertNoOtherCurrency(input, suffix, currency, locale);
+    }
   }
   const affix = prefix + suffix;
   if (!AFFIX.test(affix)) {
@@ -286,7 +442,10 @@ export function parse<C extends CurrencyInput>(
 
 /** Options for `parse`. */
 export interface ParseOptions extends MoneyOptions {
-  /** Accept group separators in any position, as before 0.2 (`1.5` in de-DE is then 15.00). */
+  /**
+   * Accept group separators in any position, as before 0.2 (`1.5` in de-DE is then 15.00). It does
+   * not relax the check of the currency in the text.
+   */
   readonly lenient?: boolean;
 }
 
@@ -370,13 +529,18 @@ function requireLocaleData(locale: string): void {
  * data, so it follows the runtime's CLDR version. Built on first use, cached per locale (at most
  * 16), and narrowed by a `currencies` option rather than rebuilt.
  */
-function symbolTable(locale: string): Map<string, Set<string>> {
-  let table = symbolTables.get(locale);
+function symbolTable(
+  locale: string,
+  codes: () => readonly string[],
+  tag: string,
+): Map<string, Set<string>> {
+  const key = tag + locale;
+  let table = symbolTables.get(key);
   if (table !== undefined) {
     return table;
   }
   table = new Map();
-  for (const currency of defaultCandidates()) {
+  for (const currency of codes()) {
     for (const display of ['symbol', 'narrowSymbol'] as const) {
       const symbol = currencySymbol(locale, currency, display);
       // A symbol that is just the code is handled as a code.
@@ -393,7 +557,7 @@ function symbolTable(locale: string): Map<string, Set<string>> {
   if (symbolTables.size >= 16) {
     symbolTables.clear();
   }
-  symbolTables.set(locale, table);
+  symbolTables.set(key, table);
   return table;
 }
 
@@ -430,15 +594,32 @@ function meaningsOf(
       }
     }
   }
-  // The locale's own symbols first, then English ones (US$, CA$, A$...), which many texts use.
+  return symbolMeanings(piece, locale, defaultCandidates, '', isCandidate).sort();
+}
+
+/**
+ * The currencies a symbol means: in the locale's own table first, then in the English ones (US$,
+ * CA$, A$...), which many texts use; the first table with a meaning that `accept`s wins.
+ */
+function symbolMeanings(
+  piece: string,
+  locale: string,
+  codes: () => readonly string[],
+  tag: string,
+  accept: (code: string) => boolean,
+): string[] {
   for (const source of [locale, ...ENGLISH_SYMBOL_LOCALES]) {
-    const found = symbolTable(source).get(piece);
-    const meanings = found === undefined ? [] : [...found].filter(isCandidate);
+    const found = symbolTable(source, codes, tag).get(piece);
+    const meanings = found === undefined ? [] : [...found].filter(accept);
     if (meanings.length > 0) {
-      return meanings.sort();
+      return meanings;
     }
   }
   return [];
+}
+
+function defaultLocale(): string {
+  return new Intl.NumberFormat().resolvedOptions().locale;
 }
 
 /**
@@ -625,5 +806,5 @@ export function parseMoney<C extends string = string>(
     checkGroups(input, asciiInteger, groupSizes(locale, detected));
   }
 
-  return parse(input, detected as C, locale, options);
+  return parseText(input, detected as C, locale, options, false);
 }
