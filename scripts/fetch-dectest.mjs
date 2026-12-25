@@ -2,7 +2,8 @@
 // Fetches the General Decimal Arithmetic test cases (Cowlishaw's decTest files, as shipped with
 // CPython) into test/vectors/dectest/, which is git-ignored: the files are IBM copyright and are
 // not redistributed here. Pinned to a CPython tag and checked by SHA-256, so the vectors never
-// change silently. A network error, a 429 or a 5xx is tried again after a wait.
+// change silently. A network error, a request that times out, a 429 or a 5xx is tried again after a
+// wait.
 import { createHash } from 'node:crypto';
 import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -20,6 +21,8 @@ const FILES = {
 };
 /** The waits before the second, third and fourth try, in milliseconds. */
 const WAITS = [2_000, 8_000, 30_000];
+/** How long one request may take, headers and body together, in milliseconds. */
+const TIMEOUT = 30_000;
 const dir = join(import.meta.dirname, '..', 'test', 'vectors', 'dectest');
 
 function sha256(bytes) {
@@ -27,15 +30,23 @@ function sha256(bytes) {
 }
 
 /**
- * The bytes at `url`, once their SHA-256 is `expectedHash`. A request or a body that fails, a 429
- * and a 5xx are tried again after each of WAITS; any other status and a wrong hash throw at once.
+ * The bytes at `url`, once their SHA-256 is `expectedHash`. A request or a body that fails or takes
+ * longer than `timeout`, a 429 and a 5xx are tried again after each of WAITS; any other status and a
+ * wrong hash throw at once.
  */
-export async function download(name, url, expectedHash, { get = fetch, wait = setTimeout } = {}) {
+export async function download(
+  name,
+  url,
+  expectedHash,
+  { get = fetch, wait = setTimeout, timeout = TIMEOUT } = {},
+) {
   for (let attempt = 0; ; attempt++) {
     let failure;
     let body;
+    // the signal ends the body's read too, not only the wait for the headers
+    const signal = AbortSignal.timeout(timeout);
     try {
-      const response = await get(url);
+      const response = await get(url, { signal });
       if (response.ok) {
         body = Buffer.from(await response.arrayBuffer());
       } else if (response.status === 429 || response.status >= 500) {
@@ -47,7 +58,8 @@ export async function download(name, url, expectedHash, { get = fetch, wait = se
       if (error.final) {
         throw error;
       }
-      failure = error;
+      // runtimes word the abort differently, and a body may reject with another error
+      failure = signal.aborted ? new Error(`no complete answer in ${timeout / 1000} s`) : error;
     }
 
     if (body !== undefined) {
@@ -70,6 +82,12 @@ export async function download(name, url, expectedHash, { get = fetch, wait = se
   }
 }
 
+/** `message` as a GitHub Actions error annotation, which can be read where the job's log can't. */
+export function annotation(message) {
+  const escaped = message.replaceAll('%', '%25').replaceAll('\r', '%0D').replaceAll('\n', '%0A');
+  return `::error title=fetch-dectest::${escaped}`;
+}
+
 async function fetchVerified(name, expectedHash) {
   const path = join(dir, name);
   if (existsSync(path) && sha256(readFileSync(path)) === expectedHash) {
@@ -80,8 +98,15 @@ async function fetchVerified(name, expectedHash) {
   console.log(`fetched ${name}`);
 }
 
-// run as a script; the test imports download alone
+// run as a script; the test imports the functions alone
 if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
   mkdirSync(dir, { recursive: true });
-  await Promise.all(Object.entries(FILES).map(([name, hash]) => fetchVerified(name, hash)));
+  try {
+    await Promise.all(Object.entries(FILES).map(([name, hash]) => fetchVerified(name, hash)));
+  } catch (error) {
+    if (process.env.GITHUB_ACTIONS) {
+      console.log(annotation(error.message));
+    }
+    throw error;
+  }
 }

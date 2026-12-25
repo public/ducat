@@ -70,6 +70,11 @@ jobs:
           node-version: ${{ matrix.node }}
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # pinned files that never change: cached, so a run rarely needs the download at all
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test/vectors/dectest
+          key: dectest-${{ hashFiles('scripts/fetch-dectest.mjs') }}
       - run: pnpm fetch:dectest
       - run: pnpm test
         env:
@@ -116,6 +121,11 @@ jobs:
           node-version: 24.x
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # pinned files that never change: cached, so a run rarely needs the download at all
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test/vectors/dectest
+          key: dectest-${{ hashFiles('scripts/fetch-dectest.mjs') }}
       - run: pnpm fetch:dectest
       - run: pnpm test:deep
         env:
@@ -187,6 +197,11 @@ jobs:
           node-version: 24.x
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      # pinned files that never change: cached, so a run rarely needs the download at all
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: test/vectors/dectest
+          key: dectest-${{ hashFiles('scripts/fetch-dectest.mjs') }}
       # the decTest oracle kills mutants the other tests miss
       - run: pnpm fetch:dectest
       - run: pnpm test:mutation
