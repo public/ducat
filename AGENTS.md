@@ -1,0 +1,27 @@
+# Working on ducat
+
+ducat is an exact Money type for TypeScript, with a Rust port in `rust/` that is checked against the same
+conformance suite (`spec/`). [CONTRIBUTING.md](CONTRIBUTING.md) says what a change needs, the code style and
+how the docs are tested. Follow it.
+
+## Once per clone
+
+```sh
+mf setup            # credentials, Beads, the hooks that run mf prime, the microforge skill
+npx -y pnpm@12.18.0 install --frozen-lockfile     # the version package.json pins; Node 24 or later
+```
+
+## Issues and branches
+
+- Issues are in Beads: `bd ready`, `bd show <id>`, `bd update <id> --claim`. Those that came from GitHub
+  have `gh-<number>` as their external reference.
+- Work on a branch `agent/<issue id>-<topic>` and push it to mf, not to GitHub. mf tests it and merges it into
+  `main`. GitHub's repository is public: nothing private goes into commits, code or issues that end up there.
+- Commit subjects are Conventional Commits of at most 100 characters.
+
+## Before you push
+
+```sh
+npx -y pnpm@12.18.0 check                 # lint, format, types, sizes, tests
+cd rust && cargo test --locked            # when rust/, spec/ or data/ changed
+```

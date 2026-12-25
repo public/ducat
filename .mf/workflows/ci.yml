@@ -1,0 +1,23 @@
+# What must pass before mf merges a branch. Jobs run without network: mf fetches the crates that
+# rust/Cargo.lock names beforehand. The TypeScript checks and the slower Rust ones (databases, MSRV,
+# no_std, build time) are in .github/workflows, which GitHub runs when main arrives there.
+jobs:
+  rust:
+    runs-on: rust
+    timeout-minutes: 40
+    env:
+      RUSTFLAGS: -D warnings
+    steps:
+      - name: notices name the data each crate embeds
+        run: python3 scripts/check-rust-notices.py
+      - name: the workspace's tests, against the conformance suite
+        run: cd rust && cargo test --offline --workspace --exclude ducat-benches --locked --no-fail-fast
+      - name: every language of ducat-format
+        run: cd rust && cargo test --offline -p ducat-format --locked --no-fail-fast --features full
+      - name: optional features (CLDR names, proptest, time zones)
+        run: |
+          set -eu
+          cd rust
+          cargo test --offline -p ducat-words --locked --no-fail-fast --features cldr-names
+          cargo test --offline -p ducat --locked --no-fail-fast --features proptest
+          cargo test --offline -p ducat --locked --no-fail-fast --features tz
