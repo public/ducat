@@ -17,10 +17,11 @@ export const specifierOf = (key: string) => `@ducatjs/money${key.slice(1)}`;
 
 /** Every export of the package and its source file; a pattern (`./iso/*`) is expanded. */
 export const ENTRIES = Object.entries(exportsField).flatMap(([key, target]) => {
-  if (typeof target === 'string') {
+  if (key === './package.json') {
     return [];
   }
-  const source = target.default.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts');
+  const path = typeof target === 'string' ? target : target.default;
+  const source = path.replace(/^\.\/dist\//, 'src/').replace(/\.js$/, '.ts');
   if (!key.includes('*')) {
     return [{ key, source }];
   }

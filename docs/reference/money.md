@@ -35,7 +35,7 @@ JSON.stringify(price); // → '{"amount":"12.34","currency":"EUR"}'
 
 ## Create
 
-Wherever a currency chooses what a new amount is in, it must be a string. Anything else, which plain JavaScript and unchecked JSON can pass (`['EUR']`, `null`), is refused and never ends up in a Money. `money()`, `fromMinor()`, `zero()` and most others throw `RangeError: Unknown currency: not a string`; some refuse it with another error, among them `parse()`, readers that check their input's shape first (`fromMinorUnits`, the processors' `from...` functions), a bag's total and a conversion through a rate provider.
+Wherever a currency chooses what a new amount is in, no constructor or reader puts anything but a string in a Money. Plain JavaScript and unchecked JSON can pass something else (`['EUR']`, `null`): `money()`, `fromMinor()`, `zero()` and most others throw `RangeError: Unknown currency: not a string`, and some refuse it with another error, among them `parse()`, readers that check their input's shape first (`fromMinorUnits`, the processors' `from...` functions), a bag's total and a conversion through a rate provider. The processors' readers that uppercase the code first accept a boxed string, as the plain string: `fromStripe(100, new String('EUR'))` is 1.00 EUR.
 
 ### money
 

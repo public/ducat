@@ -14,6 +14,8 @@ import '@ducatjs/money/testing/vitest'; // or '@ducatjs/money/testing/jest', or 
 
 `toEqual`, `toStrictEqual` and nested structures then compare Money by value (1.0 EUR at scale 1 equals 1.00 EUR, and number and bigint minor units compare as equal), snapshots and failure diffs show `12.34 EUR`, and `console.log` shows `Money(12.34 EUR)`.
 
+If your program is built on `@ducatjs/money/fn`, note that this setup registers every ISO currency, so it [hides a missing `/iso` import](../reference/testing.md#currencies).
+
 ## Assert on amounts
 
 Use the matchers, whose failures read "expected 12.35 EUR to be 12.34 EUR": `toBeMoney(amount, currency)`, `toHaveCurrency(code)`, the ordering matchers (`toBeGreaterThanMoney`…), and `toSumTo(total)` for allocation and instalment tests.
