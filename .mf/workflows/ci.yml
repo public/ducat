@@ -1,6 +1,8 @@
-# What must pass before mf merges a branch. Jobs run without network: mf fetches the crates that
-# rust/Cargo.lock names beforehand. The TypeScript checks and the slower Rust ones (databases, MSRV,
-# no_std, build time) are in .github/workflows, which GitHub runs when main arrives there.
+# What must pass before mf merges a branch. The rust job runs on mf without network: mf fetches the
+# crates that rust/Cargo.lock names beforehand. The typescript job runs on a GitHub-hosted runner,
+# as .mf/github.toml says, with the dependencies installed by .mf/workflows/github/mf.yml. The other
+# checks (more runtimes, browsers, databases, MSRV, no_std, build time) are in .github/workflows,
+# which GitHub runs when main arrives there.
 jobs:
   rust:
     runs-on: rust
@@ -21,3 +23,35 @@ jobs:
           cargo test --offline -p ducat-words --locked --no-fail-fast --features cldr-names
           cargo test --offline -p ducat --locked --no-fail-fast --features proptest
           cargo test --offline -p ducat --locked --no-fail-fast --features tz
+
+  # the offline steps of .github/workflows/ci.yml's "check" job, and its tests on Node 24. The
+  # decTest files would have to be downloaded, so those tests are skipped here and run on main.
+  typescript:
+    # mf's label for a job it accepts; .mf/github.toml sends this one to GitHub
+    runs-on: rust
+    # within the 30 minutes of the GitHub wrapper, which also installs the dependencies
+    timeout-minutes: 25
+    steps:
+      - name: lint
+        run: pnpm lint
+      - name: format
+        run: pnpm fmt:check
+      - name: types
+        run: pnpm typecheck
+      - name: build
+        run: pnpm build
+      - name: Rust parity table
+        run: node scripts/check-rust-parity.mjs
+      - name: the built package, bundled
+        run: node scripts/bundle-check.mjs
+      - name: the packed package's types, from consumer projects
+        run: pnpm check:consumers
+      - name: generated files are up to date
+        run: pnpm gen:check
+      - name: Python reference vectors are up to date
+        run: pnpm vectors:check
+      - name: size budgets
+        run: pnpm size
+      - name: tests
+        # Node 24 must be the runtime the format and parse vectors declare (spec/README.md)
+        run: SPEC_REFERENCE_RUNTIME=1 pnpm test

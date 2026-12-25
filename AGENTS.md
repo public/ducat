@@ -17,6 +17,9 @@ npx -y pnpm@12.18.0 install --frozen-lockfile     # the version package.json pin
   have `gh-<number>` as their external reference.
 - Work on a branch `agent/<issue id>-<topic>` and push it to mf, not to GitHub. mf tests it and merges it into
   `main`. GitHub's repository is public: nothing private goes into commits, code or issues that end up there.
+- One of mf's CI jobs, `ci/typescript`, runs on GitHub: the tree of every pushed branch goes to public GitHub
+  before any review, so nothing private may be in any pushed commit. A security fix has the line `mf: home` in
+  its first commit's message, and mf then keeps the branch's jobs off GitHub.
 - Commit subjects are Conventional Commits of at most 100 characters.
 
 ## Before you push
