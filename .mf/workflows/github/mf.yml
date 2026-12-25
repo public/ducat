@@ -1,0 +1,46 @@
+# The GitHub side of the jobs .mf/github.toml names. mf pushes one commit to a throwaway mf/**
+# branch: the tested tree with .github/ replaced by this file, and the job's script in
+# .mf-github/run.sh. The run's conclusion is the job's verdict. Everything here and in its log is
+# public, and it runs unreviewed code: no secrets and no write access.
+name: mf
+
+on:
+  push:
+    branches: ['mf/**']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  job:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # pnpm's version comes from package.json's packageManager. No dependency cache: each run has
+      # its own branch, so no later run could read what this one saved, and the entries would only
+      # crowd main's out of the repository's cache quota.
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+
+      - run: pnpm install --frozen-lockfile
+
+      # after the install, whose prepare script points this clone at .githooks/
+      - name: turn git hooks off
+        run: |
+          git config --local --unset core.hooksPath || true
+          sudo git config --system core.hooksPath /dev/null
+
+      - name: the job
+        run: |
+          mkdir -p "$RUNNER_TEMP/out"
+          MF_WORK="$GITHUB_WORKSPACE" MF_OUT="$RUNNER_TEMP/out" bash .mf-github/run.sh

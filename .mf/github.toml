@@ -1,0 +1,14 @@
+# How mf runs some of ducat's CI jobs on GitHub-hosted runners. mf reads this from main only.
+
+# The public GitHub repository the jobs run in.
+repo = "public/ducat"
+
+# The jobs that run there, as <workflow stem>/<job id> from .mf/workflows/.
+jobs = ["ci/typescript"]
+
+# Push main to that repository too, whenever it moves.
+push_main = true
+
+# Author and committer of the commits mf pushes for a run.
+author_name = "Alex Stapleton"
+author_email = "alexs@prol.etari.at"
