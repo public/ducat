@@ -1,6 +1,7 @@
 import fc from 'fast-check';
 import { describe, expect, it } from 'vitest';
 import { defineCurrency, money } from '../src/index.js';
+import { defineHistoricCurrencies } from '../src/historic.js';
 import { amountInWords } from '../src/words.js';
 import { ruleSets, spellOut, type SpelloutRules } from '../src/rbnf.js';
 import { german } from '../src/words/de.js';
@@ -262,8 +263,10 @@ describe('caller-supplied rules', () => {
 // number in its locale stays where it is.
 describe('amountInWords: currency names with their own pattern', () => {
   it('writes ITL in Italian without its code', () => {
-    defineCurrency('ITL', 2);
-    expect(amountInWords(money('1', 'ITL'), italian)).toBe('un lire italiane e 00/100');
+    // registered as the historic table has it (no minor unit), as other test files do: a runtime
+    // that runs every file with one currency registry refuses a second exponent
+    defineHistoricCurrencies(['ITL']);
+    expect(amountInWords(money('1', 'ITL'), italian)).toBe('un lire italiane');
     expect(amountInWords(money('2', 'ITL'), italian)).not.toContain('ITL');
   });
 

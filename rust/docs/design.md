@@ -180,7 +180,7 @@ ICU 78.3 carries CLDR 48, so the crate follows that release and ICU's shipped di
   en-NL, `1.234,50 euros` in en-AT); never the currency's own pattern or symbol, which ICU's code puts there and
   garbles at other scales (`KWD 1,234.56 Kuwaiti dinars7` on Node 24); ducat's TypeScript is to match (ducat#363).
 - **Conformance:** the core runner delegates `format.money`, `parse.money` and `parse.detect` to `ducat-format`'s own
-  spec test (8,388, 1,675 and 1,757 rows, all passing, the icu-overrides files included). Its proptests round-trip
+  spec test (8,388, 1,674 and 1,757 rows, all passing, the icu-overrides files included). Its proptests round-trip
   format and parse in every built locale and feed arbitrary tags, options, amounts and text to the public API.
 
 #### Coverage

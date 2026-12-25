@@ -2,6 +2,12 @@
 //! results below are ducat's on Node 26, ICU 78.3, CLDR 48, and the shared vectors in
 //! `spec/vectors/parse/` hold the same rule), and `parse_money` stays unchecked.
 
+// a build without these languages compiles out some or all of the tests, leaving helpers unused
+#![cfg_attr(
+    not(all(feature = "en", feature = "de", feature = "sv")),
+    allow(dead_code, unused_imports)
+)]
+
 use ducat::CurrencyCode;
 use ducat_format::{
     Error, Locale, ParseMoneyOptions, ParseOptions, SyntaxError, parse, parse_money,

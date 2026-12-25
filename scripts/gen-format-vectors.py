@@ -1657,7 +1657,6 @@ def parse_rows(tags: list, general: bool):
         ("12.50 US dollars", "EUR", "en-US", None),
         ("₿12.50", "EUR", "en-US", None),
         ("₿12.50", "EUR", "en", None),
-        ("12,50 DM", "EUR", "de-DE", None),
         ("۱ فرانک CFA مرکز افریقا", "XAF", "fa", None),
         ("\u200e−۱٬۲۳۴ فرانک CFA مرکز افریقا", "XAF", "fa-AF", None),
         ("มีUSD 12.50", "EUR", "th", None),

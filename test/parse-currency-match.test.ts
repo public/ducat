@@ -75,6 +75,16 @@ describe('parse: the currency in the text must be the argument', () => {
     expect(c.toString()).toBe('12.50 CAD');
   });
 
+  // the symbols looked for are those of the runtime's own list, which differs: Node's has no DEM,
+  // whose symbol de writes as DM
+  it('refuses DM as EUR where the runtime lists DEM, and reads past it elsewhere', () => {
+    if (Intl.supportedValuesOf('currency').includes('DEM')) {
+      expect(() => parse('12,50 DM', 'EUR', 'de-DE')).toThrow(SyntaxError);
+    } else {
+      expect(read('12,50 DM', 'EUR', 'de-DE')).toBe('12.50');
+    }
+  });
+
   it('checks a custom currency, and reads its own code', () => {
     defineCurrency('ZZX', 2);
     expect(read('ZZX 12.50', 'ZZX', 'en-US')).toBe('12.50');
