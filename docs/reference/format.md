@@ -12,7 +12,7 @@ Related: [How to format amounts for display](../how-to/format-amounts.md) · [Ho
 
 Method: `m.format(locale?, options?)`.
 
-The amount formatted as currency in `locale` (default: the runtime's). The digits shown are the value's scale, set explicitly whatever the engine's default digits for the currency; `options` are passed to `Intl.NumberFormat` after them, so an explicit `minimumFractionDigits` or `maximumFractionDigits` overrides them. Formatters are cached (up to 256).
+The amount formatted as currency in `locale` (default: the runtime's). The digits shown are the value's scale, set explicitly whatever the engine's default digits for the currency; `options` are passed to `Intl.NumberFormat` after them, so an explicit `minimumFractionDigits` or `maximumFractionDigits` overrides them. With both set below the amount's scale, Intl rounds the text, by its own `roundingMode` option (default `'halfExpand'`). Formatters are cached (up to 256).
 
 - With `digits`, the amount is first rounded once, exactly, to `digits` decimal places with `rounding` (default `'halfExpand'`), as `toScale` does, and then shown with that many fraction digits. A larger `digits` pads: 12.3 EUR at `digits: 4` is €12.3000. ducat rounds, not Intl, so the result is exact at any size and in any rounding mode.
 

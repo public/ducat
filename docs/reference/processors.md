@@ -202,7 +202,7 @@ Reads a Klarna amount field: `fromKlarna(2500, 'EUR')` is 25.00 EUR.
 The integer for an order line's `tax_rate`, which Klarna reads with two implicit decimals (2000 = 20%): `toKlarnaTaxRate('12.5')` is 1250. `percent` is a percentage, as [`addTax`](tax.md) takes it, not a fraction: 20 is 20 %, and 0.2 is 0.2 % (20).
 
 - **Rounds:** never.
-- **Throws:** `RangeError` for more than two decimals, or a percentage outside 0 to 100.
+- **Throws:** `RangeError` for more than two decimals, or a percentage outside 0 to 100; `TypeError` for a value that isn't a factor and `SyntaxError` for a malformed string (see [`ratio`](money.md#ratio)).
 
 ### fromKlarnaTaxRate
 

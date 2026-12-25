@@ -109,7 +109,7 @@ Rebuilds a `Rate`, with its metadata and its `derivedFrom` audit chain, from `ra
 
 `class Rate<From extends string, To extends string>`
 
-An exact exchange rate. Build it with `exchangeRate()`; the constructor isn't exported. Derived rates (`inverse`, `andThen`, `withMargin`, `round`) keep their inputs in `derivedFrom`. A derived rate takes the oldest `asOf`, the latest `availableAt` and the earliest `validUntil` of its inputs, so staleness can't hide in a chain. They are compared as times: a date `asOf` or `availableAt` stands for the start of its UTC day, and a date `validUntil` for the whole day, so `validUntil: '2026-11-06'` ends before `'2026-11-07T00:00:00Z'` and after `'2026-11-06T15:00:00Z'`; when two `validUntil`s end at the same instant, the instant form is kept.
+An exact exchange rate. Build it with `exchangeRate()`; the constructor isn't exported. Derived rates (`inverse`, `andThen`, `withMargin`, `round`) keep their inputs in `derivedFrom`. A derived rate takes the oldest `asOf`, the latest `availableAt` and the earliest `validUntil` of its inputs, so staleness can't hide in a chain. An input without one of them doesn't count: a dated rate composed with an undated one carries the dated one's `asOf`. They are compared as times: a date `asOf` or `availableAt` stands for the start of its UTC day, and a date `validUntil` for the whole day, so `validUntil: '2026-11-06'` ends before `'2026-11-07T00:00:00Z'` and after `'2026-11-06T15:00:00Z'`; when two `validUntil`s end at the same instant, the instant form is kept.
 
 A derived rate keeps only the metadata that still describes it. None keeps `source`, which stays with the inputs in `derivedFrom`. `inverse` keeps the `type` (`'bid'` and `'ask'` swapped) and the `quote`, marked or unmarked as inverted; `andThen` keeps a `type` only when both inputs have the same one; `round` keeps the `type`; `withMargin` keeps neither the `type` nor the `quote`, since the margin makes it a different rate. Every derived rate keeps the timing (`asOf`, `availableAt`, `validUntil`).
 
@@ -127,8 +127,8 @@ Methods:
 - `inverse(): Rate<To, From>`: the exact reciprocal. A `'bid'` becomes an `'ask'` and vice versa.
 - `andThen<Next>(next: Rate<To, Next>): Rate<From, Next>`: the exact composite. Nothing is rounded. (Named `andThen`, not `then`, so a Rate is never mistaken for a promise.) Throws `CurrencyMismatchError` when `next.from` isn't `to`.
 - `withMargin(margin: Factor): Rate<From, To>`: this rate × (1 + margin), exactly. `withMargin('-0.02')` gives 2% less `to` per `from`.
-- `round(places: number, rounding?: RoundingMode): Rate<From, To>`: a new rate rounded to `places` decimals, for businesses that quote rounded rates.
-- `toDecimal(places: number, rounding?: RoundingMode): string`: the rate with exactly `places` decimals, for display. The rate itself keeps every digit.
+- `round(places: number, rounding?: RoundingMode): Rate<From, To>`: a new rate rounded to `places` decimals, for businesses that quote rounded rates. `rounding` defaults to `'halfEven'`.
+- `toDecimal(places: number, rounding?: RoundingMode): string`: the rate with exactly `places` decimals, for display, with `rounding` (default `'halfEven'`). The rate itself keeps every digit.
 - `toString(): string`: the exact rate, such as `'1.1165'`, or `'2000/2233'` when its decimal expansion doesn't terminate. A rate keeps the digits it was given (`'136.80'`).
 - `toJSON(): RateJSON`: the rate, its metadata and its audit chain. `rateFromJSON` reverses it.
 - `isExpired(now?: string | Date): boolean`: whether `validUntil` has passed at `now` (default: the system clock). A date is valid all day (UTC).

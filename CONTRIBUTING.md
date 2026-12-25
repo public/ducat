@@ -3,11 +3,12 @@
 ## Setup
 
 ducat uses [pnpm](https://pnpm.io) (the version is pinned in `package.json`'s `packageManager`
-field; `corepack enable` gives you the right one) and Node 24 or later.
+field; `npx -y pnpm@12.18.0` runs that one; `npm install -g pnpm@12.18.0` puts it on your `PATH` for the
+commands and git hooks below) and Node 24 or later.
 
 ```sh
-pnpm install --frozen-lockfile
-pnpm check        # lint, format check, type checks, size budgets, tests
+npx -y pnpm@12.18.0 install --frozen-lockfile
+npx -y pnpm@12.18.0 check        # lint, format check, type checks, size budgets, tests
 ```
 
 Other scripts: `pnpm test`, `pnpm typecheck`, `pnpm size` (`node scripts/size.mjs --report` prints
