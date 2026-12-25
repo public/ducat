@@ -33,9 +33,8 @@ Milestone 5d1 extended `ducat::convert` to ducat's rates, providers and bags, st
 - **Times:** `Time` is a UTC day or a `UtcInstant` (UTC, to the millisecond), both `Copy`, on the crate-level `Date`
   that `finance` and `convert` share. A date is the start of its day as an `as_of`, an `available_at` or a lookup
   time, and the whole day as a `valid_until` (through 23:59:59.999Z). Parsing is strict: `YYYY-MM-DD`, or
-  `YYYY-MM-DDTHH:MM[:SS[.sss]]` with `Z` or `±HH:MM`. ducat reads times with `new Date`, which also takes
-  offset-less local times, `T24:00`, impossible dates and more; that is a deliberate divergence until ducat
-  tightens it ([#349](https://github.com/public/ducat/issues/349)).
+  `YYYY-MM-DDTHH:MM[:SS[.sss]]` with `Z` or `±HH:MM`. ducat reads the same grammar strictly and also accepts a
+  `Date` object ([#349](https://github.com/public/ducat/issues/349)).
 - **No clock:** `is_expired(now)`, `is_available(at)` and strict validity (`ConvertOptions::valid_at`, ducat's
   `strictValidity`) take the time as an argument, so the library stays `no_std` and deterministic.
 - **Rates:** `Rate<F, T>` wraps an `AnyRate`, which holds the metadata (`RateInfo`: source, timing, `RateType`,
@@ -53,8 +52,10 @@ Milestone 5d1 extended `ducat::convert` to ducat's rates, providers and bags, st
   `sum_by_currency`, `comparator` and `sort_by_value`. ducat installs no bag methods on money, and neither does the
   port.
 - **JSON:** under `serde`, rates serialize in ducat's `RateJSON` shape and order, and deserialize as `rateFromJSON`.
-- **Left out:** `snapshots` and `snapshotsFrom`, which load tables asynchronously, and the rate-source parsers
-  (milestone 5d2).
+- **Snapshots are synchronous:** `Snapshots::at` takes `&mut self` and returns `&T`, so loads never overlap and the
+  caller drives the async loader; a miss within the lookback is `Err(NoSnapshot { as_of })` (the day) where ducat
+  throws `RateUnavailableError('*', '*', day)`.
+- **Left out:** the rate-source parsers (milestone 5d2).
 
 ### Milestone 5d2: rate sources
 
@@ -530,7 +531,7 @@ ducat's `adyenRate(row, { timeZone })` reads Creation Date in the account's IANA
 ### Known gaps
 
 Known gaps, to close later:
-- `snapshots` and `snapshotsFrom` (asynchronous loaders).
+- Asynchronous loaders for `snapshots` and `snapshotsFrom` (their port is synchronous).
 - Fuzzing (milestone 8).
 
 The decisions in "Choices that are expensive to reverse" are the coordinator's, flagged to Alex for review.

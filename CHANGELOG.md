@@ -18,6 +18,19 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   still refuse values off the currency's scale. `ScaleColumnOption` is exported from `/kysely` and
   the Drizzle entries too (#327).
 
+### Changed
+
+- **Breaking (0.5):** times in rate metadata and lookups are read strictly, matching the Rust port:
+  `YYYY-MM-DD` must be a real calendar day, and an instant must be
+  `YYYY-MM-DDTHH:MM[:SS[.sss]]` followed by `Z` or `±HH:MM` (one to three fraction digits, a real
+  date and time, and an offset that keeps the instant between 0000-01-01 and 9999-12-31). Any other
+  string throws a `RangeError` naming it; a `Date` is still accepted. Offset-less date-times used to
+  be read in the machine's local time zone, impossible dates such as `2026-02-30` and `T24:00` were
+  accepted, and other strings `new Date` parses (a space for `T`, lowercase `t`/`z`, expanded years,
+  English dates, partial dates) are now refused. **Upgrading:** pass a `Date`, or add `Z` or an
+  offset to an offset-less time, and fix impossible dates; the grammar is in the [convert
+  reference](docs/reference/convert.md#times) (#349).
+
 ### Fixed
 
 - `adyenRate` with an account `timeZone` now resolves wall times in DST gaps and folds as Temporal's

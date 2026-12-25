@@ -4,6 +4,8 @@ import '../src/plugins/iso.js';
 import { describe, expect, it } from 'vitest';
 import { fromMinor, money } from '../src/fn.js';
 import { roundingPolicy } from '../src/policy.js';
+import { rateTable } from '../src/provider.js';
+import { rateHistory } from '../src/history.js';
 import {
   exchangeRate,
   hasEnded,
@@ -15,11 +17,141 @@ import {
 describe('dates and instants', () => {
   it('keeps a date, normalises an instant, and rejects anything else', () => {
     expect(toIsoString('2026-11-06')).toBe('2026-11-06');
+    expect(toIsoString('2024-02-29')).toBe('2024-02-29');
+    expect(toIsoString('0000-01-01')).toBe('0000-01-01');
+    expect(toIsoString('9999-12-31')).toBe('9999-12-31');
     expect(toIsoString('2026-11-06T16:00:00+01:00')).toBe('2026-11-06T15:00:00.000Z');
+    expect(toIsoString('2026-11-06T15:00Z')).toBe('2026-11-06T15:00:00.000Z');
+    expect(toIsoString('2026-11-06T15:00:00.5Z')).toBe('2026-11-06T15:00:00.500Z');
+    expect(toIsoString('2026-11-06T15:00:00.05Z')).toBe('2026-11-06T15:00:00.050Z');
+    expect(toIsoString('2026-11-06T15:00:00.1Z')).toBe('2026-11-06T15:00:00.100Z');
+    expect(toIsoString('2026-11-06T23:30:00-01:00')).toBe('2026-11-07T00:30:00.000Z');
+    expect(toIsoString('2026-11-07T00:30:00+01:00')).toBe('2026-11-06T23:30:00.000Z');
+    expect(toIsoString('2026-11-06T12:00:00+23:59')).toBe('2026-11-05T12:01:00.000Z');
+    expect(toIsoString('2026-11-06T12:00:00-23:59')).toBe('2026-11-07T11:59:00.000Z');
+    expect(toIsoString('2026-11-06T15:00:00-00:00')).toBe('2026-11-06T15:00:00.000Z');
+    expect(toIsoString('0000-01-01T00:00:00Z')).toBe('0000-01-01T00:00:00.000Z');
+    expect(toIsoString('0000-02-29T00:00:00Z')).toBe('0000-02-29T00:00:00.000Z');
+    expect(toIsoString('9999-12-31T23:59:59.999Z')).toBe('9999-12-31T23:59:59.999Z');
+    expect(toIsoString(new Date(Date.UTC(2026, 10, 6, 15)))).toBe('2026-11-06T15:00:00.000Z');
     for (const text of ['x2026-11-06', '2026-11-06x', 'nope', '']) {
       expect(() => toIsoString(text)).toThrow(new RangeError(`Invalid date or time ${text}`));
     }
     expect(() => toIsoString(new Date(Number.NaN))).toThrow(RangeError);
+  });
+
+  it('accepts only the strict grammar, matching the Rust Time', () => {
+    for (const text of [
+      // the bead's repros
+      '2026-11-06T15:00:00',
+      '2026-02-30',
+      '2026-11-06T24:00:00Z',
+      '2026-11-06t15:00:00z',
+      '+002026-11-06T15:00:00Z',
+      '2026-11-06T15:00:00.9999Z',
+      '2026-11-06 15:00:00Z',
+      'Nov 6 2026 15:00 GMT',
+      '2026-11',
+      // other impossible dates and times
+      '2023-02-29',
+      '1900-02-29',
+      '2026-00-10',
+      '2026-13-01',
+      '2026-04-31',
+      '2026-11-06T15:60:00Z',
+      '2026-11-06T15:00:60Z',
+      '2026-11-06T15:00:00+24:00',
+      '2026-11-06T15:00:00+01:60',
+      '2026-11-06T15:00:00+0100',
+      '2026-11-06T15:00:00.Z',
+      '2026-11-06T15:00.5Z',
+      '2026-11-06T15:00:00+0:00',
+      '2026-11-06T15:00:00+00:0',
+      '2026-11-06\n',
+      '2026-11-06T15:00:00Z\n',
+      // offsets outside 0000-01-01..9999-12-31
+      '0000-01-01T00:30:00+01:00',
+      '9999-12-31T23:30:00-01:00',
+      '2026-11-06T15:00:00Z ',
+      ' 2026-11-06T15:00:00Z',
+    ]) {
+      expect(() => toIsoString(text)).toThrow(new RangeError(`Invalid date or time ${text}`));
+    }
+  });
+
+  it('reads times the same way in every time zone', () => {
+    const original = process.env.TZ;
+    try {
+      const readings = ['UTC', 'America/New_York'].map((zone) => {
+        process.env.TZ = zone;
+        let refused: unknown;
+        try {
+          toIsoString('2026-11-06T15:00:00');
+        } catch (error) {
+          refused = error;
+        }
+        return {
+          withOffset: toIsoString('2026-11-06T16:00:00+01:00'),
+          utc: toIsoString('2026-11-06T15:00:00Z'),
+          day: toIsoString('2026-11-06'),
+          refused,
+        };
+      });
+      expect(readings[1]).toEqual(readings[0]);
+      expect(readings[0]).toEqual({
+        withOffset: '2026-11-06T15:00:00.000Z',
+        utc: '2026-11-06T15:00:00.000Z',
+        day: '2026-11-06',
+        refused: new RangeError('Invalid date or time 2026-11-06T15:00:00'),
+      });
+    } finally {
+      if (original === undefined) {
+        delete process.env.TZ;
+      } else {
+        process.env.TZ = original;
+      }
+    }
+  });
+
+  it('rejects lenient times in Rate metadata, tables, lookups and history', () => {
+    for (const field of ['asOf', 'availableAt', 'validUntil'] as const) {
+      expect(() => exchangeRate('EUR', 'USD', '1.1', { [field]: '2026-11-06T15:00:00' })).toThrow(
+        new RangeError('Invalid date or time 2026-11-06T15:00:00'),
+      );
+    }
+    expect(() => exchangeRate('EUR', 'USD', '1.1', { validUntil: '2026-02-30' })).toThrow(
+      new RangeError('Invalid date or time 2026-02-30'),
+    );
+    expect(() => rateTable({ base: 'EUR', asOf: '2026-02-30', rates: { USD: '1.1' } })).toThrow(
+      new RangeError('Invalid date or time 2026-02-30'),
+    );
+    expect(() =>
+      rateFromJSON({ from: 'EUR', to: 'USD', rate: '1.1', asOf: '2026-11-06T24:00:00Z' }),
+    ).toThrow(new RangeError('Invalid date or time 2026-11-06T24:00:00Z'));
+
+    const table = rateTable({ base: 'EUR', asOf: '2026-11-06', rates: { USD: '1.1' } });
+    for (const query of [
+      { asOf: '2026-11-06T15:00:00' },
+      { asOf: '2026-11-06T24:00:00Z' },
+      { asOf: '2026-11' },
+    ]) {
+      expect(() => table.rate('EUR', 'USD', query)).toThrow(
+        new RangeError(`Invalid date or time ${query.asOf}`),
+      );
+    }
+    const rate = exchangeRate('EUR', 'USD', '1.1', {
+      availableAt: '2026-11-06T15:00:00Z',
+      validUntil: '2026-11-07T15:00:00Z',
+    });
+    expect(() => rate.isExpired('2026-02-30')).toThrow(
+      new RangeError('Invalid date or time 2026-02-30'),
+    );
+    expect(() => rate.isAvailable('2026-11-06 15:00:00Z')).toThrow(
+      new RangeError('Invalid date or time 2026-11-06 15:00:00Z'),
+    );
+    expect(() => rateHistory([table]).lookup('EUR', 'USD', { asOf: '2026-02-30' })).toThrow(
+      new RangeError('Invalid date or time 2026-02-30'),
+    );
   });
 
   it('an instant validUntil has not ended at that instant', () => {

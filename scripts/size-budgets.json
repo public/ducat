@@ -5,14 +5,14 @@
     "@ducatjs/money/allocate": 1.55,
     "@ducatjs/money/tax": 0.3,
     "@ducatjs/money/math": 0.53,
-    "@ducatjs/money/convert": 4.68,
-    "@ducatjs/money/convert/ecb": 4.35,
-    "@ducatjs/money/convert/fetch": 6.23,
-    "@ducatjs/money/convert/fed": 3.64,
-    "@ducatjs/money/convert/boe": 3.59,
-    "@ducatjs/money/convert/hmrc": 3.15,
-    "@ducatjs/money/convert/history": 2.87,
-    "@ducatjs/money/convert/boc": 3.23,
+    "@ducatjs/money/convert": 5.08,
+    "@ducatjs/money/convert/ecb": 4.73,
+    "@ducatjs/money/convert/fetch": 6.59,
+    "@ducatjs/money/convert/fed": 4.03,
+    "@ducatjs/money/convert/boe": 3.98,
+    "@ducatjs/money/convert/hmrc": 3.53,
+    "@ducatjs/money/convert/history": 3.27,
+    "@ducatjs/money/convert/boc": 3.62,
     "@ducatjs/money/exact": 1.61,
     "@ducatjs/money/policy": 0.4,
     "@ducatjs/money/pricing": 2.86,
@@ -27,8 +27,8 @@
     "@ducatjs/money/paypal": 0.83,
     "@ducatjs/money/braintree": 0.75,
     "@ducatjs/money/klarna": 0.6,
-    "@ducatjs/money/stripe-fx": 2.4,
-    "@ducatjs/money/adyen-fx": 2.36,
+    "@ducatjs/money/stripe-fx": 2.8,
+    "@ducatjs/money/adyen-fx": 2.75,
     "@ducatjs/money/prisma": 0.39,
     "@ducatjs/money/drizzle/pg": 1.23,
     "@ducatjs/money/drizzle/mysql": 1.22,
@@ -62,8 +62,8 @@
     "@ducatjs/money/iso/EUR": 0.01
   },
   "aggregateCeilings": {
-    "@ducatjs/money/fn": 60,
-    "@ducatjs/money/all": 60.6
+    "@ducatjs/money/fn": 60.1,
+    "@ducatjs/money/all": 60.9
   },
   "snippets": {
     "excel: xnpv alone": {

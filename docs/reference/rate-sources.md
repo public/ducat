@@ -20,6 +20,8 @@ Every parser returns `RateTable[]`, newest first, reads missing-value markers th
 
 ## Providers
 
+Times in options and callbacks (a table's `asOf`, `availableAt` and `validUntil`, `availableAt` functions, a fetcher's `start` and `end`) take a `Date` or a string in the [strict time grammar](convert.md#times).
+
 Every `RateTable` here is a `RateProvider`: it answers `rate(from, to, { asOf })` synchronously, for exactly the pairs its source published (an ECB table answers EUR → USD, not USD → EUR), and filters by its `asOf`, `availableAt` and `validUntil`. The combinators that make it answer more pairs, and the lookups and conversions through a provider, are in `@ducatjs/money/convert`; see [Providers](convert.md#providers) there:
 
 - `via('EUR', table)` triangulates through the base, each leg direct or as an exact inverse, so an ECB table answers USD → JPY;

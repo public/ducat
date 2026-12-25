@@ -50,8 +50,8 @@ export interface RateQuote {
 }
 
 /**
- * Where a rate came from. `asOf`, `availableAt` and `validUntil` are ISO-8601 dates ('2026-11-06')
- * or instants.
+ * Where a rate came from. `asOf`, `availableAt` and `validUntil` are ISO-8601 calendar dates
+ * ('2026-11-06') or instants ('YYYY-MM-DDTHH:MM[:SS[.sss]]' with 'Z' or '±HH:MM'), or a Date.
  */
 export interface RateInfo {
   readonly source?: string;
@@ -120,21 +120,84 @@ type LooseInfo = { readonly [Key in keyof RateInfo]?: RateInfo[Key] | undefined 
 const OPPOSITE_SIDE: Record<string, RateType> = { bid: 'ask', ask: 'bid' };
 
 const ISO_DATE = /^\d{4}-\d\d-\d\d$/;
+const ISO_INSTANT =
+  /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?(?:Z|([+-])(\d\d):(\d\d))$/;
+const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+
+/** Whether year-month-day is a day of the proleptic Gregorian calendar. */
+function isRealDay(year: number, month: number, day: number): boolean {
+  if (month < 1 || month > 12 || day < 1) {
+    return false;
+  }
+  const leapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const limit = month === 2 && leapYear ? 29 : DAYS_IN_MONTH[month - 1]!;
+  return day <= limit;
+}
+
+/** A strict ISO time as stored, or undefined when it isn't one. */
+function parseIsoTime(text: string): string | undefined {
+  if (ISO_DATE.test(text)) {
+    const year = Number(text.slice(0, 4));
+    const month = Number(text.slice(5, 7));
+    const day = Number(text.slice(8, 10));
+    return isRealDay(year, month, day) ? text : undefined;
+  }
+  const parts = ISO_INSTANT.exec(text);
+  if (parts === null) {
+    return undefined;
+  }
+  const year = Number(parts[1]);
+  const month = Number(parts[2]);
+  const day = Number(parts[3]);
+  const hour = Number(parts[4]);
+  const minute = Number(parts[5]);
+  const second = parts[6] === undefined ? 0 : Number(parts[6]);
+  const fraction = parts[7];
+  const millis = fraction === undefined ? 0 : Number(fraction.padEnd(3, '0'));
+  const offsetHours = parts[9] === undefined ? 0 : Number(parts[9]);
+  const offsetMinutes = parts[10] === undefined ? 0 : Number(parts[10]);
+  if (
+    !isRealDay(year, month, day) ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    offsetHours > 23 ||
+    offsetMinutes > 59
+  ) {
+    return undefined;
+  }
+  const offset = (parts[8] === '-' ? -1 : 1) * (offsetHours * 60 + offsetMinutes);
+  // Built with setters because Date.UTC reads years 0 to 99 as 1900 to 1999.
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, millis);
+  const utc = new Date(date.getTime() - offset * 60_000);
+  const utcYear = utc.getUTCFullYear();
+  if (utcYear < 0 || utcYear > 9999) {
+    return undefined;
+  }
+  return utc.toISOString();
+}
 
 /**
  * @internal
- * A date stays as given ('2026-11-06'); an instant becomes UTC ISO ('2026-11-06T15:00:00.000Z'), so
- * that times with different offsets compare correctly as strings.
+ * Reads the strict time grammar: a real calendar day stays as given ('2026-11-06'), and an instant
+ * ('YYYY-MM-DDTHH:MM[:SS[.sss]]' followed by 'Z' or '±HH:MM') becomes UTC ISO
+ * ('2026-11-06T15:00:00.000Z'), so that times with different offsets compare correctly as strings.
+ * Any other string throws RangeError; a Date is accepted as it is.
  */
 export function toIsoString(time: string | Date): string {
-  if (typeof time === 'string' && ISO_DATE.test(time)) {
-    return time;
+  if (time instanceof Date) {
+    if (Number.isNaN(time.getTime())) {
+      throw new RangeError(`Invalid date or time ${String(time)}`);
+    }
+    return time.toISOString();
   }
-  const date = time instanceof Date ? time : new Date(time);
-  if (Number.isNaN(date.getTime())) {
+  const iso = parseIsoTime(time);
+  if (iso === undefined) {
     throw new RangeError(`Invalid date or time ${String(time)}`);
   }
-  return date.toISOString();
+  return iso;
 }
 
 /** A date as the first instant of its UTC day; an instant as it is. */

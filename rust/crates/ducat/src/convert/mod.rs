@@ -32,8 +32,7 @@
 //! strict validity of [`ConvertOptions::valid_at`] take the time as an argument, where ducat's
 //! `strictValidity` reads the system clock.
 //!
-//! Times are read strictly (see [`UtcInstant`]), where ducat accepts whatever JavaScript's
-//! `new Date` does; that is a deliberate divergence, ducat issue
+//! Times are read strictly (see [`UtcInstant`]), matching ducat since
 //! [#349](https://github.com/public/ducat/issues/349).
 
 #[cfg(feature = "adyen-fx")]

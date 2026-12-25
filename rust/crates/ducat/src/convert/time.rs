@@ -13,13 +13,11 @@ const MILLIS_PER_DAY: u32 = 86_400_000;
 ///
 /// [`FromStr`] reads ISO 8601 strictly: `YYYY-MM-DDTHH:MM`, optionally with `:SS` and then `.s`
 /// to `.sss`, followed by `Z` or an offset `±HH:MM`, which it converts to UTC. Anything else is
-/// [`Error::InvalidTime`], including a date-time without an offset (ducat would read it in the
-/// machine's local time), `T24:00`, lowercase `t` or `z`, an impossible date, and more than three
-/// fraction digits. ducat reads times with JavaScript's `new Date`, which accepts all of those;
-/// this is a deliberate divergence (ducat issue
-/// [#349](https://github.com/public/ducat/issues/349)). [`Display`](fmt::Display) writes
-/// `YYYY-MM-DDTHH:MM:SS.sssZ`, as JavaScript's `toISOString` does. Instants order
-/// chronologically.
+/// [`Error::InvalidTime`], including a date-time without an offset, `T24:00`, lowercase `t` or
+/// `z`, an impossible date, and more than three fraction digits. ducat reads the same grammar
+/// strictly, as of [#349](https://github.com/public/ducat/issues/349).
+/// [`Display`](fmt::Display) writes `YYYY-MM-DDTHH:MM:SS.sssZ`, as JavaScript's `toISOString` does.
+/// Instants order chronologically.
 ///
 /// ```
 /// use ducat::convert::UtcInstant;

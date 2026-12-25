@@ -49,15 +49,34 @@ The kernel of every conversion: `minor × rate × 10^scaleShift`, rounded once w
 - **Rounds:** once, with `rounding`.
 - **Throws:** `RoundingError` with `'unnecessary'` when the product isn't exact at the result scale.
 
+## Times
+
+A `Rate`'s `asOf`, `availableAt` and `validUntil`, a lookup's `asOf`, `isExpired(now)` and
+`isAvailable(at)` take a `Date` or a string in one strict grammar:
+
+- a calendar day `YYYY-MM-DD` (a real day, from `0000-01-01` to `9999-12-31`), or
+- an instant `YYYY-MM-DDTHH:MM[:SS[.sss]]` followed by `Z` or `±HH:MM`, with one to three fraction
+  digits only when seconds are present, a real date and time, and an offset that keeps the UTC
+  instant within those years.
+
+Dates stay as given (`'2026-11-06'`); instants are stored in UTC to the millisecond
+(`'2026-11-06T15:00:00.000Z'`), so times with different offsets compare correctly as strings. Any
+other string throws a `RangeError` naming it, including an offset-less time
+(`'2026-11-06T15:00:00'`, which isn't read in local time), an impossible date (`'2026-02-30'`),
+`T24:00`, lowercase `t`/`z`, a space instead of `T`, an expanded year, a non-ISO date and a partial
+date (`'2026-11'`). A date stands for its UTC day: the start where a time is compared as a start
+(`asOf`, `availableAt`, a lookup time), and the whole day (through `23:59:59.999Z`) as a
+`validUntil` or a date lookup.
+
 ## Rates
 
 ### exchangeRate
 
 `exchangeRate<From extends CurrencyInput, To extends CurrencyInput>(from: From, to: To, rate: Factor, info?: RateInfo): Rate<From, To>`
 
-An exact rate pinned to a currency pair: one unit of `from` is worth `rate` units of `to`. The rate is a decimal string (every digit kept), an `'a/b'` string, a bigint, a `Ratio`, a `Fixed`, or a JS number read at its shortest decimal form. `info` is optional metadata. Instants are stored in UTC, and dates stay as given.
+An exact rate pinned to a currency pair: one unit of `from` is worth `rate` units of `to`. The rate is a decimal string (every digit kept), an `'a/b'` string, a bigint, a `Ratio`, a `Fixed`, or a JS number read at its shortest decimal form. `info` is optional metadata. Instants are stored in UTC, and dates stay as given; times must follow the [strict grammar](#times), and a `Date` is accepted too.
 
-- **Throws:** `RangeError` when the rate isn't positive, when a date in `info` isn't a valid date or time, or when `info.quote` doesn't describe this rate. The currency codes aren't checked against the registry.
+- **Throws:** `RangeError` when the rate isn't positive, when a date in `info` isn't in the strict grammar (naming the input), or when `info.quote` doesn't describe this rate. The currency codes aren't checked against the registry.
 
 ```ts
 import { exchangeRate } from '@ducatjs/money/convert';
@@ -226,7 +245,7 @@ A new array of `items` in ascending order of their value in `options.base`, as `
 ## Types
 
 - `Rate<From, To>`: see [Rate](#rate).
-- `RateInfo`: `{ source?: string; asOf?: string | Date; availableAt?: string | Date; validUntil?: string | Date; type?: RateType; quote?: RateQuote }`. Dates are ISO-8601 dates (`'2026-11-06'`) or instants. `availableAt` hides the rate from lookups before then; a date means from the start of that UTC day.
+- `RateInfo`: `{ source?: string; asOf?: string | Date; availableAt?: string | Date; validUntil?: string | Date; type?: RateType; quote?: RateQuote }`. Dates are ISO-8601 dates (`'2026-11-06'`) or instants in the [strict grammar](#times), or a `Date`. `availableAt` hides the rate from lookups before then; a date means from the start of that UTC day.
 - `RateType`: `'mid' | 'bid' | 'ask'` or any other string (`'reference'`). `inverse()` swaps `'bid'` and `'ask'`.
 - `RateQuote`: `{ rate: string; per?: number; inverted?: boolean }`: the number exactly as published (trailing zeros kept), how many units of the published direction's first currency it is for (100 for "NOK per 100 JPY"; omitted for 1), and whether the source quoted `to` → `from`.
 - `RateJSON`: `{ from; to; rate: string; source?; asOf?; availableAt?; validUntil?; type?; quote?; derivedFrom?: RateJSON[] }`. `rate` is the exact decimal string, or `'num/den'`; `quote` is present only when it says more than `rate`.

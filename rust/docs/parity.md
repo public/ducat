@@ -246,7 +246,7 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | TS | Rust | status | note |
 |---|---|---|---|
 | `ComparatorOptions` | arguments of `ducat::convert::comparator` | same | the `base` and `query` arguments of `comparator` and `sort_by_value` |
-| `ComparatorOptions#asOf` | the `RateQuery` argument of `comparator` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | a `Time` in the `RateQuery`, parsed strictly (`YYYY-MM-DD` or an instant with `Z`/`±HH:MM`, `Err(InvalidTime)`); ducat takes a `Date` or any string `new Date` reads, `RangeError` for one it can't |
+| `ComparatorOptions#asOf` | the `RateQuery` argument of `comparator` | same | a `Time` in the `RateQuery`, read in the strict grammar (`YYYY-MM-DD` or an instant with `Z`/`±HH:MM`, `Err(InvalidTime)`); ducat reads the same grammar and throws `RangeError` naming the input, and also accepts a `Date` |
 | `ComparatorOptions#base` | the base `CurrencyCode` argument of `comparator` | same | a `CurrencyCode` |
 | `ConvertOptions` | `ducat::convert::ConvertOptions` | same | `Default` is ducat's no-options call |
 | `ConvertOptions#scale` | `ConvertOptions::scale` | same | an `Option<u16>`: `Err(InvalidScale)` past `MAX_SCALE` (ducat's `RangeError`), `Err(ScaleWithPolicy)` with a rounding policy (ducat's `TypeError`) |
@@ -262,7 +262,7 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `MoneyBag#total` | `MoneyBag::total` | same | rounded once; the rounding is required in ducat too; errors as `MoneyBag#exactTotal`, then `Err(Rounding)` |
 | `MoneyBag#values` | `MoneyBag::values` | same | a slice, in first-seen order |
 | `ProviderConvertOptions` | `ducat::convert::ProviderConvertOptions` | same | `Default` is ducat's no-options call |
-| `ProviderConvertOptions#asOf` | `ProviderConvertOptions::as_of` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | a `Time`, as `ComparatorOptions#asOf` |
+| `ProviderConvertOptions#asOf` | `ProviderConvertOptions::as_of` | same | a `Time`, as `ComparatorOptions#asOf` |
 | `ProviderConvertOptions#scale` | `ProviderConvertOptions::scale` | same | as `ConvertOptions#scale` |
 | `ProviderConvertOptions#strictValidity` | `ProviderConvertOptions::valid_at` | divergent: [no clock: times are arguments](design.md#milestone-5d1-rates-providers-and-bags) |  |
 | `Rate` | `ducat::convert::Rate<F, T>`, `AnyRate` | same | `Rate<F, T>` with the pair in the type, `AnyRate` at run time |
@@ -289,11 +289,11 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `Rate#withMargin` | `Rate::with_margin`, `AnyRate::with_margin` | same | `Err(NonPositiveRate)` for a margin of −100% or less, where ducat throws `RangeError` |
 | `RateExpiredError` | `ducat::Error::RateExpired` | same | with `from` and `to` too |
 | `RateExpiredError#validUntil` | `Error::RateExpired { valid_until }` | same | a `Time` |
-| `RateInfo` | `ducat::convert::RateInfo` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | `as_of`, `available_at` and `valid_until` are `Time`s, parsed strictly (`Err(InvalidTime)`); ducat takes a `Date` or any string `new Date` reads (local times, `T24:00`), `RangeError` for one it can't. The quote is checked by `with_info`: `Err(InvalidQuote)`, `Err(QuoteMismatch)` for ducat's `RangeError`s |
+| `RateInfo` | `ducat::convert::RateInfo` | same | `as_of`, `available_at` and `valid_until` are `Time`s, read in the strict grammar (`Err(InvalidTime)`); ducat reads the same grammar and throws `RangeError` naming the input, and also accepts a `Date`. The quote is checked by `with_info`: `Err(InvalidQuote)`, `Err(QuoteMismatch)` for ducat's `RangeError`s |
 | `RateJSON` | the `serde` shape of `Rate` | same | no named Rust type |
 | `RateProvider` | `ducat::convert::RateProvider`, `BoxedProvider` | same | a trait over `CurrencyCode`s, so providers can be trait objects |
 | `RateProvider#rate` | `RateProvider::rate` | same | returns `Option<AnyRate>` |
-| `RateQuery` | `ducat::convert::RateQuery` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | `as_of: Option<Time>`, as `ComparatorOptions#asOf` |
+| `RateQuery` | `ducat::convert::RateQuery` | same | `as_of: Option<Time>`, as `ComparatorOptions#asOf` |
 | `RateQuote` | `ducat::convert::RateQuote` | same | `per` an `Option<i64>`: below 1 is `Err(InvalidQuote)` (from `with_info`), as ducat's `RangeError` for one that isn't a positive safe integer |
 | `RateTable` | [`ducat::convert::RateTable`](../crates/ducat/src/convert/provider.rs) | same |  |
 | `RateTable#asOf` | `RateTable::as_of` | same | an `Option<Time>` |
@@ -303,7 +303,7 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `RateTable#rate` | `RateProvider::rate` for `RateTable` | same | filters by the rate's and the table's timing, as ducat |
 | `RateTable#rates` | `RateTable::rates` | same | in the order given |
 | `RateTable#validUntil` | `RateTable::valid_until` | same | an `Option<Time>` |
-| `RateTableSpec` | `ducat::convert::RateTableBuilder`, `RateTable::from_rates` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | `RateTable::with_base(base, info)` with `.rate(currency, text)`, `.entry(currency, rate)` (`Err(CurrencyMismatch)` for another pair, as ducat) and `.missing(currency)` for ducat's `null`; the timing is a `RateInfo` of `Time`s, read strictly (see `RateInfo`). `.rate` takes text: a `bigint` or `Ratio` entry goes through `entry` |
+| `RateTableSpec` | `ducat::convert::RateTableBuilder`, `RateTable::from_rates` | same | `RateTable::with_base(base, info)` with `.rate(currency, text)`, `.entry(currency, rate)` (`Err(CurrencyMismatch)` for another pair, as ducat) and `.missing(currency)` for ducat's `null`; the timing is a `RateInfo` of `Time`s (see `RateInfo`). `.rate` takes text: a `bigint` or `Ratio` entry goes through `entry` |
 | `RateType` | `ducat::convert::RateType` | same | `Mid`, `Bid`, `Ask` and any other name, as ducat's open string type |
 | `RateUnavailableError` | `ducat::Error::RateUnavailable` | same |  |
 | `RateUnavailableError#asOf` | `Error::RateUnavailable { as_of }` | same | an `Option<Time>` |
@@ -313,9 +313,9 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `SnapshotOptions#lookback` | `SnapshotOptions::lookback` | same | a `u32`, so ducat's `RangeError` for a negative or fractional lookback can't happen; a lookback reaching past 0000-01-01 stops there |
 | `SnapshotOptions#max` | `SnapshotOptions::max` | same | a `usize`: 0 is `Err(NotPositive)` from `snapshots` and `snapshots_from`, ducat's `RangeError` |
 | `Snapshots` | `ducat::convert::Snapshots`, `SnapshotsFrom` | same | `Snapshots<L, T, E>` over a loader `L` of tables `T` failing with `E`; `snapshots_from` gives a `SnapshotsFrom`, which has nothing to load |
-| `Snapshots#at` | `Snapshots::at`, `SnapshotsFrom::at` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | synchronous, returning `&T`; `Snapshots::at` takes `&mut self`, so loads never overlap (ducat shares a pending load between concurrent lookups). The days, the order they're loaded in, what is kept and every failure are ducat's: the loader's error as it is, then `Err(NoSnapshot { as_of })` (the day) where ducat throws `RateUnavailableError('*', '*', day)`, as `*` isn't a `CurrencyCode`. `as_of` is a `Time`, so ducat's `RangeError` for an invalid one is the caller's `Err(InvalidTime)` reading it |
+| `Snapshots#at` | `Snapshots::at`, `SnapshotsFrom::at` | divergent: [snapshots are synchronous](design.md#milestone-5d1-rates-providers-and-bags) | synchronous, returning `&T`; `Snapshots::at` takes `&mut self`, so loads never overlap (ducat returns a promise and shares a pending load between concurrent lookups). The days, the order they're loaded in, what is kept and every failure are ducat's: the loader's error as it is, then `Err(NoSnapshot { as_of })` (the day) where ducat throws `RateUnavailableError('*', '*', day)`, as `*` isn't a `CurrencyCode`. `as_of` is a `Time`, so ducat's `RangeError` for an invalid one is the caller's `Err(InvalidTime)` reading it |
 | `TotalOptions` | `ducat::convert::TotalOptions` | same | `Default` is ducat's no-options call |
-| `TotalOptions#asOf` | `TotalOptions::query` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | the `RateQuery`'s `Time`, as `ComparatorOptions#asOf` |
+| `TotalOptions#asOf` | `TotalOptions::query` | same | the `RateQuery`'s `Time`, as `ComparatorOptions#asOf` |
 | `TotalOptions#scale` | `TotalOptions::scale` | same | an `Option<u16>`: `Err(InvalidScale)` past `MAX_SCALE` |
 | `bag` | `MoneyBag::new`, `MoneyBag::of` | same | `MoneyBag::of(items)` (a `Result` that can't fail), `MoneyBag::new()` for none |
 | `chain` | `ducat::convert::chain` | same | providers of one type; mix kinds as `BoxedProvider`s |
@@ -327,7 +327,7 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `impliedRate` | `AnyRate::implied`, `Rate::implied` | same | `AnyRate::implied(&presented, &settled, info)` takes run-time currencies and ducat's `info` (`RateInfo::default()` for none); the typed `Rate::implied(&Money<F>, &Money<T>)` takes none (chain `with_info`). Failures in ducat's order: `Err(DivisionByZero)` for a zero `presented` (ducat's `ratio(n, 0)` `RangeError`), `Err(NonPositiveRate)` for a quotient that isn't positive (`Exchange rate must be positive`), then `with_info`'s quote errors |
 | `isRate` | — | not ported: by design (the type system) |  |
 | `multiplyByRatioAtScale` | `Money::multiply`, `AnyMoney::multiply` with a scaled `RoundingPolicy` | divergent: [single rounding into another scale](design.md#parity-decisions) | `Money::multiply`/`AnyMoney::multiply` with a `RoundingPolicy::new(mode).with_scale(s)?` rounds the product once at scale `s`; the minor-unit kernel on `Int` isn't public. Failures differ: the TS kernel checks no argument (any integer `scaleShift`, negative or past 1000, works; a fractional or infinite one is a native `RangeError` from `BigInt`, a huge one `RangeError: Maximum BigInt size exceeded`; `NaN` acts as 0), where Rust's target scale is a `u16` and `with_scale` returns `Err(InvalidScale)` past `MAX_SCALE` (1000), so no shift to a negative or a >1000 scale; nothing panics |
-| `rateFromJSON` | `serde::Deserialize` for `Rate`/`AnyRate` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | `Deserialize` reads the times strictly (see `RateInfo`) and the rate as `Ratio`'s `FromStr`; ducat reads them with `new Date` and `ratio()` |
+| `rateFromJSON` | `serde::Deserialize` for `Rate`/`AnyRate` | divergent: [a ratio string has one slash](design.md#parity-decisions) | `Deserialize` reads the times in the strict grammar (see `RateInfo`) and the rate as `Ratio`'s `FromStr`, which reads one slash (`"1/2/3"` is refused); ducat reads them with `ratio()`, which splits at the first slash and recurses (`"1/2/3"` is 3/2) |
 | `rateOf` | `ducat::convert::rate_of`, `Rate::lookup` | same | `Err(RateUnavailable)` when the provider has none, `Err(CurrencyMismatch)` when it answers for another pair, as ducat |
 | `rateTable` | `RateTable::with_base`, `RateTable::from_rates` | same | see `RateTableSpec` |
 | `reversed` | `ducat::convert::reversed` | same |  |
@@ -345,7 +345,7 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 |---|---|---|---|
 | `EcbAvailableAt` | `ducat::convert::Publication` | divergent: [publication times without time-zone data](design.md#milestone-5d2-rate-sources) | `Unknown`, `Stated`, `Given(&dyn Fn)` |
 | `EcbOptions` | `ducat::convert::ecb::EcbOptions` | same | `Default` is ducat's no-options call |
-| `EcbOptions#availableAt` | `EcbOptions::available_at` | divergent: [publication times without time-zone data](design.md#milestone-5d2-rate-sources) | `Publication::Stated` is ducat's `true`: 16:00 Frankfurt time by the EU summer-time rule written out (agrees with tzdata 1999 to 2039), where ducat asks `Intl` for Europe/Berlin; `Given` returns a `Time`, where ducat's function may return any date string or `Date` |
+| `EcbOptions#availableAt` | `EcbOptions::available_at` | divergent: [publication times without time-zone data](design.md#milestone-5d2-rate-sources) | `Publication::Stated` is ducat's `true`: 16:00 Frankfurt time by the EU summer-time rule written out (agrees with tzdata 1999 to 2039), where ducat asks `Intl` for Europe/Berlin; `Given` returns a `Time`, where ducat's function may return a date string or `Date` |
 | `EcbSdmxOptions` | `ducat::convert::ecb::EcbSdmxOptions` | same | `Default` is ducat's no-options call |
 | `EcbSdmxOptions#availableAt` | `EcbSdmxOptions::available_at` | divergent: [publication times without time-zone data](design.md#milestone-5d2-rate-sources) | as `EcbOptions#availableAt` |
 | `EcbSdmxOptions#decimals` | `EcbSdmxOptions::decimals` | same | a slice of `(code, u8)`, as `parse_ecb_sdmx_decimals` returns it; more than 30 is `Err(InvalidDecimals)`, ducat's `RangeError` |
@@ -363,7 +363,7 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `Fallback` | `ducat::convert::history::Fallback` | same | `day` a `Date`, `reason` a `FallbackReason` |
 | `FallbackReason` | `ducat::convert::history::FallbackReason` | same | `NoTable`, `NotYetAvailable`, `Expired`, `Missing`, `NotQuoted` |
 | `QuotedRate` | `ducat::convert::history::QuotedRate` | same | `per: Option<i64>` (below 1 is `Err(InvalidQuote)`), `decimals: Option<u8>` (past 30 `Err(InvalidDecimals)`), as ducat's `RangeError`s |
-| `QuotedTableSpec` | `ducat::convert::history::QuotedTableSpec` | divergent: [times are read strictly](design.md#milestone-5d1-rates-providers-and-bags) | `base` and the rates' codes are `CurrencyCode`s (`unknown` holds other codes), the timing a `RateInfo` of `Time`s read strictly (see `./convert` `RateInfo`) |
+| `QuotedTableSpec` | `ducat::convert::history::QuotedTableSpec` | same | `base` and the rates' codes are `CurrencyCode`s (`unknown` holds other codes), the timing a `RateInfo` of `Time`s (see `./convert` `RateInfo`) |
 | `RateHistory` | `ducat::convert::history::RateHistory` | same |  |
 | `RateHistory#lookup` | `RateHistory::lookup` | same | a `RateLookup` with the days passed over, as ducat |
 | `RateHistory#rate` | `RateProvider::rate` for `RateHistory` | same |  |
