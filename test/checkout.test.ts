@@ -17,6 +17,7 @@ import {
   toCheckoutAmount,
   CHECKOUT_RULES,
 } from '../src/checkout.js';
+import data from '../data/checkout.json' with { type: 'json' };
 
 describe('Checkout.com', () => {
   // the request examples on the "Format the amount value" page
@@ -69,6 +70,30 @@ describe('Checkout.com', () => {
       0,
     );
   });
+  it("takes at most data/checkout.json's maximumAmount, after rounding", () => {
+    const max = data.maximumAmount;
+    expect(max).toBe(9_999_999_999);
+    expect(toCheckoutAmount(fromCheckout(max, 'JPY'))).toBe(max);
+    expect(() => toCheckoutAmount(fromCheckout(max + 1, 'JPY'))).toThrow(RangeError);
+    expect(toCheckoutAmount(money('99999999.99', 'USD'))).toBe(max);
+    expect(() => toCheckoutAmount(money('100000000.00', 'USD'))).toThrow(RangeError);
+    // the last digit of a three-decimal amount and the last two of a CLP payment are 0
+    expect(toCheckoutAmount(money('9999999.990', 'BHD'))).toBe(9_999_999_990);
+    expect(() => toCheckout(money('10000000.000', 'BHD'))).toThrow(RangeError);
+    expect(toCheckoutAmount(money('99999999', 'CLP'))).toBe(9_999_999_900);
+    expect(() => toCheckoutAmount(money('100000000', 'CLP'))).toThrow(RangeError);
+    const standalone = { standalone: true };
+    expect(toCheckoutAmount(money('99999999.99', 'CLP', { scale: 2 }), standalone)).toBe(max);
+    expect(() => toCheckoutAmount(money('100000000.00', 'CLP', { scale: 2 }), standalone)).toThrow(
+      RangeError,
+    );
+    expect(() =>
+      toCheckoutAmount(money('99999999.995', 'USD'), { rounding: 'halfExpand' }),
+    ).toThrow(RangeError);
+    // reading is not limited
+    expect(toDecimal(fromCheckout(max + 1, 'JPY'))).toBe('10000000000');
+  });
+
   it('amounts beyond a safe integer throw', () => {
     expect(() => toCheckoutAmount(fromMinor(2n ** 60n, 'USD'))).toThrow(/too large/);
     expect(() => fromCheckout(2 ** 53, 'USD')).toThrow(RangeError);

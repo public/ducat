@@ -46,7 +46,7 @@
     "The amount is a decimal string in major units. HUF and TWD (ISO 2 decimals) and JPY must be whole numbers; every other listed currency is two-decimal, as in ISO 4217.",
     "The Orders schema mentions TND (three decimals) as an example, but TND is not on either currency page, so it is not accepted here.",
     "The two currency pages disagree: the REST reference page (linked from the Orders schema) lists RUB; the general reference page does not.",
-    "The schema pattern allows a leading minus and a bare fraction such as \".5\"; the text says the amount must be positive. ducat emits a leading 0 and does not enforce the sign."
+    "The schema pattern allows a leading minus and a bare fraction such as \".5\"; the text says the amount must be positive. ducat emits a leading 0 and refuses negative amounts."
   ],
   "unverified": [
     {

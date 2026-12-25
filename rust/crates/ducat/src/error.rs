@@ -164,7 +164,7 @@ pub enum Error {
     NegativeAmount,
     /// A zero amount for a processor field that refuses it (Braintree).
     ZeroAmount,
-    /// A processor amount beyond what it takes: an integer beyond 2^53 − 1, or more than 15 digits before PayPal's point.
+    /// A processor amount beyond what it takes: an integer beyond 2^53 − 1 (Checkout.com: above 9999999999), or more than 15 digits before PayPal's point.
     AmountTooLarge,
     /// A rate time that isn't a date `YYYY-MM-DD` or an instant `YYYY-MM-DDTHH:MM[:SS[.sss]]`
     #[cfg_attr(

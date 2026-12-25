@@ -14,6 +14,12 @@ import type { RoundingMode } from './rounding.js';
 
 export { CHECKOUT_RULES };
 
+// Checkout.com documents two limits (data/checkout.json). The format page: "Be greater than zero;
+// Not contain decimals; Not contain more than nine digits". The API schema, PaymentRequest.amount:
+// {"maximum": 9999999999, "minimum": 0}. The larger one is enforced: both refuse anything above it,
+// so ducat never refuses an amount the API may accept.
+const MAXIMUM_AMOUNT = 9_999_999_999;
+
 /** Checkout.com's [exponent, payment multiple, Standalone API multiple] for a currency. */
 function rulesFor(currency: string) {
   const rules = CHECKOUT_RULES[currency.toUpperCase()];
@@ -46,7 +52,8 @@ export interface CheckoutAmountOptions {
 
 /**
  * The integer `amount` to send, e.g. toCheckoutAmount(money('5000', 'CLP')) === 500000.
- * Throws a RangeError for negative amounts (refunds are sent as positive amounts).
+ * Throws a RangeError for negative amounts (refunds are sent as positive amounts) and for an integer
+ * above 9999999999, the API schema's maximum.
  * SLL and XDR are on Checkout.com's list but not in ISO 4217's active list: call
  * `defineCurrency('SLL', 2)` or `defineCurrency('XDR', 2)` before using them.
  */
@@ -56,7 +63,20 @@ export function toCheckoutAmount(money: Money, options?: CheckoutAmountOptions):
   const rounding = options?.rounding ?? 'unnecessary';
 
   // "Be greater than zero", except 0 for a card verification (API reference); refunds are positive.
-  return toProcessorAmount('Checkout.com', money, exponent, multiple, rounding, 'nonNegative');
+  const amount = toProcessorAmount(
+    'Checkout.com',
+    money,
+    exponent,
+    multiple,
+    rounding,
+    'nonNegative',
+  );
+  if (amount > MAXIMUM_AMOUNT) {
+    throw new RangeError(
+      `Checkout.com takes an amount of at most ${MAXIMUM_AMOUNT}, not ${amount}`,
+    );
+  }
+  return amount;
 }
 
 /** `{ amount, currency }` for a payment request. */

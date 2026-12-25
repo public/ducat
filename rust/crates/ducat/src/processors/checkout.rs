@@ -118,6 +118,12 @@ pub struct CheckoutAmount {
     pub currency: String,
 }
 
+// Checkout.com documents two limits (data/checkout.json). The format page: "Be greater than zero;
+// Not contain decimals; Not contain more than nine digits". The API schema, PaymentRequest.amount:
+// {"maximum": 9999999999, "minimum": 0}. The larger one is enforced: both refuse anything above it,
+// so ducat never refuses an amount the API may accept.
+const MAXIMUM_AMOUNT: i64 = 9_999_999_999;
+
 fn to_amount(
     amount: &crate::amount::Amount,
     currency: CurrencyCode,
@@ -130,13 +136,17 @@ fn to_amount(
         rule.multiple
     };
     // "be greater than zero", except 0 for a card verification; refunds are positive
-    to_integer(
+    let amount = to_integer(
         amount,
         rule.exponent,
         multiple,
         options.rounding,
         Sign::NonNegative,
-    )
+    )?;
+    if amount > MAXIMUM_AMOUNT {
+        return Err(Error::AmountTooLarge);
+    }
+    Ok(amount)
 }
 
 impl<C: Currency> Money<C> {
@@ -147,7 +157,7 @@ impl<C: Currency> Money<C> {
     /// [`Error::Rounding`] when a coarser amount is needed and `options.rounding` is
     /// [`Rounding::Unnecessary`] (CLP payments need whole units; the three-decimal currencies a
     /// last digit of 0); [`Error::NegativeAmount`]; [`Error::UnsupportedCurrency`];
-    /// [`Error::AmountTooLarge`] beyond 2^53 − 1.
+    /// [`Error::AmountTooLarge`] above 9999999999, the maximum in Checkout.com's API schema.
     pub fn to_checkout_amount(&self, options: &CheckoutOptions) -> Result<i64, Error> {
         to_amount(&self.amount, C::CODE, options)
     }

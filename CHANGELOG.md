@@ -41,6 +41,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   English dates, partial dates) are now refused. **Upgrading:** pass a `Date`, or add `Z` or an
   offset to an offset-less time, and fix impossible dates; the grammar is in the [convert
   reference](docs/reference/convert.md#times) (#349).
+- `toCheckoutAmount` and `toCheckout` throw `RangeError` when the integer amount, after rounding,
+  is above 9999999999, the maximum in Checkout.com's API schema (`PaymentRequest.amount`); they
+  used to take any safe integer. Checkout.com's format page says at most nine digits; ducat
+  enforces the larger limit, so it never refuses an amount the API may accept. The Rust port
+  returns `Error::AmountTooLarge`.
 
 ### Fixed
 

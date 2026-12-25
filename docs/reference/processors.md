@@ -99,7 +99,7 @@ Reads an Adyen `amount` object: `fromAdyen({ value: 15000, currency: 'IDR' })` i
 The integer `amount` to send: `toCheckoutAmount(money('5000', 'CLP'))` is 500000 (Checkout.com: 2 decimals, must end in 00). SLL and XDR are on Checkout.com's list but not in ISO 4217's active list: call `defineCurrency('SLL', 2)` or `defineCurrency('XDR', 2)` before using them.
 
 - **Rounds:** only with `options.rounding`, to Checkout.com's exponent and multiple.
-- **Throws:** `RoundingError` when a coarser amount is needed and no mode is given (CLP payments need a multiple of 100; three-decimal currencies a last digit of 0); `RangeError` for a negative amount, a currency Checkout.com doesn't list, or an amount beyond a safe integer.
+- **Throws:** `RoundingError` when a coarser amount is needed and no mode is given (CLP payments need a multiple of 100; three-decimal currencies a last digit of 0); `RangeError` for a negative amount, a currency Checkout.com doesn't list, or an integer above 9999999999 (checked after rounding). Checkout.com documents two limits, the format page's "Not contain more than nine digits" and the API schema's `{"maximum": 9999999999, "minimum": 0}`; ducat enforces the schema's, which both refuse to go beyond.
 
 ### toCheckout
 

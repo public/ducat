@@ -347,6 +347,57 @@ fn checkout_zero_passes_negatives_and_large_amounts_fail() -> Result {
 }
 
 #[test]
+fn checkout_takes_at_most_the_data_s_maximum_amount() -> Result {
+    let max: i64 = include_str!("../../../../../data/checkout.json")
+        .split_once("\"maximumAmount\": ")
+        .and_then(|(_, rest)| rest.split_once(','))
+        .and_then(|(number, _)| number.parse().ok())
+        .unwrap();
+    assert_eq!(max, 9_999_999_999);
+    let default = CheckoutOptions::default();
+    let too_large = Err(Error::AmountTooLarge);
+    assert_eq!(
+        Money::<Jpy>::from_checkout(max)?.to_checkout_amount(&default)?,
+        max
+    );
+    assert_eq!(
+        Money::<Jpy>::from_checkout(max + 1)?.to_checkout_amount(&default),
+        too_large
+    );
+    assert_eq!(m::<Usd>("99999999.99").to_checkout_amount(&default)?, max);
+    assert_eq!(
+        m::<Usd>("100000000").to_checkout_amount(&default),
+        too_large
+    );
+    // the last digit of a three-decimal amount and the last two of a CLP payment are 0
+    assert_eq!(
+        m::<Bhd>("9999999.990").to_checkout_amount(&default)?,
+        9_999_999_990
+    );
+    assert_eq!(m::<Bhd>("10000000").to_checkout_amount(&default), too_large);
+    assert_eq!(
+        m::<Clp>("99999999").to_checkout_amount(&default)?,
+        9_999_999_900
+    );
+    assert_eq!(
+        m::<Clp>("100000000").to_checkout_amount(&default),
+        too_large
+    );
+    let standalone = checkout_with(true, Rounding::Unnecessary);
+    assert_eq!(
+        m::<Clp>("99999999.99").to_checkout_amount(&standalone)?,
+        max
+    );
+    assert_eq!(
+        m::<Clp>("100000000").to_checkout_amount(&standalone),
+        too_large
+    );
+    let up = checkout_with(false, Rounding::HalfExpand);
+    assert_eq!(m::<Usd>("99999999.995").to_checkout_amount(&up), too_large);
+    Ok(())
+}
+
+#[test]
 fn checkout_historic_and_unlisted_currencies() -> Result {
     assert!(checkout::is_currency("SLL") && checkout::is_currency("usd"));
     let sll = AnyMoney::parse("1", CurrencyCode::historic("SLL")?)?;

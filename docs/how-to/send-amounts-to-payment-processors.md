@@ -49,6 +49,15 @@ When the processor needs less precision than the value has, the conversion throw
 
 Signs follow each processor's docs and are checked after rounding. Checkout.com (a card verification) and PayPal (breakdown fields) take zero, Braintree doesn't ("Amount must be greater than zero"), and none of the three takes negative amounts: send refunds as positive amounts. Klarna takes both, because its order lines document negative amounts for discounts ("Negative when type is discount").
 
+Checkout.com also has an upper limit: its format page says at most nine digits and its API schema a maximum of 9999999999. ducat takes up to the schema's maximum and throws `RangeError` above it:
+
+```ts
+import { money } from '@ducatjs/money';
+import { toCheckout } from '@ducatjs/money/checkout';
+
+toCheckout(money('100000000.00', 'USD')); // throws RangeError
+```
+
 ## Read amounts back
 
 `fromStripe`, `fromAdyen`, `fromCheckout`, `fromPayPal`, `fromBraintree` and `fromKlarna` return the value at its ISO scale when that is exact, and otherwise keep the processor's extra precision instead of rounding it away.

@@ -30,6 +30,7 @@
     }
   },
   "defaultExponent": 2,
+  "maximumAmount": 9999999999,
   "exponents": {
     "BIF": 0,
     "DJF": 0,
@@ -219,7 +220,7 @@
     "Three-decimal currencies include IQD and LYD (Stripe lists neither); all seven need the last digit 0.",
     "UYI (ISO 0 decimals) is not on the currency-codes page. MGA follows ISO (2), unlike Stripe (0).",
     "The currency-codes page lists SLL (withdrawn from ISO 4217) and XDR (ISO minor unit N.A.); both fall under \"all other currencies\" (2). It does not list CLF, UYW, UYI, VED or ZWG.",
-    "Limits disagree: the format page says greater than zero and at most nine digits; the API reference allows 0 (card verification) up to 9999999999 (ten digits). Neither limit is enforced by ducat."
+    "Limits disagree: the format page says greater than zero and at most nine digits; the API reference allows 0 (card verification) up to 9999999999 (ten digits). ducat takes 0 and refuses only an amount above maximumAmount, the API schema's, which both sources refuse."
   ],
   "unverified": [
     {

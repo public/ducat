@@ -101,6 +101,35 @@ def checkout_rules() -> dict:
     return rules
 
 
+CHECKOUT_MAXIMUM = read_json("checkout.json")["maximumAmount"]
+
+# rows at and above Checkout.com's maximum amount (docs/reference/processors.md), which the random
+# amounts reach for few currencies: (currency, amount, extra row fields)
+CHECKOUT_MAXIMUM_ROWS = [
+    ("JPY", "9999999999", {}),
+    ("JPY", "10000000000", {}),
+    ("USD", "99999999.99", {}),
+    ("USD", "100000000.00", {}),
+    ("USD", "99999999.995", {"rounding": "halfExpand"}),
+    ("BHD", "9999999.990", {}),
+    ("BHD", "10000000.000", {}),
+    ("CLP", "99999999", {}),
+    ("CLP", "100000000", {}),
+    ("CLP", "99999999.99", {"standalone": True}),
+    ("CLP", "100000000.00", {"standalone": True}),
+]
+
+
+def checkout_maximum_rows(rule_table: dict) -> list:
+    rows = []
+    for code, amount, extra in CHECKOUT_MAXIMUM_ROWS:
+        whole, _, fraction = amount.partition(".")
+        row = {"processor": "checkout", "currency": code, "amount": amount, **extra}
+        row["wire"], row["error"] = to_wire("checkout", rule_table[code], int(whole + fraction), len(fraction), extra.get("rounding", "unnecessary"), extra.get("standalone", False))
+        rows.append(row)
+    return rows
+
+
 def iso_default_rules(name: str, iso: dict) -> dict:
     """PayPal, Braintree and Klarna: the listed exponents, the ISO exponent for the others"""
     data = read_json(f"{name}.json")
@@ -145,8 +174,8 @@ def plain(units: int, scale: int) -> str:
 def to_wire(processor: str, rule, units: int, scale: int, mode: str, context: bool):
     """(wire, error): the amount at the processor's exponent, rescaled with `mode` and then made a
     multiple of the processor's multiple with it, each step rounding once ('unnecessary' refuses),
-    its sign checked after rounding; an integer beyond 2^53 - 1, and more than 15 digits before
-    PayPal's point, are range errors"""
+    its sign checked after rounding; an integer beyond 2^53 - 1, one above Checkout.com's maximum,
+    and more than 15 digits before PayPal's point, are range errors"""
     exponent, multiple, context_multiple = rule
     multiple = context_multiple if context else multiple
     if exponent >= scale:
@@ -161,6 +190,8 @@ def to_wire(processor: str, rule, units: int, scale: int, mode: str, context: bo
             return None, "rounding"
         minor = steps * multiple
     if processor in INTEGER and abs(minor) > MAX_SAFE:
+        return None, "range"
+    if processor == "checkout" and minor > CHECKOUT_MAXIMUM:
         return None, "range"
     sign = SIGNS[processor]
     if sign != "any" and minor < 0:
@@ -255,6 +286,8 @@ def to_rows(rng, rules: dict, iso: dict, historic: dict) -> list:
                 row["rounding"] = mode
             row["wire"], row["error"] = to_wire(processor, table[code], units, scale, mode, context)
             rows.append(row)
+        if processor == "checkout":
+            rows += checkout_maximum_rows(table)
         # ISO currencies the processor doesn't list: refused, whatever the amount
         for code in [code for code in sorted(iso) if code not in table][:3]:
             rows.append({"processor": processor, "currency": code, "amount": plain(100, iso[code]), "wire": None, "error": "range"})
