@@ -1,8 +1,8 @@
 # What must pass before mf merges a branch. The rust job runs on mf without network: mf fetches the
 # crates that rust/Cargo.lock names beforehand. The typescript job runs on a GitHub-hosted runner,
 # as .mf/github.toml says, with the dependencies installed by .mf/workflows/github/mf.yml. The other
-# checks (more runtimes, browsers, databases, MSRV, no_std, build time) are in .github/workflows,
-# which GitHub runs when main arrives there.
+# checks (more runtimes, browsers, databases, MSRV, no_std, build time, clippy's smaller feature
+# sets, the Rust docs) are in .github/workflows, which GitHub runs when main arrives there.
 jobs:
   rust:
     runs-on: rust
@@ -12,10 +12,22 @@ jobs:
     steps:
       - name: notices name the data each crate embeds
         run: python3 scripts/check-rust-notices.py
+      # rust.yml's fmt and its main clippy command; there clippy is the newest stable's, here the
+      # runner image's
+      - name: format
+        run: cd rust && cargo fmt --all -- --check
+      - name: clippy, every feature
+        run: cd rust && cargo clippy --offline --workspace --exclude ducat-benches --all-targets --all-features --locked -- -D warnings
       - name: the workspace's tests, against the conformance suite
         run: cd rust && cargo test --offline --workspace --exclude ducat-benches --locked --no-fail-fast
       - name: every language of ducat-format
         run: cd rust && cargo test --offline -p ducat-format --locked --no-fail-fast --features full
+      - name: ducat-format with English alone, and with no language
+        run: |
+          set -eu
+          cd rust
+          cargo test --offline -p ducat-format --locked --no-fail-fast --no-default-features --features en
+          cargo test --offline -p ducat-format --locked --no-fail-fast --no-default-features
       - name: optional features (CLDR names, proptest, time zones)
         run: |
           set -eu
