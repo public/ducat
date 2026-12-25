@@ -14,6 +14,8 @@ Methods on one class pull every feature into every bundle: a bundler can't drop 
 
 Importing a module (`import '@ducatjs/money/allocate'`, or any named import from it) installs its methods on `Money.prototype`, and its `declare module` augmentation makes them type-check. Without the import, `m.allocate()` is a compile error.
 
+Plain JavaScript has no compile step, so there the same mistake is `m.allocate is not a function`, which doesn't say what to import. For development, [`@ducatjs/money/dev`](../reference/dev.md) makes it `allocate comes from @ducatjs/money/allocate: import '@ducatjs/money/allocate'`. It is a separate entry so that nothing else pays for it, and not for production: it slows every Money down.
+
 The trade-off: the methods are installed for the whole program, so one import anywhere makes them available everywhere at run time, while TypeScript only knows about them in a program that includes the import. Import a module in each file that uses its methods: the import is cheap and installing twice is harmless. It also keeps working where files run in isolation (test runners, workers), where a single import in the entry point would leave `m.allocate` undefined at run time even though the code type-checks.
 
 Installed methods are global at run time, and that is the cost of this design. Two modules could fight over a name, so `extendMoney`, the function every module (and yours) installs through, refuses names Money already has (its own methods, or ones another module added) and the names every object inherits. A module passes an `owner` so that a second copy of the same module (hot reload, two installed copies) replaces its own methods instead of throwing.

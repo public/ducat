@@ -57,6 +57,7 @@ The pages mirror the package: one per entry, or one for a family of entries (the
 | `@ducatjs/money/fn`                 | nothing                                                             | every operation as a plain function, core and modules                                              | [fn](fn.md)                     |
 | `@ducatjs/money/iso`                | nothing (registers every ISO 4217 currency, for `/fn`)              | nothing                                                                                            | [fn](fn.md)                     |
 | `@ducatjs/money/iso/EUR`, ...       | nothing (registers that one currency, for `/fn`)                    | nothing                                                                                            | [fn](fn.md)                     |
+| `@ducatjs/money/dev`                | nothing (for development: a missing import is named)                | nothing                                                                                            | [dev](dev.md)                   |
 
 Also in the reference:
 

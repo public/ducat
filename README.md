@@ -171,3 +171,4 @@ Each module is an opt-in entry: importing it installs its methods on `Money` and
 | `@ducatjs/money/fn`                 | nothing                                                             | every operation as a plain function, core and modules                                              |
 | `@ducatjs/money/iso`                | nothing (registers every ISO 4217 currency, for `/fn`)              | nothing                                                                                            |
 | `@ducatjs/money/iso/EUR`, ...       | nothing (registers that one currency, for `/fn`)                    | nothing                                                                                            |
+| `@ducatjs/money/dev`                | nothing (for development: a missing import is named)                | nothing                                                                                            |

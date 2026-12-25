@@ -61,7 +61,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 
 [The entries](reference/README.md) lists every package entry: what it installs on `Money` and what it exports.
 
-- The core: [`@ducatjs/money`](reference/money.md), [`/fn` and `/iso`](reference/fn.md), [`/all`](reference/all.md)
+- The core: [`@ducatjs/money`](reference/money.md), [`/fn` and `/iso`](reference/fn.md), [`/all`](reference/all.md), [`/dev`](reference/dev.md)
 - Arithmetic and rounding: [`/allocate`](reference/allocate.md), [`/tax`](reference/tax.md), [`/math`](reference/math.md), [`/exact`](reference/exact.md), [`/policy`](reference/policy.md), [`/cash`](reference/cash.md), [`/pricing`](reference/pricing.md), [`/context`](reference/context.md), [`/finance`](reference/finance.md)
 - Decimals: [`/fixed` and `/fixed/money`](reference/fixed.md)
 - Conversion: [`/convert`](reference/convert.md), [rate sources](reference/rate-sources.md) (`/convert/ecb`, `/history`, `/boc`, `/fed`, `/boe`, `/hmrc`, `/fetch`, `/stripe-fx`, `/adyen-fx`)

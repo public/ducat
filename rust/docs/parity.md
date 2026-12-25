@@ -164,6 +164,12 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `toScale` | `Money::to_scale`, `AnyMoney::to_scale` | divergent: [no default rounding](design.md#decisions-made-while-building-milestone-1) | as `.` `Money#toScale`: the `Rounding` is required |
 | `toScaledUnits` | `Money::units`, `AnyMoney::units` | same | an `&Int` |
 
+### `./dev`
+
+| TS | Rust | status | note |
+|---|---|---|---|
+| `(import)` | a missing method is a compile error | not ported: by design, JavaScript only | nothing to install: the compiler reports a method that isn't there |
+
 ### `./iso`
 
 | TS | Rust | status | note |

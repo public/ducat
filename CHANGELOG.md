@@ -9,6 +9,12 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- `import '@ducatjs/money/dev'` (for development) makes a call to a method whose module isn't
+  imported throw an error that names the import, such as `addTax comes from @ducatjs/money/tax:
+  import '@ducatjs/money/tax'`, where JavaScript alone says `m.addTax is not a function`. With it,
+  `'addTax' in m` is true and `typeof m.addTax` is `'function'`, and creating and using Money is
+  several times slower, so don't load it in production or benchmarks. No other entry changes
+  (#210).
 - `tryMoney(amount, currency, options?)` is `money()` for input that may be bad: it returns
   `undefined` for an invalid decimal string, a number `money()` refuses, too many decimals or an
   unknown currency, and still throws for bad options, including a rounding mode that doesn't exist.

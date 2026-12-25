@@ -46,6 +46,9 @@
       "iso": [
         "./dist/plugins/iso.d.ts"
       ],
+      "dev": [
+        "./dist/plugins/dev.d.ts"
+      ],
       "iso/*": [
         "./dist/generated/iso/*.d.ts"
       ],
@@ -234,6 +237,10 @@
     "./iso": {
       "types": "./dist/plugins/iso.d.ts",
       "default": "./dist/plugins/iso.js"
+    },
+    "./dev": {
+      "types": "./dist/plugins/dev.d.ts",
+      "default": "./dist/plugins/dev.js"
     },
     "./iso/*": {
       "types": "./dist/generated/iso/*.d.ts",

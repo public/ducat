@@ -2,6 +2,7 @@
   "core": 5.74,
   "overCoreTolerance": 0.02,
   "overCore": {
+    "@ducatjs/money/dev": 0.58,
     "@ducatjs/money/allocate": 1.55,
     "@ducatjs/money/tax": 0.3,
     "@ducatjs/money/math": 0.56,

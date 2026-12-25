@@ -81,6 +81,16 @@ const programs = [
     code: `import { money } from '@ducatjs/money/fn'; import '@ducatjs/money/iso/EUR'; money('1', 'EUR'); const m = money('1', 'USD'); ${PROBE}`,
   },
   {
+    name: '/dev, naming the missing import',
+    expect: "addTax comes from @ducatjs/money/tax: import '@ducatjs/money/tax'",
+    code: `import '@ducatjs/money/dev'; import { money } from '@ducatjs/money'; try { money('1', 'EUR').addTax(20); } catch (error) { console.log(error.message); }`,
+  },
+  {
+    name: '/dev, then the module it would name',
+    expect: 'methods',
+    code: `import '@ducatjs/money/dev'; import { money } from '@ducatjs/money'; import '@ducatjs/money/tax'; const m = money('1', 'EUR'); m.addTax(20); ${PROBE}`,
+  },
+  {
     name: '/iso, then /fn',
     expect: 'no methods',
     code: `import '@ducatjs/money/iso'; import { money } from '@ducatjs/money/fn'; const m = money('1', 'KWD'); ${PROBE}`,
@@ -91,7 +101,15 @@ const programs = [
 // whole ISO table. The /testing setup entries install on a test runner's expect, so they can't run
 // here; test/entries.test.ts loads them.
 const pkg = JSON.parse(readFileSync(join(root, 'package.json'), 'utf8'));
-const LEAN = new Set(['.', './fn', './fixed', './territories', './words', './package.json']);
+const LEAN = new Set([
+  '.',
+  './fn',
+  './dev',
+  './fixed',
+  './territories',
+  './words',
+  './package.json',
+]);
 const NOT_RUNNABLE = new Set(['./testing/vitest', './testing/jest']);
 for (const key of Object.keys(pkg.exports)) {
   if (LEAN.has(key) || NOT_RUNNABLE.has(key) || key.startsWith('./words/') || key.includes('*')) {
