@@ -1,3 +1,6 @@
 # ducat's settings on microforge, read from main.
 # Beads keeps Dolt's bookkeeping branches here; they aren't code.
 ignore_branches = ["__dolt_*"]
+
+# Author and committer of the commits mf's merge queue makes; the branch's other authors become co-authors.
+commit_author = "Alex Stapleton <alexs@prol.etari.at>"
