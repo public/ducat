@@ -140,6 +140,7 @@ describe('the reference names everything the package exports', () => {
     expect(missing, 'add these entries to PAGES in test/docs-reference.test.ts').toEqual([]);
   });
 
+  // imports every package entry in turn; a slow machine can exceed the general 20 s limit
   it('every value an entry exports is on its page', async () => {
     const problems: string[] = [];
     // a name re-exported from another entry counts on that entry's page too
@@ -177,7 +178,7 @@ describe('the reference names everything the package exports', () => {
       }
     }
     expect(problems.join('\n')).toBe('');
-  });
+  }, 120_000);
 
   it.skipIf(MUTATION)(
     'every exported type is on its page',

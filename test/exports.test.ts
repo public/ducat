@@ -168,6 +168,7 @@ describe('package entries', () => {
     expect(actual).toEqual(expected);
   });
 
+  // imports every package entry in turn; a slow machine can exceed the general 20 s limit
   it('every /drizzle dialect exports its column types, and none re-exports the SQL helpers', async () => {
     const internal = new Set(Object.keys(await import('../src/sql.js')));
     const expectedNames: Record<string, string[]> = {
@@ -239,7 +240,7 @@ describe('package entries', () => {
     }
     expect(drizzleNames).toEqual(expectedNames);
     expect(leaked).toEqual({});
-  });
+  }, 120_000);
 });
 
 describe('schema entries', () => {
