@@ -33,6 +33,12 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Fixed
 
+- `adyenRate` refuses a Creation Date that isn't a real wall-clock time (such as
+  `2026-02-30 14:00:00` or `2026-11-06 25:00:00`) with a `RangeError` naming it, with and without
+  an account `timeZone` or TimeZone label; it no longer rolls the day over or throws an unrelated
+  `Invalid time value`. With an account `timeZone`, years 0 to 99 are read literally (year 0050
+  was 1950 before) and offsets with seconds are exact (Africa/Monrovia in 1960 is −00:44:30, not
+  rounded to the minute), matching the Rust port (#404).
 - `adyenRate` with an account `timeZone` now resolves wall times in DST gaps and folds as Temporal's
   `"compatible"`, which changes their instant: a fold now takes the earlier instant (it took the
   later east of UTC, e.g. Amsterdam 02:30 on 25 October 2026 is now 00:30Z, not 01:30Z) and a gap

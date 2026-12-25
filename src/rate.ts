@@ -124,8 +124,11 @@ const ISO_INSTANT =
   /^(\d{4})-(\d\d)-(\d\d)T(\d\d):(\d\d)(?::(\d\d)(?:\.(\d{1,3}))?)?(?:Z|([+-])(\d\d):(\d\d))$/;
 const DAYS_IN_MONTH = [31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
 
-/** Whether year-month-day is a day of the proleptic Gregorian calendar. */
-function isRealDay(year: number, month: number, day: number): boolean {
+/**
+ * @internal
+ * Whether year-month-day is a day of the proleptic Gregorian calendar.
+ */
+export function isRealDay(year: number, month: number, day: number): boolean {
   if (month < 1 || month > 12 || day < 1) {
     return false;
   }

@@ -572,8 +572,9 @@ Shapes [`parity.md`](parity.md) marks `divergent` or `not ported` in this sectio
   amounts; it would be a JSON form ducat refuses.
 
 - **Adyen's Creation Date.** `adyen_rate` reads the Creation Date as `Date.parse` would but never fails on it: a date
-  or time it can't read gives the local day (or no `as_of`), where ducat throws a `RangeError`; and it takes ISO and
-  historic codes only (`UnknownCurrency`), where ducat takes any string.
+  or time it can't read gives the local day (or no `as_of`), where ducat throws a `RangeError` naming a Creation
+  Date with a time that isn't a real wall-clock time; and it takes ISO and historic codes only (`UnknownCurrency`),
+  where ducat takes any string.
 - **Adyen's account time zone.** `AdyenRateOptions::time_zone` refuses ICU's legacy three-letter IDs (`ACT`, `AET`,
   `AGT`, `ART`, `AST`, `BET`, `BST`, `CAT`, `CNT`, `CST`, `CTT`, `EAT`, `ECT`, `IET`, `IST`, `JST`, `MIT`, `NET`, `NST`,
   `PLT`, `PNT`, `PRT`, `PST`, `SST`, `VST`) and the removed `SystemV/` zones, `US/Pacific-New` and
@@ -582,9 +583,8 @@ Shapes [`parity.md`](parity.md) marks `divergent` or `not ported` in this sectio
   out as ambiguous (India, Ireland or Israel), and ICU's `PST` is America/Los_Angeles with summer time, where the
   column's `PST` is −08:00 all year. They are `Error::UnknownTimeZone`, ducat's error for an unknown zone; the IANA
   name (`Asia/Kolkata`) works in both. The tzdb's own `EST`, `MST`, `HST`, `CET`, `EET`, `MET`, `WET` and `EST5EDT`-style
-  names are in the bundle and accepted. Offsets that include seconds (local mean time, Liberia before 1972) are used
-  exactly, where ducat rounds them to the minute, and years before 100 are read correctly, where ducat's `Date.UTC`
-  takes years 0 to 99 as 1900 to 1999.
+  names are in the bundle and accepted. Offsets that include seconds (local mean time, Liberia before 1972) and
+  years before 100 are exact in both (ducat's since #404).
 - **Column and test-strategy shapes.** `DecimalColumn<C>` carries no size and checks only the scale: a sized
   NUMERIC/DECIMAL is checked with `DecimalColumnSize::check_currency` and `fit` (ducat's `moneyDecimal` checks the
   integer digits itself). Decimal text read from a column (SQLite TEXT, a MySQL string column) is held to

@@ -20,7 +20,7 @@ Every parser returns `RateTable[]`, newest first, reads missing-value markers th
 
 ## Providers
 
-Times in options and callbacks (a table's `asOf`, `availableAt` and `validUntil`, `availableAt` functions, a fetcher's `start` and `end`) take a `Date` or a string in the [strict time grammar](convert.md#times).
+Times in options and callbacks (a table's `asOf`, `availableAt` and `validUntil`, and `availableAt` functions) take a `Date` or a string in the [strict time grammar](convert.md#times); a fetcher's `start` and `end` take a `Date` or a `YYYY-MM-DD` day.
 
 Every `RateTable` here is a `RateProvider`: it answers `rate(from, to, { asOf })` synchronously, for exactly the pairs its source published (an ECB table answers EUR → USD, not USD → EUR), and filters by its `asOf`, `availableAt` and `validUntil`. The combinators that make it answer more pairs, and the lookups and conversions through a provider, are in `@ducatjs/money/convert`; see [Providers](convert.md#providers) there:
 
@@ -230,7 +230,7 @@ The exact rate Stripe applied: the balance transaction's gross amount ÷ the cha
 
 `adyenRate(row: AdyenSettlementRow, options?: AdyenRateOptions): Rate<string, string> | undefined`
 
-The rate in a settlement details report row, Gross Currency → Net Currency (1 when they are the same), with the decimal string kept exactly. `asOf` comes from Creation Date, which Adyen gives in local time with the zone in the TimeZone column: pass `{ timeZone: 'Europe/Amsterdam' }` (the account's IANA zone) to read it correctly all year. Without it, an unambiguous abbreviation (CET, PST…) or offset (+01:00) is taken literally, and any other label gives the local day. `undefined` when the row has no rate. For externally settled payments Adyen lists its reference rate, not the acquirer's, so check those with `impliedRate()`.
+The rate in a settlement details report row, Gross Currency → Net Currency (1 when they are the same), with the decimal string kept exactly. `asOf` comes from Creation Date, which Adyen gives in local time with the zone in the TimeZone column: pass `{ timeZone: 'Europe/Amsterdam' }` (the account's IANA zone) to read it correctly all year. Without it, an unambiguous abbreviation (CET, PST…) or offset (+01:00) is taken literally, and any other label gives the local day. A Creation Date with a time that isn't a real wall-clock time (a day such as 30 February, or an hour past 24) throws a `RangeError` naming it, whether or not `timeZone` is given. `undefined` when the row has no rate. For externally settled payments Adyen lists its reference rate, not the acquirer's, so check those with `impliedRate()`.
 
 - `AdyenSettlementRow`: `Readonly<Record<string, string | undefined>>`, a report row keyed by column name.
 - `AdyenRateOptions`: `{ timeZone?: string }`.

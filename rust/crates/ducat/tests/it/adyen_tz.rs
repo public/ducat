@@ -97,9 +97,8 @@ fn creation_date_in_the_account_zone() {
 
 #[test]
 fn offsets_with_seconds_and_early_years_are_exact() {
-    // design.md, "Adyen's account time zone" (divergent): ducat rounds an offset to the minute
-    // (1960-07-01T12:44:00.000Z, 0100-06-01T02:41:00.000Z) and reads years 0 to 99 as 1900 to 1999
-    // (-001850-06-02T12:00:00.000Z in UTC)
+    // design.md, "Adyen's account time zone": offsets with seconds (local mean time, Liberia
+    // before 1972) and years 0 to 99 are exact in both (ducat's since #404).
     assert_eq!(
         at("1960-07-01 12:00:00", "Africa/Monrovia"),
         "1960-07-01T12:44:30.000Z"

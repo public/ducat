@@ -1,5 +1,5 @@
 // Adyen exchange rates as exact Rates, from settlement details report rows.
-import { exchangeRate, type Rate, type RateInfo } from './rate.js';
+import { exchangeRate, isRealDay, type Rate, type RateInfo } from './rate.js';
 
 // UTC offsets, in minutes, of the zone abbreviations that name one offset. Ambiguous ones are left
 // out on purpose: IST is India, Ireland or Israel; CST is US Central or China; BST is British or
@@ -30,7 +30,7 @@ const ZONE_OFFSET_MINUTES: Readonly<Record<string, number>> = {
   PDT: -420,
 };
 
-const LOCAL_TIME = /^(\d{4}-\d\d-\d\d)[ T](\d\d:\d\d(?::\d\d(?:\.\d+)?)?)$/;
+const LOCAL_TIME = /^(\d{4}-\d\d-\d\d)[ T](\d\d):(\d\d)(?::(\d\d)(?:\.(\d+))?)?$/;
 const NUMERIC_OFFSET = /^(?:UTC|GMT)?\s*([+-])(\d{1,2})(?::?(\d\d))?$/;
 
 // Real UTC offsets run from -12:00 to +14:00.
@@ -71,6 +71,7 @@ function wallClockFormatter(timeZone: string): Intl.DateTimeFormat {
   formatter = new Intl.DateTimeFormat('en-US', {
     timeZone,
     hourCycle: 'h23',
+    era: 'short',
     year: 'numeric',
     month: 'numeric',
     day: 'numeric',
@@ -85,19 +86,38 @@ function wallClockFormatter(timeZone: string): Intl.DateTimeFormat {
   return formatter;
 }
 
-/** The offset of an IANA time zone at a UTC instant, in minutes. */
-function ianaOffsetMinutes(timeZone: string, utcMs: number): number {
+/** The UTC milliseconds of these UTC fields, keeping years 0000 to 0099 literal. */
+function utcMilliseconds(
+  year: number,
+  month: number,
+  day: number,
+  hour: number,
+  minute: number,
+  second: number,
+  millis: number,
+): number {
+  const date = new Date(0);
+  date.setUTCFullYear(year, month - 1, day);
+  date.setUTCHours(hour, minute, second, millis);
+  return date.getTime();
+}
+
+/** The offset of an IANA time zone at a UTC instant, in milliseconds. */
+function ianaOffsetMilliseconds(timeZone: string, utcMs: number): number {
   const parts = wallClockFormatter(timeZone).formatToParts(new Date(utcMs));
   const field = (type: string): number => Number(parts.find((part) => part.type === type)!.value);
-  const wallClockAsUtc = Date.UTC(
-    field('year'),
-    field('month') - 1,
+  const era = parts.find((part) => part.type === 'era')?.value;
+  const year = era === 'BC' ? 1 - field('year') : field('year');
+  const wallClockAsUtc = utcMilliseconds(
+    year,
+    field('month'),
     field('day'),
     field('hour'),
     field('minute'),
     field('second'),
+    0,
   );
-  return Math.round((wallClockAsUtc - Math.floor(utcMs / 1000) * 1000) / 60_000);
+  return wallClockAsUtc - Math.floor(utcMs / 1000) * 1000;
 }
 
 /**
@@ -108,15 +128,15 @@ function ianaOffsetMinutes(timeZone: string, utcMs: number): number {
 function ianaToUtc(localAsUtcMs: number, timeZone: string): number {
   // The offsets a day either side bracket any clock change at this wall time; each gives one
   // candidate instant, which is a real reading of the wall time if the zone has that offset there.
-  const before = ianaOffsetMinutes(timeZone, localAsUtcMs - 86_400_000);
-  const after = ianaOffsetMinutes(timeZone, localAsUtcMs + 86_400_000);
-  const byBefore = localAsUtcMs - before * 60_000;
-  const byAfter = localAsUtcMs - after * 60_000;
+  const before = ianaOffsetMilliseconds(timeZone, localAsUtcMs - 86_400_000);
+  const after = ianaOffsetMilliseconds(timeZone, localAsUtcMs + 86_400_000);
+  const byBefore = localAsUtcMs - before;
+  const byAfter = localAsUtcMs - after;
   // In a fold both candidates read back (take byBefore, the earlier); in a gap neither does, and
   // byBefore is the wall time pushed forward by the gap. Only past a change is it byAfter.
   return before === after ||
-    ianaOffsetMinutes(timeZone, byBefore) === before ||
-    ianaOffsetMinutes(timeZone, byAfter) !== after
+    ianaOffsetMilliseconds(timeZone, byBefore) === before ||
+    ianaOffsetMilliseconds(timeZone, byAfter) !== after
     ? byBefore
     : byAfter;
 }
@@ -131,13 +151,31 @@ function creationAsOf(
   if (local === null) {
     return /^\d{4}-\d\d-\d\d/.test(created) ? created.slice(0, 10) : undefined;
   }
-  const localAsUtcMs = Date.parse(`${local[1]}T${local[2]}Z`);
+  const date = local[1]!;
+  const year = Number(date.slice(0, 4));
+  const month = Number(date.slice(5, 7));
+  const day = Number(date.slice(8, 10));
+  const hour = Number(local[2]);
+  const minute = Number(local[3]);
+  const second = local[4] === undefined ? 0 : Number(local[4]);
+  const fraction = local[5];
+  const millis = fraction === undefined ? 0 : Number(fraction.slice(0, 3).padEnd(3, '0'));
+  if (
+    !isRealDay(year, month, day) ||
+    hour > 24 ||
+    minute > 59 ||
+    second > 59 ||
+    (hour === 24 && (minute !== 0 || second !== 0 || millis !== 0))
+  ) {
+    throw new RangeError(`Invalid Creation Date ${created}`);
+  }
+  const localAsUtcMs = utcMilliseconds(year, month, day, hour, minute, second, millis);
   if (timeZone !== undefined) {
     return new Date(ianaToUtc(localAsUtcMs, timeZone)).toISOString();
   }
   const offset = label === undefined ? undefined : offsetMinutes(label.trim());
   if (offset === undefined) {
-    return local[1];
+    return date;
   }
   return new Date(localAsUtcMs - offset * 60_000).toISOString();
 }

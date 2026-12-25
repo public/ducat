@@ -83,6 +83,30 @@ describe('processor rates', () => {
     expect(() => asOf('2026-11-06 12:00:00', undefined, 'Mars/Olympus')).toThrow(RangeError);
   });
 
+  it('Adyen: a Creation Date that is not a real wall-clock time throws, naming it', () => {
+    const usdEur = { 'Gross Currency': 'USD', 'Net Currency': 'EUR', 'Exchange Rate': '0.9' };
+    for (const created of ['2026-02-30 14:00:00', '2026-11-06 25:00:00']) {
+      const message = `Invalid Creation Date ${created}`;
+      for (const label of [undefined, 'CET', 'Not/AZone']) {
+        const row = {
+          ...usdEur,
+          'Creation Date': created,
+          ...(label === undefined ? {} : { TimeZone: label }),
+        };
+        expect(() => adyenRate(row)).toThrow(RangeError);
+        expect(() => adyenRate(row)).toThrow(message);
+        expect(() => adyenRate(row, { timeZone: 'UTC' })).toThrow(RangeError);
+        expect(() => adyenRate(row, { timeZone: 'UTC' })).toThrow(message);
+      }
+      expect(() =>
+        adyenRate({ ...usdEur, 'Creation Date': created }, { timeZone: 'Mars/Olympus' }),
+      ).toThrow(RangeError);
+      expect(() =>
+        adyenRate({ ...usdEur, 'Creation Date': created }, { timeZone: 'Mars/Olympus' }),
+      ).toThrow(message);
+    }
+  });
+
   describe('Adyen account time zones', () => {
     const row = (created: string) => ({
       'Gross Currency': 'USD',
@@ -116,6 +140,18 @@ describe('processor rates', () => {
       // At most one: the cache is module-wide, so another test may already have built it.
       expect(zones.length).toBeLessThanOrEqual(1);
       expect(zones.every((zone) => zone === 'Asia/Kolkata')).toBe(true);
+    });
+
+    it('reads years before 100 literally and offsets with seconds exactly', () => {
+      expect(adyenRate(row('0050-06-01 12:00:00'), { timeZone: 'UTC' })?.asOf).toBe(
+        '0050-06-01T12:00:00.000Z',
+      );
+      expect(adyenRate(row('0000-06-01 12:00:00'), { timeZone: 'UTC' })?.asOf).toBe(
+        '0000-06-01T12:00:00.000Z',
+      );
+      expect(adyenRate(row('1960-07-01 12:00:00'), { timeZone: 'Africa/Monrovia' })?.asOf).toBe(
+        '1960-07-01T12:44:30.000Z',
+      );
     });
 
     it('stays correct when more zones are used than are cached', () => {
