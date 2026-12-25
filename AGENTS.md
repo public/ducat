@@ -17,6 +17,8 @@ npx -y pnpm@12.18.0 install --frozen-lockfile     # the version package.json pin
   have `gh-<number>` as their external reference.
 - Work on a branch `agent/<issue id>-<topic>` and push it to mf, not to GitHub. mf tests it and merges it into
   `main`. GitHub's repository is public: nothing private goes into commits, code or issues that end up there.
+- Before it merges, mf runs `.mf/workflows/ci.yml`: the Rust tests, fmt and clippy, and the TypeScript checks
+  with the tests on Node, Bun and Deno. The rest of `.github/workflows` runs only once `main` reaches GitHub.
 - One of mf's CI jobs, `ci/typescript`, runs on GitHub: the tree of every pushed branch goes to public GitHub
   before any review, so nothing private may be in any pushed commit. Don't push a security fix before asking the
   maintainer. The line `mf: home` in its first commit's message keeps the branch's jobs off GitHub, but

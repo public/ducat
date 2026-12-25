@@ -1,6 +1,8 @@
 #!/usr/bin/env node
 // Runs the full vitest suite on Node, Bun (bun test) and Deno, then the bundled smoke test on every
 // engine found, including old Node (/usr/bin/node) and the jsvu SpiderMonkey / JSC shells.
+// --skip-node-suite leaves out the suite on Node, for a caller that has just run it (mf's CI).
+// An engine named by a bare command (BUN=bun) isn't skipped: if it is missing, the run fails.
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
@@ -28,8 +30,9 @@ const testFilesIn = (directory) =>
 const unitTestFiles = testFilesIn('test');
 const databaseTestFiles = testFilesIn('test/db');
 
+const nodeSuite = ['node', process.execPath, ['node_modules/vitest/vitest.mjs', 'run']];
 const suites = [
-  ['node', process.execPath, ['node_modules/vitest/vitest.mjs', 'run']],
+  ...(process.argv.includes('--skip-node-suite') ? [] : [nodeSuite]),
   ['bun', BUN, ['test', ...unitTestFiles, ...databaseTestFiles]],
   ['deno', DENO, ['run', '-A', 'node_modules/vitest/vitest.mjs', 'run']],
 ];
