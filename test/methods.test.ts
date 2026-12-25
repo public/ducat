@@ -197,6 +197,8 @@ describe('Money methods', () => {
       'isKlarnaCurrency',
       'klarnaExponent',
       'fromKlarna',
+      'toKlarnaTaxRate',
+      'fromKlarnaTaxRate',
       'fromDecimal',
       'minorMoneyField',
       'decimalMoneyField',

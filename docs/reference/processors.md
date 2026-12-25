@@ -195,6 +195,32 @@ The integer for any Klarna amount field, in ISO minor units: `toKlarna(money('25
 
 Reads a Klarna amount field: `fromKlarna(2500, 'EUR')` is 25.00 EUR.
 
+### toKlarnaTaxRate
+
+`toKlarnaTaxRate(percent: Factor): number`
+
+The integer for an order line's `tax_rate`, which Klarna reads with two implicit decimals (2000 = 20%): `toKlarnaTaxRate('12.5')` is 1250. `percent` is a percentage, as [`addTax`](tax.md) takes it, not a fraction: 20 is 20 %, and 0.2 is 0.2 % (20).
+
+- **Rounds:** never.
+- **Throws:** `RangeError` for more than two decimals, or a percentage outside 0 to 100.
+
+### fromKlarnaTaxRate
+
+`fromKlarnaTaxRate(rate: number | bigint): string`
+
+Reads a `tax_rate` as a percentage, not a fraction, with both implicit decimals: `fromKlarnaTaxRate(2000)` is `'20.00'`. It goes into `addTax` or `extractTax` as it is:
+
+```ts
+import { money } from '@ducatjs/money';
+import '@ducatjs/money/tax';
+import { fromKlarnaTaxRate } from '@ducatjs/money/klarna';
+
+const rate = fromKlarnaTaxRate(2000); // '20.00', that is 20 %
+money('10', 'EUR').addTax(rate).tax; // → 2.00 EUR
+```
+
+- **Throws:** `RangeError` for a number that isn't an integer from 0 to 10000; `TypeError` for a value that isn't a number or bigint.
+
 ### klarnaExponent, isKlarnaCurrency, KLARNA_EXPONENTS
 
 - `klarnaExponent(currency: string): number`: the ISO 4217 exponent of a Klarna purchase currency. Throws `RangeError` for any other currency.

@@ -5,7 +5,7 @@
 
 use super::tables::KLARNA;
 use super::{ExponentEntry, Sign, from_integer, lookup, to_integer};
-use crate::{AnyMoney, Currency, CurrencyCode, Error, Money, Rounding};
+use crate::{AnyMoney, Currency, CurrencyCode, Error, Factor, Money, Ratio, Rounding};
 
 /// Every currency Klarna lists with its exponent, sorted by code: ducat's `KLARNA_EXPONENTS`
 /// (code → exponent) as a slice.
@@ -40,6 +40,54 @@ pub fn is_currency(currency: &str) -> bool {
 /// [`Error::UnsupportedCurrency`] for a currency that isn't a Klarna purchase currency.
 pub fn exponent(currency: &str) -> Result<u8, Error> {
     rule(currency).ok_or(Error::UnsupportedCurrency)
+}
+
+// An order line's tax_rate: {"type": "integer", "minimum": 0, "maximum": 10000} "The percentage
+// value is represented with two implicit decimals. I.e 2000 = 20%." (data/klarna.json)
+
+/// The integer to send as an order line's `tax_rate`: 12.5 percent is 1250. `percent` is a
+/// percentage, as `add_tax` takes it, not a fraction.
+///
+/// ```
+/// use ducat::processors::klarna;
+///
+/// assert_eq!(klarna::to_tax_rate("12.5")?, 1250);
+/// # Ok::<(), ducat::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// [`Error::InvalidTaxRate`] outside 0 to 100 or with more than two decimals, and whatever reading
+/// `percent` fails with.
+pub fn to_tax_rate(percent: impl Factor) -> Result<i64, Error> {
+    let rate = percent.to_ratio()?.mul(&Ratio::from(100u8));
+    if *rate.denom() != 1 {
+        return Err(Error::InvalidTaxRate);
+    }
+    rate.numer()
+        .to_i64()
+        .filter(|rate| (0..=10_000).contains(rate))
+        .ok_or(Error::InvalidTaxRate)
+}
+
+/// Reads an order line's `tax_rate` as a percentage, not a fraction: 2000 is 20.
+///
+/// ```
+/// use ducat::Ratio;
+/// use ducat::processors::klarna;
+///
+/// assert_eq!(klarna::from_tax_rate(2000)?, Ratio::from(20u8));
+/// # Ok::<(), ducat::Error>(())
+/// ```
+///
+/// # Errors
+///
+/// [`Error::InvalidTaxRate`] outside 0 to 10000.
+pub fn from_tax_rate(rate: i64) -> Result<Ratio, Error> {
+    if !(0..=10_000).contains(&rate) {
+        return Err(Error::InvalidTaxRate);
+    }
+    Ratio::new(rate, 100)
 }
 
 fn to_amount(

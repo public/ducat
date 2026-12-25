@@ -18,6 +18,12 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   still refuse values off the currency's scale. `ScaleColumnOption` is exported from `/kysely` and
   the Drizzle entries too (#327).
 
+- `toKlarnaTaxRate` and `fromKlarnaTaxRate` in `/klarna` convert an order line's `tax_rate`, a
+  percentage with two implicit decimals (2000 = 20%), from and to the percentage `addTax` takes,
+  exactly; the Rust port has `klarna::to_tax_rate` and `from_tax_rate`, which refuse with
+  `Error::InvalidTaxRate`. Size budgets rise for the two functions, gzipped: `/klarna` from 0.6 to 0.76 kB over the core, and the `/fn` and `/all`
+  ceilings from 61 to 61.1 kB and from 61.8 to 62 kB.
+
 ### Changed
 
 - **Visible change:** `parse` throws `SyntaxError` when a code or symbol in the text means another

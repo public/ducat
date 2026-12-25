@@ -1050,7 +1050,7 @@ The crate [`ducat-format`](../crates/ducat-format/src/parse.rs): `parse` and `pa
 | `fromCheckout` | `Money::from_checkout`, `AnyMoney::from_checkout` | divergent: [integer amounts are `i64`, read back whatever their size](design.md#milestone-5c-payment-processors) |  |
 | `isCheckoutCurrency` | `ducat::processors::checkout::is_currency` | same |  |
 | `toCheckout` | `Money::to_checkout`, `AnyMoney::to_checkout` | same | as `Money#toCheckout` |
-| `toCheckoutAmount` | `Money::to_checkout_amount`, `AnyMoney::to_checkout_amount` | same | an `i64`; the same failures in ducat's order: `UnsupportedCurrency` (TS `RangeError`), `Rounding` (`RoundingError`), `AmountTooLarge` beyond 2^53 − 1, `NegativeAmount` (`RangeError`). The `i64` divergence is the read-back path (`fromCheckout`) only |
+| `toCheckoutAmount` | `Money::to_checkout_amount`, `AnyMoney::to_checkout_amount` | same | an `i64`; the same failures in ducat's order: `UnsupportedCurrency` (TS `RangeError`), `Rounding` (`RoundingError`), `AmountTooLarge` above 9999999999, `NegativeAmount` (`RangeError`). The `i64` divergence is the read-back path (`fromCheckout`) only |
 
 ### `./paypal`
 
@@ -1094,10 +1094,12 @@ The crate [`ducat-format`](../crates/ducat-format/src/parse.rs): `parse` and `pa
 | `KlarnaAmountOptions` | the `Rounding` argument | same |  |
 | `KlarnaAmountOptions#rounding` | the `Rounding` argument of `to_klarna` | divergent: [no default rounding](design.md#decisions-made-while-building-milestone-1) |  |
 | `Money#toKlarna` | `Money::to_klarna`, `AnyMoney::to_klarna` | same |  |
+| `fromKlarnaTaxRate` | `ducat::processors::klarna::from_tax_rate` | same | returns the percentage as a `Ratio`, which `add_tax` takes (TS: a string with two decimals); takes an `i64`; `Error::InvalidTaxRate` outside 0 to 10000 (TS `RangeError`) |
 | `fromKlarna` | `Money::from_klarna`, `AnyMoney::from_klarna` | divergent: [integer amounts are `i64`, read back whatever their size](design.md#milestone-5c-payment-processors) |  |
 | `isKlarnaCurrency` | `ducat::processors::klarna::is_currency` | same |  |
 | `klarnaExponent` | `ducat::processors::klarna::exponent` | same |  |
 | `toKlarna` | `Money::to_klarna`, `AnyMoney::to_klarna` | same | an `i64`; the rounding is an argument (`Rounding::Unnecessary` is TS's default); the same failures in ducat's order: `UnsupportedCurrency` (TS `RangeError`), `Rounding` (`RoundingError`), `AmountTooLarge` beyond 2^53 − 1 (`RangeError`). The `i64` divergence is the read-back path (`fromKlarna`) only |
+| `toKlarnaTaxRate` | `ducat::processors::klarna::to_tax_rate` | same | takes an `impl Factor`, returns an `i64`; `Error::InvalidTaxRate` for more than two decimals or outside 0 to 100 percent (TS `RangeError`) |
 
 ### `./stripe-fx`
 

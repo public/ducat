@@ -670,6 +670,34 @@ fn braintree_format_currencies_and_table() -> Result {
 
 // --- Klarna -------------------------------------------------------------------------------------
 
+// order_lines[].tax_rate: {"type": "integer", "minimum": 0, "maximum": 10000} "The percentage value
+// is represented with two implicit decimals. I.e 2000 = 20%."
+#[test]
+fn klarna_tax_rate_both_ways() -> Result {
+    assert_eq!(klarna::to_tax_rate("20")?, 2000);
+    assert_eq!(klarna::to_tax_rate("12.5")?, 1250);
+    assert_eq!(klarna::to_tax_rate("-0")?, 0);
+    assert_eq!(klarna::to_tax_rate("100")?, 10_000);
+    for percent in ["-0.01", "100.01", "12.345", "1/3"] {
+        assert_eq!(
+            klarna::to_tax_rate(percent),
+            Err(Error::InvalidTaxRate),
+            "{percent}"
+        );
+    }
+    for rate in [-1, 10_001, i64::MIN, i64::MAX] {
+        assert_eq!(
+            klarna::from_tax_rate(rate),
+            Err(Error::InvalidTaxRate),
+            "{rate}"
+        );
+    }
+    for rate in 0..=10_000 {
+        assert_eq!(klarna::to_tax_rate(klarna::from_tax_rate(rate)?)?, rate);
+    }
+    Ok(())
+}
+
 #[test]
 fn klarna_documented_examples() -> Result {
     assert_eq!(Money::<Usd>::from_klarna(1000)?.to_decimal(), "10.00");

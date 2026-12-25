@@ -63,6 +63,8 @@ pub enum Error {
     InvalidSchedule,
     /// A tax percentage of −100 or below, which no net amount can be extracted from.
     InvalidPercent,
+    /// A Klarna `tax_rate` outside 0 to 100 percent, or with more than two decimals.
+    InvalidTaxRate,
     /// A calendar date that isn't one: not `YYYY-MM-DD`, or not a day from 0000-01-01 to 9999-12-31.
     InvalidDate,
     /// A date computed past 9999-12-31 (or before 0000-01-01), such as a payment date.
@@ -271,6 +273,7 @@ impl Error {
             | Self::NegativeTotal
             | Self::InvalidSchedule
             | Self::InvalidPercent
+            | Self::InvalidTaxRate
             | Self::InvalidDate
             | Self::DateOutOfRange
             | Self::EndBeforeStart
@@ -369,6 +372,7 @@ impl fmt::Display for Error {
                 "the tranches can't add up to the total: one rest at most, percentages at most 100, no more than the total, and a rest for any leftover",
             ),
             Self::InvalidPercent => f.write_str("a tax percentage must be greater than -100"),
+            Self::InvalidTaxRate => f.write_str("a tax rate must be 0 to 100 percent with at most two decimals"),
             Self::InvalidDate => f.write_str("an invalid date: expected a real day YYYY-MM-DD from 0000-01-01 to 9999-12-31"),
             Self::DateOutOfRange => f.write_str("the date runs past 9999-12-31 or before 0000-01-01"),
             Self::EndBeforeStart => f.write_str("the end date is before the start date"),

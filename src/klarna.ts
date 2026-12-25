@@ -5,6 +5,7 @@
  * purchase country: 25 EUR -> 2500, 1000 HUF -> 100000 (fillér; PayPal sends HUF without decimals).
  */
 import { KLARNA_EXPONENTS } from './generated/klarna.js';
+import { describeFactor, formatScaled, ratio, type Factor } from './decimal.js';
 import { type CurrencyInput, type Money } from './money.js';
 import { fromProcessorAmount, toProcessorAmount } from './processor.js';
 import type { RoundingMode } from './rounding.js';
@@ -51,4 +52,37 @@ export function fromKlarna<C extends CurrencyInput>(
 ): Money<Uppercase<C>> {
   const code = currency.toUpperCase() as Uppercase<C>;
   return fromProcessorAmount('Klarna', amount, code, klarnaExponent(code));
+}
+
+// An order line's tax_rate: {"type": "integer", "minimum": 0, "maximum": 10000} "The percentage
+// value is represented with two implicit decimals. I.e 2000 = 20%." (data/klarna.json)
+
+/**
+ * The integer to send as an order line's `tax_rate`: toKlarnaTaxRate('12.5') === 1250. `percent` is
+ * a percentage, as `addTax` takes it, not a fraction: 20 is 20 % (2000), and 0.2 is 0.2 % (20).
+ * Exact: throws RangeError outside 0 to 100 or with more than two decimals.
+ */
+export function toKlarnaTaxRate(percent: Factor): number {
+  const { num, den } = ratio(percent);
+  const hundredths = num * 100n;
+  const rate = hundredths / den;
+  if (hundredths % den !== 0n || rate < 0n || rate > 10000n) {
+    throw new RangeError(`tax_rate must be 0 to 100%, 2 decimals, got ${describeFactor(percent)}`);
+  }
+  return Number(rate);
+}
+
+/**
+ * Reads an order line's `tax_rate` as a percentage, not a fraction, with both implicit decimals:
+ * fromKlarnaTaxRate(2000) === '20.00' (20 %). Pass it to `addTax` or `extractTax` as it is. Throws
+ * RangeError for a value that isn't an integer from 0 to 10000.
+ */
+export function fromKlarnaTaxRate(rate: number | bigint): string {
+  if (typeof rate !== 'number' && typeof rate !== 'bigint') {
+    throw new TypeError(`Invalid tax_rate ${String(rate)}`);
+  }
+  if ((typeof rate !== 'bigint' && !Number.isInteger(rate)) || rate < 0 || rate > 10000) {
+    throw new RangeError(`tax_rate must be 0 to 10000, got ${rate}`);
+  }
+  return formatScaled(rate, 2);
 }
