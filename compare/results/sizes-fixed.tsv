@@ -1,6 +1,6 @@
 lib	snippet_min	snippet_gz	full_min	full_gz
-ducat Money	12530	4729	15589	5748
-ducat Fixed	9521	3555	9876	3634
+ducat Money	12621	4765	15683	5789
+ducat Fixed	9515	3557	9870	3637
 dnum	3460	1506	7373	2823
 js-big-decimal	9513	3102	9426	3068
 bigdecimal.js	46957	11835	46971	11836

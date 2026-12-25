@@ -26,7 +26,8 @@ const iso = ISO_EXPONENTS as Readonly<Record<string, number>>;
 const known: Record<string, number> = {};
 
 function exponentOf(code: string): number | undefined {
-  const exponent = known[code];
+  // as a key, ['EUR'] would find "EUR", and a Money would hold the array
+  const exponent = typeof code === 'string' ? known[code] : undefined;
   return typeof exponent === 'number' ? exponent : undefined;
 }
 
@@ -48,6 +49,10 @@ export function defineCurrency(code: string, exponent: number): void {
   if (!Number.isInteger(exponent) || exponent < 0 || exponent > 30) {
     throw new RangeError(`Invalid exponent ${exponent}`);
   }
+  // the lookup below takes strings only, but `known[code] =` would write ['BTC'] as "BTC"
+  if (typeof code !== 'string') {
+    unknownCurrency(code);
+  }
   if (typeof iso[code] === 'number') {
     throw new TypeError(`${code} is an ISO 4217 currency and cannot be redefined`);
   }
@@ -68,7 +73,10 @@ export function currencyExponent(code: string): number {
   return exponent === undefined ? unknownCurrency(code) : exponent;
 }
 
-function unknownCurrency(code: string): never {
+function unknownCurrency(code: unknown): never {
+  if (typeof code !== 'string') {
+    throw new RangeError('Unknown currency: not a string');
+  }
   throw new RangeError(
     // true wherever it's thrown: with the root entry every ISO code is registered already
     `Unknown currency "${code}" (ISO codes with /fn alone: import @ducatjs/money/iso; others: defineCurrency)`,

@@ -537,7 +537,7 @@ export function fixed(value: FixedInput, options?: FixedOptions): Fixed {
   const scale = options?.scale;
   if (scale !== undefined) {
     checkScale(scale);
-  } else if (options?.rounding !== undefined) {
+  } else if (options?.rounding != null) {
     throw new RangeError('fixed(): `rounding` needs a `scale` to round to');
   }
   const rounding = options?.rounding ?? 'unnecessary';
@@ -567,7 +567,7 @@ export function fixed(value: FixedInput, options?: FixedOptions): Fixed {
     }
     // Only an explicit rounding mode says a float's extra digits may be dropped.
     const text =
-      options?.rounding === undefined
+      options?.rounding == null
         ? faithfulDecimal(value, 'pass a string, or { scale, rounding }')
         : String(value);
     const parsed = parseDecimal(text);

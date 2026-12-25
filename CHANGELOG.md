@@ -72,6 +72,13 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Fixed
 
+- `money()`, `fromMinor()`, `zero()` and every other way of choosing a new amount's currency
+  refuse one that isn't a string (plain JavaScript or unchecked JSON): `money('1', ['EUR'])` gave a
+  Money whose currency was the array. Most throw `RangeError: Unknown currency: not a
+  string`, `defineCurrency()` included; `isCurrency(['EUR'])` is now false.
+- `money()` and `fixed()` read `rounding: null` as left out, so a float with more than 15
+  significant digits throws there too; it was accepted. `fixed()` no longer asks `rounding: null`
+  for a `scale`.
 - `amountInWords` no longer writes the currency's code or symbol before the number when ICU puts the
   currency's own pattern inside its long name: ITL in Italian read `ITL un lire italiane` and now
   reads `un lire italiane`, as the Rust port does. A name that stands before the number (sw) stays

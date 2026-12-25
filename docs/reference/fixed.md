@@ -18,7 +18,7 @@ An exact fixed-point decimal.
 - A number is read at its shortest decimal form, only when that has at most 15 significant digits, which a double always holds faithfully. An integer has scale 0.
 - A bigint is an integer at scale 0. A `Fixed` is returned as it is (or rescaled with `options`).
 - **Scale:** the input's, or `options.scale` (0 to 1000).
-- **Rounds:** never by default; input with more decimals than `scale` throws unless `options.rounding` is given, and `rounding` needs a `scale`.
+- **Rounds:** never by default; input with more decimals than `scale` throws unless `options.rounding` is given, and `rounding` needs a `scale`. `rounding: null` reads as left out.
 - **Throws:** `SyntaxError` for a string outside the grammar; `RangeError` for more than 1000 decimal places, a non-finite number, a number with more than 15 significant digits (so `fixed(0.1 + 0.2)` throws), or `rounding` without `scale`; `RoundingError` for more decimals than `scale` without `rounding`; `TypeError` for another type.
 
 ### fromScaled

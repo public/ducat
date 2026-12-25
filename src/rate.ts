@@ -1,6 +1,7 @@
 // Exchange rates as exact rationals with metadata. A Rate never loses digits: inverses,
 // compositions and margins are exact products of ratios, and rounding happens once, when an amount
 // is converted.
+import { currencyExponent } from './currency.js';
 import {
   formatScaled,
   POW10,
@@ -545,6 +546,10 @@ export function convertWithPolicy<To extends string>(
   // Two scales would leave it unclear which one the result has.
   if (options?.scale !== undefined) {
     throw new TypeError('options.scale with a rounding policy');
+  }
+  // a policy with its own scale would never look `to` up, and so never refuse a non-string
+  if (typeof to !== 'string') {
+    currencyExponent(to);
   }
   return roundWithPolicy(make(to, money.minor, money.scale), rate, policy);
 }

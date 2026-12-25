@@ -183,6 +183,10 @@ export class ExactMoney<C extends string = string> {
     if (rate.from !== this.currency) {
       throw new CurrencyMismatchError(rate.from, this.currency);
     }
+    // round() with a scale never looks the currency up, so a non-string is refused here
+    if (typeof rate.to !== 'string') {
+      currencyExponent(rate.to);
+    }
     return this.times(rate.ratio, rate.to);
   }
 
@@ -500,6 +504,9 @@ export function sumExact<C extends string>(
   const sumCurrency = currency ?? items[0]?.currency;
   if (sumCurrency === undefined) {
     throw new RangeError('sumExact of an empty list needs a currency');
+  }
+  if (typeof sumCurrency !== 'string') {
+    currencyExponent(sumCurrency);
   }
   let sum = new ExactMoney(sumCurrency, 0, 1);
   for (const item of items) {

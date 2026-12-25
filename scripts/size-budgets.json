@@ -1,22 +1,22 @@
 {
-  "core": 5.74,
+  "core": 5.78,
   "overCoreTolerance": 0.02,
   "overCore": {
     "@ducatjs/money/dev": 0.58,
     "@ducatjs/money/allocate": 1.55,
     "@ducatjs/money/tax": 0.3,
     "@ducatjs/money/math": 0.56,
-    "@ducatjs/money/convert": 5.08,
+    "@ducatjs/money/convert": 5.11,
     "@ducatjs/money/convert/ecb": 4.73,
     "@ducatjs/money/convert/fetch": 6.59,
     "@ducatjs/money/convert/fed": 4.03,
-    "@ducatjs/money/convert/boe": 3.98,
-    "@ducatjs/money/convert/hmrc": 3.53,
+    "@ducatjs/money/convert/boe": 4,
+    "@ducatjs/money/convert/hmrc": 3.55,
     "@ducatjs/money/convert/history": 3.27,
     "@ducatjs/money/convert/boc": 3.62,
-    "@ducatjs/money/exact": 1.61,
+    "@ducatjs/money/exact": 1.63,
     "@ducatjs/money/policy": 0.4,
-    "@ducatjs/money/pricing": 2.86,
+    "@ducatjs/money/pricing": 2.89,
     "@ducatjs/money/cash": 3.1,
     "@ducatjs/money/format": 1.07,
     "@ducatjs/money/fixed": 1.27,
@@ -28,8 +28,8 @@
     "@ducatjs/money/paypal": 0.83,
     "@ducatjs/money/braintree": 0.75,
     "@ducatjs/money/klarna": 0.76,
-    "@ducatjs/money/stripe-fx": 2.8,
-    "@ducatjs/money/adyen-fx": 2.88,
+    "@ducatjs/money/stripe-fx": 2.82,
+    "@ducatjs/money/adyen-fx": 2.9,
     "@ducatjs/money/prisma": 0.39,
     "@ducatjs/money/drizzle/pg": 1.23,
     "@ducatjs/money/drizzle/mysql": 1.22,
@@ -63,17 +63,17 @@
     "@ducatjs/money/iso/EUR": 0.01
   },
   "aggregateCeilings": {
-    "@ducatjs/money/fn": 61.19,
-    "@ducatjs/money/all": 62.03
+    "@ducatjs/money/fn": 61.25,
+    "@ducatjs/money/all": 62.09
   },
   "snippets": {
     "excel: xnpv alone": {
       "code": "import { money } from '@ducatjs/money'; import { xnpv } from '@ducatjs/money/excel'; console.log(xnpv('0.09', [money('-100', 'EUR'), money('110', 'EUR')], ['2020-01-01', '2020-07-01']).toDecimal());",
-      "gzipped": 7.8
+      "gzipped": 7.81
     },
     "finance: amortise alone": {
       "code": "import { money } from '@ducatjs/money'; import { amortise } from '@ducatjs/money/finance'; console.log(amortise(money('200000', 'EUR'), { rate: '0.045', perYear: 12, periods: 300 }).payment.toDecimal());",
-      "gzipped": 7.9
+      "gzipped": 7.93
     },
     "fixed: Fixed alone, without Money": {
       "code": "import { fixed } from '@ducatjs/money/fixed'; const a = fixed('1.00'); console.log(a.add(a).multiply('1.075', 'halfExpand').toString());",
@@ -81,23 +81,23 @@
     },
     "methods: money, add, multiply, toDecimal": {
       "code": "import { money } from '@ducatjs/money'; const a = money('1.00', 'EUR'); console.log(a.add(a).multiply('1.075', 'halfEven').toDecimal());",
-      "gzipped": 4.74
+      "gzipped": 4.77
     },
     "functions: money, add, multiply, toDecimal": {
       "code": "import { money, add, multiply, toDecimal } from '@ducatjs/money/fn'; import '@ducatjs/money/iso/EUR'; const a = money('1.00', 'EUR'); console.log(toDecimal(multiply(add(a, a), '1.075', 'halfEven')));",
-      "gzipped": 3.08
+      "gzipped": 3.11
     },
     "allocate: split a total three ways": {
       "code": "import { money } from '@ducatjs/money'; import '@ducatjs/money/allocate'; console.log(money('100', 'EUR').split(3).map(String));",
-      "gzipped": 6.42
+      "gzipped": 6.46
     },
     "format: de-DE": {
       "code": "import { money } from '@ducatjs/money'; import '@ducatjs/money/format'; console.log(money('1234.5', 'EUR').format('de-DE'));",
-      "gzipped": 5.96
+      "gzipped": 6.0
     },
     "stripe: toStripeAmount": {
       "code": "import { money } from '@ducatjs/money'; import '@ducatjs/money/stripe'; console.log(money('5', 'ISK').toStripeAmount());",
-      "gzipped": 5.87
+      "gzipped": 5.91
     },
     "parse: parse alone, without detection": {
       "code": "import { parse } from '@ducatjs/money/parse'; console.log(parse('1.234,50 \u20ac', 'EUR', 'de-DE').toString());",
@@ -105,7 +105,7 @@
     },
     "functions, dinero.js shape: fromMinor, add, multiply, toDecimal": {
       "code": "import { fromMinor, add, multiply, toDecimal } from '@ducatjs/money/fn'; import '@ducatjs/money/iso/EUR'; const a = fromMinor(100, 'EUR'); console.log(toDecimal(multiply(add(a, a), '1.075', 'halfEven')));",
-      "gzipped": 2.7
+      "gzipped": 2.73
     },
     "functions: one Ratio operation tree-shakes alone": {
       "code": "import { ratioComplement } from '@ducatjs/money/fn'; console.log(ratioComplement('0.15').num);",
@@ -113,23 +113,23 @@
     },
     "functions: fromMinor, add, toDecimal": {
       "code": "import { fromMinor, add, toDecimal } from '@ducatjs/money/fn'; import '@ducatjs/money/iso/EUR'; const a = fromMinor(100, 'EUR'); console.log(toDecimal(add(a, a)));",
-      "gzipped": 1.37
+      "gzipped": 1.39
     },
     "functions: a currency context with /iso/EUR, money, format": {
       "code": "import { currencyContext } from '@ducatjs/money/fn'; import '@ducatjs/money/iso/EUR'; const eur = currencyContext('EUR', { locale: 'nl-NL' }); console.log(eur.format(eur.money('1234.5')));",
-      "gzipped": 3.72
+      "gzipped": 3.76
     },
     "functions: a currency context with parse": {
       "code": "import { currencyContext, parse } from '@ducatjs/money/fn'; import '@ducatjs/money/iso/EUR'; const eur = currencyContext('EUR', { locale: 'nl-NL', parse }); console.log(eur.format(eur.parse('1.234,50')));",
-      "gzipped": 6.23
+      "gzipped": 6.27
     },
     "functions with every ISO code: /iso, fromMinor, add, toDecimal": {
       "code": "import '@ducatjs/money/iso'; import { fromMinor, add, toDecimal } from '@ducatjs/money/fn'; const a = fromMinor(100, 'EUR'); console.log(toDecimal(add(a, a)));",
-      "gzipped": 1.93
+      "gzipped": 1.96
     },
     "excel: npv alone": {
       "code": "import { money } from '@ducatjs/money'; import { npv } from '@ducatjs/money/excel'; console.log(npv('0.08', [money('300', 'EUR'), money('400', 'EUR')]).toDecimal());",
-      "gzipped": 5.1
+      "gzipped": 5.12
     },
     "excel: pmt alone": {
       "code": "import { money } from '@ducatjs/money'; import { pmt } from '@ducatjs/money/excel'; console.log(pmt('0.005', 360, money('200000', 'EUR')).toDecimal());",
@@ -137,7 +137,7 @@
     },
     "finance: savingsPlan alone": {
       "code": "import { money } from '@ducatjs/money'; import { savingsPlan } from '@ducatjs/money/finance'; console.log(savingsPlan({ rate: '0.05', perYear: 12, periods: 216, target: money('50000', 'EUR') }).balance.toDecimal());",
-      "gzipped": 7.3
+      "gzipped": 7.31
     }
   }
 }

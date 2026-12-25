@@ -81,7 +81,7 @@ other libraries' bugs, the fixed-point libraries and the money libraries in othe
 
 | library                            | correct (of 41) | wrong, silently |        bundle (gzip) |
 | ---------------------------------- | --------------: | --------------: | -------------------: |
-| **ducat**                          |          **41** |           **0** |              4.6 KiB |
+| **ducat**                          |          **41** |           **0** |              4.7 KiB |
 | dinero.js 2 (bigint calculator)    |              34 |               0 |              1.8 KiB |
 | monetra                            |              34 |               3 |              4.5 KiB |
 | ts-money / js-money                |              31 |           7 / 6 |       30.7 / 8.8 KiB |

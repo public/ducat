@@ -400,8 +400,9 @@ export function money<C extends CurrencyInput>(
       amount,
     );
     // Only an explicit rounding mode says a float's extra digits may be dropped. Checked after
-    // fromScaled, so 0.1 + 0.2 at EUR's scale is still a RoundingError for its decimals.
-    if (rounding === undefined) {
+    // fromScaled, so 0.1 + 0.2 at EUR's scale is still a RoundingError for its decimals. A null
+    // (from JSON) is no mode either.
+    if (rounding == null) {
       faithfulDecimal(amount, 'pass a string, or { rounding }');
     }
     return result;
@@ -439,11 +440,6 @@ export function tryMoney<C extends CurrencyInput>(
   if (rounding !== 'unnecessary') {
     divideAndRound(1, 2, rounding);
   }
-  // Untyped input: money() would coerce it to a string, which can throw, or accept ['EUR'].
-  if (typeof currency !== 'string') {
-    return undefined;
-  }
-
   try {
     return money(amount, currency, options);
   } catch (error) {

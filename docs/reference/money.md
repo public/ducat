@@ -35,6 +35,8 @@ JSON.stringify(price); // → '{"amount":"12.34","currency":"EUR"}'
 
 ## Create
 
+Wherever a currency chooses what a new amount is in, it must be a string. Anything else, which plain JavaScript and unchecked JSON can pass (`['EUR']`, `null`), is refused and never ends up in a Money. `money()`, `fromMinor()`, `zero()` and most others throw `RangeError: Unknown currency: not a string`; some refuse it with another error, among them `parse()`, readers that check their input's shape first (`fromMinorUnits`, the processors' `from...` functions), a bag's total and a conversion through a rate provider.
+
 ### money
 
 `money<C extends CurrencyInput>(amount: string | number | bigint, currency: C, options?: MoneyOptions): Money<C>`
@@ -42,8 +44,8 @@ JSON.stringify(price); // → '{"amount":"12.34","currency":"EUR"}'
 Money from an amount in **major units**. A string is the recommended form and follows the [decimal-string grammar](#decimal-strings). An integer number or a bigint means major units (`money(12, 'EUR')` is 12.00 EUR). A non-integer number is read at its shortest decimal form (`12.34` is `"12.34"`).
 
 - **Scale:** the currency's exponent, or `options.scale`.
-- **Rounds:** never by default. Input with more decimals than the scale throws unless `options.rounding` is given.
-- **Throws:** `SyntaxError` for a string outside the grammar; `RangeError` for an exponent or decimal places beyond 1000; `RoundingError` for more decimals than the scale without `rounding`; `RangeError` for a non-finite number, or (without `rounding`) a number whose shortest form has more than 15 significant digits; `RangeError` for an unknown currency; `TypeError` for an amount of another type.
+- **Rounds:** never by default. Input with more decimals than the scale throws unless `options.rounding` is given. `rounding: null`, as JSON may carry it, reads as left out.
+- **Throws:** `SyntaxError` for a string outside the grammar; `RangeError` for an exponent or decimal places beyond 1000; `RoundingError` for more decimals than the scale without `rounding`; `RangeError` for a non-finite number, or (without `rounding`) a number whose shortest form has more than 15 significant digits; `RangeError` for an unknown currency, or one that isn't a string; `TypeError` for an amount of another type.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -391,7 +393,7 @@ The root entry registers every ISO 4217 code. A `/fn`-only program registers the
 
 The minor-unit exponent of a registered currency: EUR 2, JPY 0, KWD 3.
 
-- **Throws:** `RangeError` for an unregistered code ("Unknown currency", naming the import that registers ISO codes).
+- **Throws:** `RangeError` for an unregistered code ("Unknown currency", naming the import that registers ISO codes), or for a code that isn't a string.
 
 ### isCurrency
 
@@ -405,7 +407,7 @@ Whether `code` is registered: an ISO code (all of them wherever an entry other t
 
 Registers a code that isn't in ISO 4217 (crypto, loyalty points, withdrawn codes you hold balances in). Defining a code again with the same exponent does nothing. To have the code in the `CurrencyCode` type, augment `CustomCurrencies`.
 
-- **Throws:** `RangeError` for an exponent that isn't an integer from 0 to 30; `TypeError` for an ISO code (use an explicit `scale` for more precision), a string that can't be a currency code, or a code already defined with another exponent.
+- **Throws:** `RangeError` for an exponent that isn't an integer from 0 to 30, or a code that isn't a string; `TypeError` for an ISO code (use an explicit `scale` for more precision), a string that can't be a currency code, or a code already defined with another exponent.
 
 ### Tables and types
 
