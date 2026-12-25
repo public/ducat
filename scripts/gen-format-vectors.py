@@ -1631,7 +1631,6 @@ def parse_rows(tags: list, general: bool):
         ("1.50", "USD", "xx-YY", None),
         ("1,50", "EUR", "de", None),
         ("12.50 USD", "EUR", "en-US", None),
-        ("DEM 12.50", "EUR", "en", None),
         ("XAU 12.50", "EUR", "en", None),
         ("BGN 12.50", "EUR", "en", None),
         ("ALL 12.50", "EUR", "en-US", None),

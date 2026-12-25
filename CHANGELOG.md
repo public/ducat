@@ -30,7 +30,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   `parseMoney` and `symbols: { Rs: 'INR' }` or `{ 'C$': 'CAD' }`. `lenient` does not relax this. The longest symbol
   wins: `12,50 $ US` (fr-CA's USD) as CAD throws, though `$` alone is CAD's. `parseMoney` is
   unchanged. `/parse` grows by 0.56 KiB gzipped and the `/fn` and `/all` ceilings by 0.6 and 0.5
-  KiB, for Intl's currency names and symbol tables (#326).
+  KiB, for Intl's currency names and symbol tables (#326). Some runtimes' Intl has no name for some
+  codes (Deno: `XAU`, `SLE`, `XCG`, `ZWG` and others), so `parse` lists those in use and ISO's metals
+  and test codes itself; `/parse` grows by another 0.1 KiB, and so do the `/fn` and `/all` ceilings
+  and the currency-context-with-parse budget. Withdrawn codes (`DEM`) are still read past where
+  Intl doesn't name them, as on Deno.
 - **Breaking (0.5):** times in rate metadata and lookups are read strictly, matching the Rust port:
   `YYYY-MM-DD` must be a real calendar day, and an instant must be
   `YYYY-MM-DDTHH:MM[:SS[.sss]]` followed by `Z` or `±HH:MM` (one to three fraction digits, a real

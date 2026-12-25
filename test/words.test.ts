@@ -266,8 +266,16 @@ describe('amountInWords: currency names with their own pattern', () => {
     // registered as the historic table has it (no minor unit), as other test files do: a runtime
     // that runs every file with one currency registry refuses a second exponent
     defineHistoricCurrencies(['ITL']);
-    expect(amountInWords(money('1', 'ITL'), italian)).toBe('un lire italiane');
-    expect(amountInWords(money('2', 'ITL'), italian)).not.toContain('ITL');
+    // the name can only be the runtime's own: Node and Bun have the lira's, Deno only its code
+    const names = new Intl.DisplayNames('it', { type: 'currency', fallback: 'none' });
+    const isNamed = names.of('ITL') !== undefined;
+    if (!('Deno' in globalThis)) {
+      expect(isNamed).toBe(true);
+    }
+    expect(amountInWords(money('1', 'ITL'), italian)).toBe(isNamed ? 'un lire italiane' : 'un ITL');
+    expect(amountInWords(money('2', 'ITL'), italian)).toBe(
+      isNamed ? 'due lire italiane' : 'due ITL',
+    );
   });
 
   it('drops the symbol before the number in en-150 and tr', () => {

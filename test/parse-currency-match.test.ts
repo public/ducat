@@ -4,6 +4,7 @@
 // not held to this.
 import '../src/plugins/core.js';
 import { describe, expect, it } from 'vitest';
+import { ISO_EXPONENTS, ISO_NON_MONETARY } from '../src/currency.js';
 import { currencyContext, defineCurrency, money, toDecimal } from '../src/fn.js';
 import { parse, parseMoney } from '../src/parse.js';
 
@@ -25,7 +26,9 @@ describe('parse: the currency in the text must be the argument', () => {
     ['12,50 kr', 'EUR', 'sv-SE'],
     // codes of money that no longer exists, or never was
     ['XAU 12.50', 'EUR', 'en-US'],
-    ['DEM 12.50', 'EUR', 'en-US'],
+    ['XCG 12.50', 'EUR', 'en-US'],
+    ['ZWG 12.50', 'EUR', 'en-US'],
+    ['SLE 12.50', 'EUR', 'en-US'],
     // the locale's own meaning wins, English only if it has none
     ['$12,50', 'TWD', 'de-DE'],
     // a symbol the locale doesn't give the currency
@@ -82,6 +85,41 @@ describe('parse: the currency in the text must be the argument', () => {
       expect(() => parse('12,50 DM', 'EUR', 'de-DE')).toThrow(SyntaxError);
     } else {
       expect(read('12,50 DM', 'EUR', 'de-DE')).toBe('12.50');
+    }
+  });
+
+  // Intl doesn't name every one of these on every runtime (Deno), and parse lists those it lacks:
+  // a new ISO code fails here on such a runtime until it is listed. XAD is left out by name: ISO
+  // 4217 lists it, Node's Intl doesn't name it, and parse reads past it there too.
+  it('refuses every ISO 4217 code of another currency', () => {
+    const read12 = (code: string) => () =>
+      parse(`${code} 12.50`, code === 'EUR' ? 'USD' : 'EUR', 'en-US');
+    const accepted = [...Object.keys(ISO_EXPONENTS), ...ISO_NON_MONETARY].filter((code) => {
+      if (code === 'XAD') {
+        return false;
+      }
+      try {
+        read12(code)();
+        return true;
+      } catch (error) {
+        expect(error).toBeInstanceOf(SyntaxError);
+        return false;
+      }
+    });
+    expect(accepted).toEqual([]);
+  });
+
+  // withdrawn codes are known only where Intl names them: Node and Bun do, Deno doesn't
+  it('refuses DEM as EUR where the runtime names DEM, as Node and Bun do', () => {
+    const names = new Intl.DisplayNames('en', { type: 'currency', fallback: 'none' });
+    const isNamed = names.of('DEM') !== undefined;
+    if (!('Deno' in globalThis)) {
+      expect(isNamed).toBe(true);
+    }
+    if (isNamed) {
+      expect(() => parse('DEM 12.50', 'EUR', 'en-US')).toThrow(SyntaxError);
+    } else {
+      expect(read('DEM 12.50', 'EUR', 'en-US')).toBe('12.50');
     }
   });
 

@@ -167,12 +167,22 @@ function isPlainAffix(side: string, currency: string, symbol: string | undefined
   return text === '' || ((text === currency || text === symbol) && !SIGN.test(text));
 }
 
+/**
+ * Codes some runtimes' Intl has no name for, though they are in use or ISO 4217's metals, test and
+ * fund codes (measured on Deno 2.9.9, against Node 26). Without them "XAU 12.50" or "ZWG 12.50"
+ * would read there as the currency asked for. Intl is asked first: this only adds to it.
+ * Withdrawn codes (DEM) are not listed, to keep the entry small. A code is three capital letters,
+ * so it can only be found here whole.
+ */
+const UNNAMED_CODES =
+  'BOV CHE CHW CLF CNH COU MXV SLE USN UYI UYW VED XAG XAU XBA XBB XBC XBD XCG XPD XPT XTS XUA XXX ZWG';
+
 let currencyNames: Intl.DisplayNames | undefined;
-/** Whether Intl names `code` as a currency, current or not (USD, XAU, DEM; not ABC). */
+/** Whether `code` is a currency's, current or not (USD, XAU, DEM where Intl names it; not ABC). */
 function isCurrencyCode(code: string): boolean {
   try {
     currencyNames ??= new Intl.DisplayNames('en', { type: 'currency', fallback: 'none' });
-    return currencyNames.of(code) !== undefined;
+    return currencyNames.of(code) !== undefined || UNNAMED_CODES.includes(code);
   } catch {
     return false;
   }
