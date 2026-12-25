@@ -80,6 +80,10 @@ describe('processor rates', () => {
     expect(asOf('2026-10-25 03:30:00', undefined, 'Europe/Amsterdam')).toBe(
       '2026-10-25T02:30:00.000Z',
     );
+    // 24:00 is the next day's midnight when a zone is known; without one it keeps the local day
+    expect(asOf('2026-11-06 24:00:00')).toBe('2026-11-06');
+    expect(asOf('2026-11-06 24:00:00', undefined, 'UTC')).toBe('2026-11-07T00:00:00.000Z');
+    expect(asOf('2026-10-24 24:00:00', 'CET')).toBe('2026-10-24T23:00:00.000Z');
     expect(() => asOf('2026-11-06 12:00:00', undefined, 'Mars/Olympus')).toThrow(RangeError);
   });
 

@@ -88,10 +88,93 @@ fn creation_date_in_the_account_zone() {
         at("9999-12-31 12:00:00", "Australia/Sydney"),
         "9999-12-31T01:00:00.000Z"
     );
-    // past 9999 in UTC: no instant (ducat gives +010000-...)
+    // past 9999 in UTC: ducat's RangeError, InvalidTime
     assert_eq!(
-        read(Some("9999-12-31 23:00:00"), None, "-05:00").unwrap(),
-        None
+        read(Some("9999-12-31 23:00:00"), None, "-05:00"),
+        Err(Error::InvalidTime)
+    );
+}
+
+#[test]
+fn impossible_creation_dates_are_invalid_time_in_the_account_zone() {
+    for (created, column) in [
+        ("2026-02-30 14:00:00", None),
+        ("2026-02-30 14:00:00", Some("CET")),
+        ("2026-11-06 25:00:00", None),
+        ("2026-11-06 25:00:00", Some("Not/AZone")),
+        ("2026-02-30", None),
+        ("2026-02-30", Some("CET")),
+        ("2026-02-30junk", None),
+        ("2026-02-30 14:00:00 CET", None),
+    ] {
+        assert_eq!(
+            read(Some(created), column, "UTC"),
+            Err(Error::InvalidTime),
+            "{created} {column:?}"
+        );
+    }
+    // out of range in UTC at either end, with offsets and IANA zones
+    for (created, zone) in [
+        ("9999-12-31 23:00:00", "-05:00"),
+        ("9999-12-31 24:00:00", "UTC"),
+        ("9999-12-31 24:00:00", "-01:00"),
+        ("9999-12-31 24:00:00", "America/New_York"),
+        ("0000-01-01 00:00:00", "+01:00"),
+        ("0000-01-01 00:00:00", "Asia/Tokyo"),
+    ] {
+        assert_eq!(
+            read(Some(created), None, zone),
+            Err(Error::InvalidTime),
+            "{created} {zone}"
+        );
+    }
+    assert_eq!(
+        read(Some("0000-01-01 00:00:00"), None, "-01:00")
+            .unwrap()
+            .unwrap(),
+        "0000-01-01T01:00:00.000Z"
+    );
+    // 24:00 on the last day: a zone ahead of UTC maps back into 9999
+    assert_eq!(
+        at("9999-12-31 24:00:00", "+01:00"),
+        "9999-12-31T23:00:00.000Z"
+    );
+    assert_eq!(
+        at("9999-12-31 24:00:00", "Europe/Amsterdam"),
+        "9999-12-31T23:00:00.000Z"
+    );
+    assert_eq!(
+        at("9999-12-31 24:00:00", "Pacific/Kiritimati"),
+        "9999-12-31T10:00:00.000Z"
+    );
+    // 24:00 elsewhere and fallback text stay as ducat reads them
+    assert_eq!(
+        at("2026-10-24 24:00:00", "Europe/Amsterdam"),
+        "2026-10-24T22:00:00.000Z"
+    );
+    assert_eq!(
+        read(Some("2026-11-06 24:00:00"), None, "UTC")
+            .unwrap()
+            .unwrap(),
+        "2026-11-07T00:00:00.000Z"
+    );
+    // an impossible time comes before an unknown zone
+    assert_eq!(
+        read(Some("2026-02-30 14:00:00"), None, "Mars/Olympus"),
+        Err(Error::InvalidTime)
+    );
+    // text outside the wall-time form keeps ducat's fallback
+    assert_eq!(read(Some("junk"), None, "UTC").unwrap(), None);
+    assert_eq!(read(Some(" 2026-11-06"), None, "UTC").unwrap(), None);
+    assert_eq!(
+        read(Some("2026-11-06junk"), None, "UTC").unwrap().unwrap(),
+        "2026-11-06"
+    );
+    assert_eq!(
+        read(Some("2026-11-06 14:00:5"), None, "UTC")
+            .unwrap()
+            .unwrap(),
+        "2026-11-06"
     );
 }
 
@@ -125,8 +208,8 @@ fn an_unknown_zone_is_a_range_error_when_creation_date_has_a_time() {
     let error = read(Some("2026-11-06 12:00:00"), None, "Mars/Olympus").unwrap_err();
     assert_eq!(error, Error::UnknownTimeZone);
     assert_eq!(error.kind(), ErrorKind::Range);
-    // the zone is only read for a time, as in ducat: a day, an unreadable date or no date at all
-    // never reaches it
+    // the zone is only read for a time, as in ducat: a day, unreadable text or no date at all
+    // never reaches it (an impossible wall time is InvalidTime before the zone)
     assert_eq!(
         read(Some("2026-11-06"), None, "Mars/Olympus")
             .unwrap()

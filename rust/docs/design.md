@@ -517,7 +517,8 @@ ducat's `adyenRate(row, { timeZone })` reads Creation Date in the account's IANA
 - **Clock changes:** a wall time is resolved with `to_ambiguous_timestamp(dt).compatible()`, Temporal's
   `'compatible'`, which ducat's own algorithm matches since #402: a fold is the earlier instant, a gap the wall time
   pushed forward by the gap. jiff's instants end late on 9999-12-30, so the last hours of 9999 are resolved 400 years
-  earlier (the calendar and a zone's rule repeat); an instant past 9999 is no `as_of`, as for the TimeZone column.
+  earlier (the calendar and a zone's rule repeat); an instant outside years 0 to 9999 is `Error::InvalidTime`, as for
+  the TimeZone column, and 24:00 on 9999-12-31 in a zone ahead of UTC still resolves into 9999.
 - **Names** are looked up case-insensitively, as `Intl`. `Intl` refuses the tzdb's `Factory` and jiff's
   `Etc/Unknown`, so the port does too.
 - **Offsets** are what Node 24's `Intl.DateTimeFormat` takes as a `timeZone` (ES2024's offset time zones): a sign (`+`,
@@ -525,8 +526,8 @@ ducat's `adyenRate(row, { timeZone })` reads Creation Date in the account's IANA
   or `GMT` prefix and spaces are refused, as `Intl` refuses them (the TimeZone column's own reading, which takes
   `UTC+1` and `GMT-0530`, is unchanged).
 - **Errors:** a zone that is neither is `Error::UnknownTimeZone` (kind `Range`, ducat's `RangeError`), only when
-  Creation Date has a time to read in it: ducat builds its formatter there, so a day-only Creation Date, an unreadable
-  one or none at all never reaches the zone.
+  Creation Date has a valid time to read in it: ducat builds its formatter there, so a day-only, invalid or missing
+  Creation Date never reaches the zone.
 
 ### Known gaps
 
@@ -571,10 +572,9 @@ Shapes [`parity.md`](parity.md) marks `divergent` or `not ported` in this sectio
   `Money` first (`round`, or `to_money` where it is exact), as in ducat. Earlier notes proposed serde for exact
   amounts; it would be a JSON form ducat refuses.
 
-- **Adyen's Creation Date.** `adyen_rate` reads the Creation Date as `Date.parse` would but never fails on it: a date
-  or time it can't read gives the local day (or no `as_of`), where ducat throws a `RangeError` naming a Creation
-  Date with a time that isn't a real wall-clock time; and it takes ISO and historic codes only (`UnknownCurrency`),
-  where ducat takes any string.
+- **Adyen's Creation Date.** `adyen_rate` takes ISO and historic codes only (`UnknownCurrency`), where ducat takes
+  any string. Reading Creation Date matches ducat: a date with a time that isn't a real wall-clock time, a day
+  alone that isn't real, or a UTC instant outside years 0 to 9999 is `Error::InvalidTime` (ducat's `RangeError`).
 - **Adyen's account time zone.** `AdyenRateOptions::time_zone` refuses ICU's legacy three-letter IDs (`ACT`, `AET`,
   `AGT`, `ART`, `AST`, `BET`, `BST`, `CAT`, `CNT`, `CST`, `CTT`, `EAT`, `ECT`, `IET`, `IST`, `JST`, `MIT`, `NET`, `NST`,
   `PLT`, `PNT`, `PRT`, `PST`, `SST`, `VST`) and the removed `SystemV/` zones, `US/Pacific-New` and

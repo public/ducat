@@ -1,6 +1,7 @@
 //! ducat's Adyen settlement-row tests (test/processor-fx.test.ts), ported: the rate, and Creation
 //! Date read with the TimeZone column. The account time zone (`tz`) is in `adyen_tz`.
 
+use ducat::Error;
 use ducat::convert::adyen_fx::adyen_rate;
 use ducat::convert::{AnyRate, Time};
 
@@ -112,4 +113,78 @@ fn creation_date_in_utc_from_the_time_zone_column() {
         at("2026-10-25 02:30:00", "+01:00"),
         "2026-10-25T01:30:00.000Z"
     );
+}
+
+#[test]
+fn creation_date_must_be_a_real_time_without_an_account_zone() {
+    let read = |created: &str, zone: Option<&str>| {
+        let mut row = vec![
+            ("Gross Currency", "USD"),
+            ("Net Currency", "EUR"),
+            ("Exchange Rate", "0.9"),
+            ("Creation Date", created),
+        ];
+        if let Some(zone) = zone {
+            row.push(("TimeZone", zone));
+        }
+        adyen_rate(&row)
+    };
+    for (created, zone) in [
+        ("2026-02-30 14:00:00", None),
+        ("2026-02-30 14:00:00", Some("CET")),
+        ("2026-02-30 14:00:00", Some("Not/AZone")),
+        ("2026-11-06 25:00:00", None),
+        ("2026-11-06 25:00:00", Some("CET")),
+        ("2026-11-06 25:00:00", Some("Not/AZone")),
+        ("2026-02-30", None),
+        ("2026-02-30", Some("CET")),
+        ("2026-02-30junk", None),
+        ("2026-02-30 14:00:00 CET", None),
+        ("9999-12-31 23:00:00", Some("-05:00")),
+        ("9999-12-31 24:00:00", Some("UTC")),
+        ("0000-01-01 00:00:00", Some("+01:00")),
+    ] {
+        assert_eq!(
+            read(created, zone).unwrap_err(),
+            Error::InvalidTime,
+            "{created} {zone:?}"
+        );
+    }
+    // 24:00 is the next day's midnight when a zone is known; without one it keeps the local day
+    assert_eq!(
+        column_as_of("2026-11-06 24:00:00", None),
+        Some("2026-11-06".into())
+    );
+    assert_eq!(
+        column_as_of("2026-11-06 24:00:00", Some("UTC")),
+        Some("2026-11-07T00:00:00.000Z".into())
+    );
+    assert_eq!(
+        column_as_of("2026-10-24 24:00:00", Some("CET")),
+        Some("2026-10-24T23:00:00.000Z".into())
+    );
+    assert_eq!(
+        column_as_of("9999-12-31 24:00:00", Some("+01:00")),
+        Some("9999-12-31T23:00:00.000Z".into())
+    );
+    assert_eq!(
+        column_as_of("9999-12-31 24:00:00", Some("+14:00")),
+        Some("9999-12-31T10:00:00.000Z".into())
+    );
+    assert_eq!(
+        column_as_of("0000-01-01 00:00:00", Some("-01:00")),
+        Some("0000-01-01T01:00:00.000Z".into())
+    );
+    // text outside the wall-time form keeps ducat's fallback: a real leading day, or no as_of
+    assert_eq!(
+        column_as_of("2026-11-06junk", Some("UTC")),
+        Some("2026-11-06".into())
+    );
+    assert_eq!(
+        column_as_of("2026-11-06 14:00:5", Some("UTC")),
+        Some("2026-11-06".into())
+    );
+    assert_eq!(column_as_of("junk", Some("UTC")), None);
+    assert_eq!(column_as_of(" 2026-11-06", Some("UTC")), None);
+    assert_eq!(column_as_of(" 2026-02-30", Some("UTC")), None);
 }

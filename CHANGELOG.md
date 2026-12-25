@@ -36,9 +36,9 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 - `adyenRate` refuses a Creation Date that isn't a real wall-clock time (such as
   `2026-02-30 14:00:00` or `2026-11-06 25:00:00`) with a `RangeError` naming it, with and without
   an account `timeZone` or TimeZone label; it no longer rolls the day over or throws an unrelated
-  `Invalid time value`. With an account `timeZone`, years 0 to 99 are read literally (year 0050
-  was 1950 before) and offsets with seconds are exact (Africa/Monrovia in 1960 is −00:44:30, not
-  rounded to the minute), matching the Rust port (#404).
+  `Invalid time value`. With an account `timeZone`, years 0 to 99 are read literally (year 0050's
+  `asOf` was -001850-06-02T12:00:00.000Z before) and offsets with seconds are exact (Africa/Monrovia
+  in 1960 is −00:44:30, not rounded to the minute), matching the Rust port (#404).
 - `adyenRate` with an account `timeZone` now resolves wall times in DST gaps and folds as Temporal's
   `"compatible"`, which changes their instant: a fold now takes the earlier instant (it took the
   later east of UTC, e.g. Amsterdam 02:30 on 25 October 2026 is now 00:30Z, not 01:30Z) and a gap
@@ -72,6 +72,10 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 - ducat (Rust) `Snapshots`: a miss no longer drops a kept day; room is made only when a load
   returns a table, matching the `snapshots` fix above, so `ducat_fetch::ecb_day_snapshots` no
   longer fetches a kept day again after a weekend or holiday.
+- ducat (Rust) `adyen_rate` and `adyen_rate_with` now return `Error::InvalidTime` for a Creation
+  Date that isn't a real day or wall-clock time, or whose UTC instant is outside years 0 to 9999,
+  where they kept the local day or gave no `as_of`; matching `adyenRate`'s `RangeError`. A 24:00
+  on 9999-12-31 in an account zone ahead of UTC now resolves instead of giving no `as_of`.
 
 ## [0.4.1] - 2026-11-15
 

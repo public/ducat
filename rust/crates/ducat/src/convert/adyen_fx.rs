@@ -80,53 +80,77 @@ fn offset_minutes(zone: &str) -> Option<i64> {
     Some(sign * total)
 }
 
-/// `YYYY-MM-DD HH:MM[:SS[.fraction]]` (or with a `T`): the day and milliseconds into it.
-fn local_time(text: &str) -> Option<(Date, i64)> {
+/// Whether the ten ASCII bytes are `YYYY-MM-DD`.
+fn date_shape(bytes: &[u8]) -> bool {
+    bytes.len() == 10
+        && bytes[4] == b'-'
+        && bytes[7] == b'-'
+        && bytes
+            .iter()
+            .enumerate()
+            .all(|(index, byte)| index == 4 || index == 7 || byte.is_ascii_digit())
+}
+
+/// `YYYY-MM-DD HH:MM[:SS[.fraction]]` (or with a `T`): `None` when the text isn't in that form,
+/// otherwise the day and milliseconds into it, or [`Error::InvalidTime`] for an impossible wall
+/// time, as ducat's strict Creation Date reads it.
+fn local_time(text: &str) -> Option<Result<(Date, i64), Error>> {
     let bytes = text.as_bytes();
-    if bytes.len() < 16 || !(bytes[10] == b' ' || bytes[10] == b'T') {
+    if bytes.len() < 16
+        || !(bytes[10] == b' ' || bytes[10] == b'T')
+        || !date_shape(&bytes[..10])
+        || !bytes[11].is_ascii_digit()
+        || !bytes[12].is_ascii_digit()
+        || bytes[13] != b':'
+        || !bytes[14].is_ascii_digit()
+        || !bytes[15].is_ascii_digit()
+    {
         return None;
     }
-    let day: Date = text.get(..10)?.parse().ok()?;
-    let clock = text.get(11..)?;
-    let mut parts = clock.splitn(3, ':');
-    let hour = digits(parts.next()?, 2)?;
-    let minute = digits(parts.next()?, 2)?;
-    let (second, millis) = match parts.next() {
-        None => (0, 0),
-        Some(rest) => {
-            let (seconds, fraction) = match rest.split_once('.') {
-                Some((seconds, fraction)) => (seconds, Some(fraction)),
-                None => (rest, None),
-            };
-            let second = digits(seconds, 2)?;
-            let millis = match fraction {
-                None => 0,
-                Some(fraction)
-                    if !fraction.is_empty() && fraction.bytes().all(|b| b.is_ascii_digit()) =>
-                {
-                    let mut value = 0;
-                    for (place, byte) in fraction.bytes().take(3).enumerate() {
-                        value += i64::from(byte - b'0') * [100, 10, 1][place];
-                    }
-                    value
-                }
-                Some(_) => return None,
-            };
-            (second, millis)
+    let (second, fraction) = match &bytes[16..] {
+        [] => (0u16, None),
+        [b':', tens, ones] if tens.is_ascii_digit() && ones.is_ascii_digit() => {
+            (u16::from(tens - b'0') * 10 + u16::from(ones - b'0'), None)
+        }
+        [b':', tens, ones, b'.', fraction @ ..]
+            if tens.is_ascii_digit()
+                && ones.is_ascii_digit()
+                && !fraction.is_empty()
+                && fraction.iter().all(|byte| byte.is_ascii_digit()) =>
+        {
+            (
+                u16::from(tens - b'0') * 10 + u16::from(ones - b'0'),
+                Some(fraction),
+            )
+        }
+        _ => return None,
+    };
+    let hour = u16::from(bytes[11] - b'0') * 10 + u16::from(bytes[12] - b'0');
+    let minute = u16::from(bytes[14] - b'0') * 10 + u16::from(bytes[15] - b'0');
+    let millis = match fraction {
+        None => 0,
+        Some(fraction) => {
+            let mut value = 0i64;
+            for (place, byte) in fraction.iter().take(3).enumerate() {
+                value += i64::from(byte - b'0') * [100, 10, 1][place];
+            }
+            value
         }
     };
-    // JavaScript's Date.parse refuses an hour past 24, a minute or second past 59, and takes 24:00
     if hour > 24
         || minute > 59
         || second > 59
         || (hour == 24 && (minute, second, millis) != (0, 0, 0))
     {
-        return None;
+        return Some(Err(Error::InvalidTime));
     }
-    Some((
+    let Some(day) = text.get(..10).and_then(|day| day.parse::<Date>().ok()) else {
+        return Some(Err(Error::InvalidTime));
+    };
+    Some(Ok((
         day,
         ((i64::from(hour) * 60 + i64::from(minute)) * 60 + i64::from(second)) * 1000 + millis,
-    ))
+    )))
 }
 
 /// Creation Date as a UTC instant when its zone is known; otherwise its local day. An account zone
@@ -136,23 +160,31 @@ fn creation_as_of(
     zone: Option<&str>,
     #[cfg(feature = "tz")] account: Option<&str>,
 ) -> Result<Option<Time>, Error> {
-    let Some((day, millis)) = local_time(created.trim()) else {
-        // a leading date is the local day
-        return Ok(created
-            .get(..10)
-            .and_then(|day| day.parse::<Date>().ok())
-            .map(Time::Date));
+    let Some(parsed) = local_time(created.trim()) else {
+        // a leading date is the local day; an impossible one is an invalid time
+        let bytes = created.as_bytes();
+        if bytes.len() >= 10 && date_shape(&bytes[..10]) {
+            let day = created
+                .get(..10)
+                .and_then(|day| day.parse::<Date>().ok())
+                .ok_or(Error::InvalidTime)?;
+            return Ok(Some(Time::Date(day)));
+        }
+        return Ok(None);
     };
+    let (day, millis) = parsed?;
     #[cfg(feature = "tz")]
     if let Some(name) = account {
-        return Ok(tz::to_utc(day, millis, &tz::time_zone(name)?).map(Time::Instant));
+        let zone = tz::time_zone(name)?;
+        let instant = tz::to_utc(day, millis, &zone).ok_or(Error::InvalidTime)?;
+        return Ok(Some(Time::Instant(instant)));
     }
     let Some(offset) = zone.and_then(|label| offset_minutes(label.trim())) else {
         return Ok(Some(Time::Date(day)));
     };
-    Ok(UtcInstant::shifted(day, millis - offset * 60_000)
-        .ok()
-        .map(Time::Instant))
+    UtcInstant::shifted(day, millis - offset * 60_000)
+        .map(|instant| Some(Time::Instant(instant)))
+        .map_err(|_| Error::InvalidTime)
 }
 
 /// The account's time zone, by name or offset, as `Intl.DateTimeFormat` reads ducat's `timeZone`.
@@ -218,19 +250,31 @@ mod tz {
 
     /// The UTC instant of the wall time `millis` into `day` in `zone`, as Temporal's `'compatible'`
     /// reads it: the earlier instant in a fold, and in a gap the wall time pushed forward by the
-    /// gap. `None` past 9999-12-31T23:59:59.999Z, which a `UtcInstant` can't hold.
+    /// gap. `None` when the UTC instant is outside 0000-01-01 to 9999-12-31, which a `UtcInstant`
+    /// can't hold.
     pub(super) fn to_utc(day: Date, millis: i64, zone: &TimeZone) -> Option<UtcInstant> {
-        // 24:00 is the next day's midnight
-        let wall = UtcInstant::shifted(day, millis).ok()?;
-        let of_day = wall.millis_of_day();
-        let at = |year: u16| {
-            let date = civil::Date::new(
-                // a Date's year is 0 to 9999
-                year as i16,
-                wall.date().month() as i8,
-                wall.date().day() as i8,
+        // 24:00 is the next day's midnight; on 9999-12-31 that local day is year 10000, which a
+        // Date can't hold but a zone ahead of UTC can still map back into 9999
+        let (year, month, day_of_month, of_day) = if millis == 86_400_000 {
+            match day.add_days(1) {
+                Ok(next) => (
+                    i32::from(next.year()),
+                    next.month() as i8,
+                    next.day() as i8,
+                    0,
+                ),
+                Err(_) => (10_000, 1, 1, 0),
+            }
+        } else {
+            (
+                i32::from(day.year()),
+                day.month() as i8,
+                day.day() as i8,
+                millis,
             )
-            .ok()?;
+        };
+        let at = |year: i32| {
+            let date = civil::Date::new(i16::try_from(year).ok()?, month, day_of_month).ok()?;
             let time = civil::Time::new(
                 // within a day: the casts can't truncate
                 (of_day / 3_600_000) as i8,
@@ -245,7 +289,6 @@ mod tz {
                 .ok()?;
             Some(at.as_millisecond())
         };
-        let year = wall.date().year();
         // jiff's instants end late on 9999-12-30, so the last hours of 9999 are read 400 years
         // earlier, where the calendar and the zone's rule are the same
         let millis =
@@ -266,7 +309,9 @@ mod tz {
 /// # Errors
 ///
 /// [`Error::NonPositiveRate`] for a rate that isn't positive; [`Error::UnknownCurrency`] for a
-/// code that isn't a currency; whatever reading the rate fails with.
+/// code that isn't a currency; [`Error::InvalidTime`] for a Creation Date that isn't a real day or
+/// wall-clock time, or whose UTC instant falls outside 0000-01-01 to 9999-12-31; whatever reading
+/// the rate fails with.
 pub fn adyen_rate(row: &[(&str, &str)]) -> Result<Option<AnyRate>, Error> {
     rate(
         row,
@@ -315,8 +360,9 @@ pub struct AdyenRateOptions<'a> {
 ///
 /// # Errors
 ///
-/// As [`adyen_rate`], and [`Error::UnknownTimeZone`] for a time zone that isn't an IANA name or an
-/// offset, when Creation Date has a time to read in it (ducat's `RangeError`).
+/// As [`adyen_rate`] (including [`Error::InvalidTime`] for an invalid Creation Date), and
+/// [`Error::UnknownTimeZone`] for a time zone that isn't an IANA name or an offset, when Creation
+/// Date has a time to read in it (ducat's `RangeError`).
 #[cfg(feature = "tz")]
 pub fn adyen_rate_with(
     row: &[(&str, &str)],

@@ -1118,7 +1118,7 @@ The crate [`ducat-format`](../crates/ducat-format/src/parse.rs): `parse` and `pa
 | `AdyenRateOptions` | `ducat::convert::adyen_fx::AdyenRateOptions` | same | behind the `tz` feature (off by default; implies `std`), passed to `adyen_rate_with` |
 | `AdyenRateOptions#timeZone` | `AdyenRateOptions::time_zone` | divergent: [Adyen's account time zone](design.md#parity-decisions) | IANA names from jiff's bundled tzdb (2026f), case-insensitive, and the offsets `Intl` takes (`±HH`, `±HHMM`, `±HH:MM`, U+2212 too); folds and gaps as Temporal's `'compatible'`; ICU's legacy IDs (`IST`, `PST`, `ACT`, ...) and `SystemV/` zones are `UnknownTimeZone` (ducat's `RangeError`): write the IANA name (`Asia/Kolkata`) |
 | `AdyenSettlementRow` | the row argument of `adyen_rate` (column name to value) | same |  |
-| `adyenRate` | `ducat::convert::adyen_fx::adyen_rate` | divergent: [Adyen's Creation Date](design.md#parity-decisions) | the TimeZone column's abbreviations and offsets; an account zone is `adyen_rate_with` (`tz`); a Creation Date with a time that isn't a real wall-clock time is a `RangeError` naming it in ducat, while Rust gives the local day (or no `as_of`); codes ISO or historic, as given |
+| `adyenRate` | `ducat::convert::adyen_fx::adyen_rate` | divergent: [Adyen's Creation Date](design.md#parity-decisions) | the TimeZone column's abbreviations and offsets; an account zone is `adyen_rate_with` (`tz`); Creation Date matches ducat (`Error::InvalidTime` for an invalid one, ducat's `RangeError`); codes ISO or historic, as given |
 
 ### `./prisma`
 
