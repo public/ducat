@@ -85,7 +85,6 @@ for (const [name, parse] of Object.entries(adapters)) {
       expect(text(parse({ amount: '1', currency: 'USD' }, { currency: ['EUR', 'USD'] }))).toBe(
         '1.00 USD',
       );
-      // A code no other test file uses: the registry is global, and Bun shares it across files.
       defineCurrency('XZV', 3);
       expect(text(parse({ amount: '1', currency: 'XZV' }))).toBe('1.000 XZV');
     });

@@ -210,7 +210,6 @@ describe('arbitraries', () => {
   });
 
   it('draw custom currencies when asked', () => {
-    // a code no other test file registers: the registry is global, and Bun shares it
     defineCurrency('XTV', 6);
     const codes = fc.sample(arbCurrency({ extra: ['XTV'], exponents: [6] }), {
       numRuns: 20,

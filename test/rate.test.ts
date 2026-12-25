@@ -282,8 +282,7 @@ describe('Rate properties', () => {
     );
   });
 
-  // Conversion checks the target currency, so the chain needs registered codes. Defining one again
-  // with the same exponent is a no-op, so this is safe when Bun shares the registry across files.
+  // Conversion checks the target currency, so the chain needs registered codes.
   const CHAIN_CODES = ['QRA', 'QRB', 'QRC', 'QRD', 'QRE'];
   for (const code of CHAIN_CODES) {
     defineCurrency(code, 2);

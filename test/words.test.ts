@@ -114,7 +114,6 @@ describe('amountInWords', () => {
   });
 
   it('refuses a currency Intl cannot name', () => {
-    // a code only this test registers (Bun runs every test file in one process)
     defineCurrency('WORDSTEST', 2);
     expect(() => amountInWords(money('1', 'WORDSTEST'), english)).toThrow(RangeError);
     expect(() => amountInWords(money('1', 'WORDSTEST'), english)).toThrow(

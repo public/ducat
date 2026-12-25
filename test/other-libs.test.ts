@@ -380,15 +380,13 @@ describe('currency data', () => {
     }
   });
 
-  // js-money #37: obsolete codes listed, current ones missing. This checks the bundled ISO table,
-  // not the live registry: under bun test every file shares one process, and the historic table
-  // (@ducatjs/money/historic) may have registered the withdrawn codes already.
+  // js-money #37: obsolete codes listed, current ones missing
   it('knows current codes and not withdrawn ones', () => {
     for (const code of ['ZMW', 'BYN', 'MRU', 'STN', 'VES', 'VED', 'SLE', 'ZWG', 'XPF']) {
       expect([code, code in ISO_EXPONENTS, isCurrency(code)]).toEqual([code, true, true]);
     }
     for (const code of ['ZMK', 'BYR', 'VEF', 'LTL', 'LVL', 'EEK', 'MRO', 'STD']) {
-      expect([code, code in ISO_EXPONENTS]).toEqual([code, false]);
+      expect([code, code in ISO_EXPONENTS, isCurrency(code)]).toEqual([code, false, false]);
     }
   });
 });

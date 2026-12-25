@@ -1,15 +1,11 @@
 import { describe, expect, it } from 'vitest';
 import { extendMoney, money, type Money } from '../src/index.js';
 
-// Each vitest file gets a fresh module graph, so here the core starts without any plugin installed.
-// `bun test` shares one module cache across files, so the absence checks only hold under vitest.
+// Each test file gets a fresh module graph, so here the core starts without any plugin installed.
 const proto = Object.getPrototypeOf(money('1', 'EUR')) as Record<string, unknown>;
-const hasFreshModules = !('Bun' in globalThis);
 
 describe('opt-in modules', () => {
-  it
-    .skipIf(!hasFreshModules)
-    .each(['allocate', 'split', 'addTax', 'convert', 'cashRound', 'format', 'toStripe', 'toAdyen'])(
+  it.each(['allocate', 'split', 'addTax', 'convert', 'cashRound', 'format', 'toStripe', 'toAdyen'])(
     'the core alone has no %s method',
     (name) => {
       expect(name in proto).toBe(false);
@@ -25,9 +21,7 @@ describe('opt-in modules', () => {
     const total = money('100', 'EUR') as Money<'EUR'> & { split(count: number): Money<'EUR'>[] };
     expect(total.split(3).map(String)).toEqual(allocateModule.split(total, 3).map(String));
     expect(Object.keys(total)).toEqual(['currency', 'minor', 'scale']);
-    if (hasFreshModules) {
-      expect('format' in proto).toBe(false);
-    }
+    expect('format' in proto).toBe(false);
     await import('../src/plugins/format.js');
     expect(typeof proto.format).toBe('function');
   });
@@ -63,7 +57,6 @@ describe('opt-in modules', () => {
   });
 
   it('extendMoney: re-installing the same function is a no-op, a different one throws', () => {
-    // a name no other test installs: under bun test, every test file shares one Money.prototype
     const halfForModulesTest = function (this: Money) {
       return this.divide(2);
     };

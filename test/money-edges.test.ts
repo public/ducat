@@ -334,21 +334,10 @@ describe('installed methods are like class methods', () => {
         new TypeError(`Money#${name} is reserved`),
       );
     }
-    const proto = Object.getPrototypeOf(eur('1')) as Record<string, unknown>;
     const toLocaleString = function (this: Money) {
       return `localised ${toDecimal(this)}`;
     };
-    // a formatting module may have installed one already (Bun runs every file in one process)
-    const previous = Object.getOwnPropertyDescriptor(proto, 'toLocaleString');
-    Reflect.deleteProperty(proto, 'toLocaleString');
-    try {
-      extendMoney({ toLocaleString });
-      expect(eur('1.50').toLocaleString()).toBe('localised 1.50');
-    } finally {
-      Reflect.deleteProperty(proto, 'toLocaleString');
-      if (previous !== undefined) {
-        Object.defineProperty(proto, 'toLocaleString', previous);
-      }
-    }
+    extendMoney({ toLocaleString });
+    expect(eur('1.50').toLocaleString()).toBe('localised 1.50');
   });
 });

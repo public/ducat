@@ -3,15 +3,25 @@
 // engine found, including old Node (/usr/bin/node) and the jsvu SpiderMonkey / JSC shells.
 // --skip-node-suite leaves out the suite on Node, for a caller that has just run it (mf's CI).
 // An engine named by a bare command (BUN=bun) isn't skipped: if it is missing, the run fails.
-import { execFileSync } from 'node:child_process';
+// A failing suite or engine doesn't stop the others: the run fails at the end.
+import { execFileSync, spawn } from 'node:child_process';
 import { existsSync, readdirSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 const home = homedir();
 const BUN = process.env.BUN ?? join(home, '.bun/bin/bun');
 const DENO = process.env.DENO ?? join(home, '.deno/bin/deno');
-const run = (bin, args) => execFileSync(bin, args, { stdio: 'inherit' });
+const failures = [];
+const run = (label, bin, args) => {
+  try {
+    execFileSync(bin, args, { stdio: 'inherit' });
+  } catch (error) {
+    console.error(error.message);
+    failures.push(label);
+  }
+};
 // a bare command name (BUN=bun, as in CI) is looked up on PATH; a path must exist
 function isAvailable(bin) {
   if (bin === process.execPath || !bin.includes('/')) {
@@ -20,9 +30,51 @@ function isAvailable(bin) {
   return existsSync(bin);
 }
 
+// Bun's summary counts the failures but doesn't name their files, so they are read off its output,
+// where each comes under its file's heading (a "::group::" in GitHub Actions)
+function failedFiles(output) {
+  const failed = new Set();
+  let file = 'outside any file';
+  for (const line of stripVTControlCharacters(output).split('\n')) {
+    const heading = /^(?:::group::)?(test\/\S+\.test\.ts):$/.exec(line);
+    if (heading) {
+      file = heading[1];
+    } else if (/^(?:\(fail\) |# Unhandled error|✗ )/.test(line)) {
+      failed.add(file);
+    }
+  }
+  return [...failed].toSorted();
+}
+
+/** Runs `bun test`, showing its report (on stderr) as it comes, and names the files that failed. */
+async function runBun(args) {
+  const chunks = [];
+  const passed = await new Promise((resolve) => {
+    const child = spawn(BUN, args, { stdio: ['inherit', 'inherit', 'pipe'] });
+    child.stderr.on('data', (chunk) => {
+      chunks.push(chunk);
+      process.stderr.write(chunk);
+    });
+    child.on('error', (error) => {
+      console.error(error.message);
+      resolve(false);
+    });
+    child.on('close', (code) => resolve(code === 0));
+  });
+  if (!passed) {
+    const files = failedFiles(Buffer.concat(chunks).toString());
+    console.error(
+      `bun: failed files:${files.map((file) => `\n  ${file}`).join('') || ' none named'}`,
+    );
+    failures.push('bun');
+  }
+}
+
 // bun test ignores vitest's include and also matches *.spec.ts (browser tests), so it gets the
 // test files by name: the unit tests and the database tests (SQLite runs in memory; Postgres and
-// MySQL skip without a server URL)
+// MySQL skip without a server URL). --parallel gives each file its own module registry, as vitest
+// does, so a currency one file registers is unknown to the next, and a file that kills its process
+// fails alone.
 const testFilesIn = (directory) =>
   readdirSync(directory)
     .filter((name) => name.endsWith('.test.ts'))
@@ -33,7 +85,7 @@ const databaseTestFiles = testFilesIn('test/db');
 const nodeSuite = ['node', process.execPath, ['node_modules/vitest/vitest.mjs', 'run']];
 const suites = [
   ...(process.argv.includes('--skip-node-suite') ? [] : [nodeSuite]),
-  ['bun', BUN, ['test', ...unitTestFiles, ...databaseTestFiles]],
+  ['bun', BUN, ['test', '--parallel', ...unitTestFiles, ...databaseTestFiles]],
   ['deno', DENO, ['run', '-A', 'node_modules/vitest/vitest.mjs', 'run']],
 ];
 for (const [name, bin, args] of suites) {
@@ -42,7 +94,11 @@ for (const [name, bin, args] of suites) {
     continue;
   }
   console.log(`\n== full suite on ${name}`);
-  run(bin, args);
+  if (name === 'bun') {
+    await runBun(args);
+  } else {
+    run(name, bin, args);
+  }
 }
 
 execFileSync(
@@ -70,6 +126,10 @@ const smoke = [
 console.log('\n== smoke test per engine');
 for (const [bin, args] of smoke) {
   if (isAvailable(bin)) {
-    run(bin, args);
+    run(`smoke test on ${bin}`, bin, args);
   }
+}
+if (failures.length > 0) {
+  console.error(`\nfailed: ${failures.join(', ')}`);
+  process.exitCode = 1;
 }

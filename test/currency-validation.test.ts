@@ -7,8 +7,7 @@ import { fromStripe } from '../src/stripe.js';
 import { fromAdyen } from '../src/adyen.js';
 import { fromDineroObject, fromMinorUnits } from '../src/wire.js';
 
-// A code no test registers, so the shared registry (Bun runs every file in one process) can't
-// make it valid.
+// A code no test registers.
 const UNKNOWN = 'QQV';
 const unknown = /Unknown currency "QQV"/;
 

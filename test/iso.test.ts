@@ -1,13 +1,10 @@
-// Registration for real: vitest gives each file a fresh module registry and there is no global
+// Registration for real: each test file has its own module registry and there is no global
 // setup, so no ISO code is registered until this file imports one.
 import { describe, expect, it } from 'vitest';
 import { currencyExponent, defineCurrency, ISO_EXPONENTS, isCurrency } from '../src/currency.js';
 import { add, fromMinor, money, toDecimal } from '../src/fn.js';
 
-// bun test shares one process across files, where another file has registered every code already
-const shared = isCurrency('USD');
-
-describe.skipIf(shared)('ISO registration under /fn', () => {
+describe('ISO registration under /fn', () => {
   it('starts with no ISO code', () => {
     expect(isCurrency('EUR')).toBe(false);
     expect(() => money('1', 'EUR')).toThrow(/Unknown currency "EUR".*@ducatjs\/money\/iso/);

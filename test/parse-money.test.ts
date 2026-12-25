@@ -89,7 +89,6 @@ describe('parseMoney', () => {
   it('limits detection to the given currencies, which may be custom codes', () => {
     expect(show('$5', 'en-US', { currencies: ['CAD', 'EUR'] })).toBe('5.00 CAD');
     expect(() => parseMoney('USD 5', 'en', { currencies: ['EUR'] })).toThrow(/not a currency/);
-    // a code no other test file registers: the registry is global, and Bun shares it
     defineCurrency('XPM', 3);
     expect(() => parseMoney('XPM 1.5', 'en')).toThrow(/not a currency/);
     expect(show('XPM 1.5', 'en', { currencies: ['XPM'] })).toBe('1.500 XPM');
