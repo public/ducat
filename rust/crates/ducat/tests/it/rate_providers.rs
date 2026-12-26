@@ -115,6 +115,68 @@ fn a_chain_with_an_undated_leg_is_not_answered_before_the_dated_legs_times() -> 
     Ok(())
 }
 
+/// A rate with the given `as_of` and, at 15:00 that day, `available_at`.
+fn dated(from: &str, to: &str, text: &str, day: &str, published: bool) -> AnyRate {
+    let info = RateInfo {
+        as_of: Some(time(day)),
+        available_at: published.then(|| time(&format!("{day}T15:00:00Z"))),
+        ..RateInfo::default()
+    };
+    rate(from, to, text).with_info(info).unwrap()
+}
+
+// A composite takes the oldest as_of of its inputs, so a lookup by date has to look at the inputs
+// too, or it answers for days before the newer one existed.
+#[test]
+fn a_lookup_by_date_of_a_derived_rate_waits_for_every_input() -> Result {
+    let (older, newer) = ("2026-11-06", "2026-11-10");
+    let cases = [
+        (older, false, newer, false),
+        (newer, false, older, false),
+        (older, true, newer, false),
+        (newer, false, older, true),
+        (older, false, newer, true),
+    ];
+    for (first, first_published, second, second_published) in cases {
+        let chain = dated("EUR", "USD", "1.1", first, first_published).and_then(&dated(
+            "USD",
+            "JPY",
+            "150",
+            second,
+            second_published,
+        ))?;
+        let after = chain.and_then(&dated("JPY", "GBP", "0.005", older, false))?;
+        let before = dated("GBP", "EUR", "1.2", older, false).and_then(&chain)?;
+        let json = serde_json::to_string(&chain).unwrap();
+        let rates = [
+            chain.with_margin("0.01")?,
+            chain.round(2, Rounding::HalfEven)?,
+            after,
+            before,
+            serde_json::from_str(&json).unwrap(),
+            chain.clone(),
+        ];
+        for derived in rates {
+            let (from, to) = (derived.from(), derived.to());
+            let table = RateTable::from_rates([derived]);
+            for day in ["2026-11-05", "2026-11-07"] {
+                assert!(table.rate(from, to, &at(day)).is_none(), "{first} {day}");
+            }
+            for day in [newer, "2026-11-11"] {
+                assert!(table.rate(from, to, &at(day)).is_some(), "{first} {day}");
+            }
+            assert!(table.rate(from, to, &RateQuery::default()).is_some());
+        }
+        // the composite itself is as before: dated by the older input, and only its own dates
+        assert_eq!(chain.info().as_of, Some(time(older)));
+        assert_eq!(
+            chain.is_available(&time("2026-11-07")),
+            !(second == newer && second_published)
+        );
+    }
+    Ok(())
+}
+
 #[test]
 fn derived_rates_keep_only_the_metadata_that_still_describes_them() -> Result {
     let bid = rate("USD", "CAD", "200/273").with_info(RateInfo {

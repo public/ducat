@@ -10,14 +10,16 @@ use ducat::convert::ecb::{
     parse_ecb_xml,
 };
 use ducat::convert::fed::parse_fed_h10_csv;
-use ducat::convert::history::rate_history;
+use ducat::convert::history::{FallbackReason, rate_history};
 use ducat::convert::hmrc::{HmrcOptions, parse_hmrc_monthly_csv};
 use ducat::convert::stripe_fx::{StripeBalanceTransaction, stripe_rate};
-use ducat::convert::{Date, Publication, RateInfo, RateProvider, RateQuery, RateTable, Time};
+use ducat::convert::{
+    AnyRate, Date, Publication, RateInfo, RateProvider, RateQuery, RateTable, Time,
+};
 use ducat::{CurrencyCode, Error, ErrorKind};
 use proptest::prelude::*;
 
-use crate::common::time;
+use crate::common::{Result, code, time};
 
 fn fixture(path: &str) -> String {
     let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../../spec/fixtures");
@@ -366,4 +368,48 @@ fn a_history_of_an_undated_table_is_a_range_error() {
     }
     // no tables at all is a history that answers nothing, as in ducat
     assert!(rate_history(Vec::new(), 4).is_ok());
+}
+
+// The table lists the pair, but the rate was derived from one that doesn't apply that day, which
+// the rate's own dates don't show.
+#[test]
+fn a_history_says_why_it_passes_over_a_derived_rate() -> Result {
+    let cases = [
+        (r#""asOf":"2026-11-10""#, FallbackReason::NotYetAvailable),
+        (
+            r#""availableAt":"2026-11-10T15:00:00Z""#,
+            FallbackReason::NotYetAvailable,
+        ),
+        (r#""validUntil":"2026-11-06""#, FallbackReason::Expired),
+    ];
+    for (input, reason) in cases {
+        let derived: AnyRate = serde_json::from_str(&format!(
+            r#"{{"from":"EUR","to":"JPY","rate":"165","derivedFrom":[{{"from":"EUR","to":"JPY","rate":"165",{input}}}]}}"#
+        ))
+        .unwrap();
+        let info = RateInfo {
+            as_of: Some(time("2026-11-06")),
+            ..RateInfo::default()
+        };
+        let table = RateTable::with_base(code("EUR"), info)
+            .entry(code("JPY"), derived)?
+            .build();
+        let history = rate_history([table], 1)?;
+        let lookup = history.lookup(code("EUR"), code("JPY"), &RateQuery::at(time("2026-11-07")));
+        assert!(lookup.rate.is_none(), "{input}");
+        let skipped: Vec<_> = lookup
+            .skipped
+            .iter()
+            .map(|fallback| (fallback.day.to_string(), fallback.reason))
+            .collect();
+        assert_eq!(
+            skipped,
+            [
+                ("2026-11-07".into(), FallbackReason::NoTable),
+                ("2026-11-06".into(), reason),
+            ],
+            "{input}"
+        );
+    }
+    Ok(())
 }

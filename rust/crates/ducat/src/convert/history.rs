@@ -5,6 +5,7 @@
 use alloc::string::String;
 use alloc::vec::Vec;
 
+use super::provider::{Lapse, rate_lapse};
 use super::rate_text::{is_plain_decimal, with_decimals};
 use super::{AnyRate, Date, RateInfo, RateProvider, RateQuery, RateQuote, RateTable};
 use crate::{CurrencyCode, Error};
@@ -151,9 +152,10 @@ pub fn quoted_table(spec: &QuotedTableSpec) -> Result<RateTable, Error> {
 pub enum FallbackReason {
     /// No table that day: a weekend or holiday.
     NoTable,
-    /// The table wasn't published yet at the time asked for.
+    /// The table, or the pair's rate or one it was derived from, wasn't dated or published yet at
+    /// the time asked for.
     NotYetAvailable,
-    /// Its period is over.
+    /// The period of the table, or of the pair's rate or one it was derived from, is over.
     Expired,
     /// The source listed the currency without a value.
     Missing,
@@ -264,15 +266,15 @@ fn pass_over(
         .rates()
         .iter()
         .find(|rate| rate.from() == from && rate.to() == to);
-    if let (Some(held), Some(at)) = (held, &query.as_of) {
-        if held.is_expired(at) {
-            return Some(FallbackReason::Expired);
-        }
-        if !held.is_available(at) {
-            return Some(FallbackReason::NotYetAvailable);
-        }
-    }
-    Some(FallbackReason::NotQuoted)
+    // the rate's own methods don't look at what it was derived from, so ask as the table does
+    let lapse = held
+        .zip(query.as_of.as_ref())
+        .and_then(|(held, at)| rate_lapse(held, at));
+    Some(match lapse {
+        Some(Lapse::Expired) => FallbackReason::Expired,
+        Some(Lapse::NotYetAvailable) => FallbackReason::NotYetAvailable,
+        None => FallbackReason::NotQuoted,
+    })
 }
 
 impl RateHistory {

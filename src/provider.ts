@@ -124,7 +124,8 @@ export interface RateTableSpec extends Omit<RateInfo, 'quote'> {
  * pairs given are answered; wrap it in `reversed()` or `via()` for the others.
  *
  * A query with an `asOf` gets nothing from a rate that doesn't apply then: one dated after it, one
- * published (`availableAt`) after it, or one whose `validUntil` has passed. Days are UTC days, and
+ * published (`availableAt`) after it, or one whose `validUntil` has passed. A derived rate is also
+ * refused when any rate in its `derivedFrom`, at any depth, is one of these. Days are UTC days, and
  * a date query covers the whole day: without an `availableAt`, a query at any time on the rate's
  * own day gets the rate, even before the source published it (the ECB publishes at about 15:00
  * UTC). Give `availableAt` to rule that out.
@@ -188,7 +189,7 @@ export function rateTable(spec: RateTableSpec | readonly Rate[]): RateTable {
       }
       // The table's own dates count too: a ready-made Rate entry doesn't carry them.
       const asOf = query?.asOf;
-      if (asOf !== undefined && (!appliesAt(rate, asOf) || !appliesAt(header, asOf))) {
+      if (asOf !== undefined && (lapse(rate, asOf) ?? lapse(header, asOf)) !== undefined) {
         return undefined;
       }
       // The key matched, so the rate's currencies are exactly `from` and `to`.
@@ -197,18 +198,36 @@ export function rateTable(spec: RateTableSpec | readonly Rate[]): RateTable {
   };
 }
 
-/** Whether a rate (or a table) applies at `at`: dated, published and still valid then. */
-function appliesAt(
-  rate: { readonly asOf?: string; readonly availableAt?: string; readonly validUntil?: string },
+/**
+ * @internal Why a rate (or a table) doesn't apply at `at`, or undefined when it does. A derived
+ * rate applies only where every rate in its `derivedFrom` does: its own `asOf` is the oldest of
+ * theirs, so it can't say when the newest existed.
+ */
+export function lapse(
+  rate: {
+    readonly asOf?: string;
+    readonly availableAt?: string;
+    readonly validUntil?: string;
+    readonly derivedFrom?: readonly Rate[];
+  },
   at: string | Date,
-): boolean {
-  if (rate.asOf !== undefined && dayOf(at) < dayOf(rate.asOf)) {
-    return false;
+): 'expired' | 'notYetAvailable' | undefined {
+  if (rate.validUntil !== undefined && hasEnded(rate.validUntil, at)) {
+    return 'expired';
   }
-  if (rate.availableAt !== undefined && !hasStarted(rate.availableAt, at)) {
-    return false;
+  if (
+    (rate.asOf !== undefined && dayOf(at) < dayOf(rate.asOf)) ||
+    (rate.availableAt !== undefined && !hasStarted(rate.availableAt, at))
+  ) {
+    return 'notYetAvailable';
   }
-  return rate.validUntil === undefined || !hasEnded(rate.validUntil, at);
+  for (const input of rate.derivedFrom ?? []) {
+    const reason = lapse(input, at);
+    if (reason !== undefined) {
+      return reason;
+    }
+  }
+  return undefined;
 }
 
 function isRateList(spec: RateTableSpec | readonly Rate[]): spec is readonly Rate[] {

@@ -3,6 +3,7 @@
 // fell back. Opt-in, so that converting at a rate you already hold doesn't pay for it.
 import type { CurrencyInput } from './money.js';
 import {
+  lapse,
   rateTable,
   type RateProvider,
   type RateQuery,
@@ -18,9 +19,10 @@ import { withDecimals } from './rate-text.js';
 const DAY_MS = 86_400_000;
 
 /**
- * Why a lookup passed over a day: no table that day (a weekend or holiday), the table not yet
- * published at the time asked for, its period over, or the pair not in it (`missing` when the
- * source listed the currency without a value, `notQuoted` when it isn't listed at all).
+ * Why a lookup passed over a day: no table that day (a weekend or holiday); the table, or the
+ * pair's rate or one it was derived from, not yet dated or published at the time asked for
+ * (`notYetAvailable`) or no longer valid then (`expired`); or the pair not in it (`missing` when
+ * the source listed the currency without a value, `notQuoted` when it isn't listed at all).
  */
 export type FallbackReason = 'noTable' | 'notYetAvailable' | 'expired' | 'missing' | 'notQuoted';
 
@@ -206,15 +208,8 @@ function passOver(
     return 'missing';
   }
   const held = table.rates.find((rate) => rate.from === from && rate.to === to);
-  if (held !== undefined && asOf !== undefined) {
-    if (held.isExpired(asOf)) {
-      return 'expired';
-    }
-    if (!held.isAvailable(asOf)) {
-      return 'notYetAvailable';
-    }
-  }
-  return 'notQuoted';
+  // The rate's own methods don't look at what it was derived from, so ask as the table does.
+  return (held !== undefined && asOf !== undefined ? lapse(held, asOf) : undefined) ?? 'notQuoted';
 }
 
 /** The ISO date `count` days before `day`. */

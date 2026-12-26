@@ -368,3 +368,70 @@ describe('errors name the problem', () => {
     ).toThrow(new TypeError('options.scale with a rounding policy'));
   });
 });
+
+// A composite takes the oldest asOf of its inputs, so a lookup by date has to look at the inputs
+// too, or it answers for days before the newer one existed.
+describe('a lookup by date of a derived rate', () => {
+  const older = '2026-11-06';
+  const newer = '2026-11-10';
+  const days = ['2026-11-05', '2026-11-07', newer, '2026-11-11'];
+  const published = (day: string) => ({ asOf: day, availableAt: `${day}T15:00:00Z` });
+  const orders = [
+    ['older first', { asOf: older }, { asOf: newer }],
+    ['newer first', { asOf: newer }, { asOf: older }],
+    ['only the older published', published(older), { asOf: newer }],
+    ['only the older published, newer first', { asOf: newer }, published(older)],
+    ['the newer published', { asOf: older }, published(newer)],
+  ] as const;
+
+  it.each(orders)('waits for every input: %s', (name, first, second) => {
+    const chain = exchangeRate('EUR', 'USD', '1.1', first).andThen(
+      exchangeRate('USD', 'JPY', '150', second),
+    );
+    const rates = [
+      chain,
+      chain.withMargin('0.01'),
+      chain.round(2, 'halfEven'),
+      chain.andThen(exchangeRate('JPY', 'GBP', '0.005', { asOf: older })),
+      exchangeRate('GBP', 'EUR', '1.2', { asOf: older }).andThen(chain),
+      rateFromJSON(chain.toJSON()),
+    ];
+    for (const rate of rates) {
+      const table = rateTable([rate]);
+      const answered = days.filter((asOf) => table.rate(rate.from, rate.to, { asOf }));
+      expect([rate.ratio, answered]).toStrictEqual([rate.ratio, [newer, '2026-11-11']]);
+      expect(table.rate(rate.from, rate.to)).toBe(rate);
+    }
+    // the composite itself is as before: dated by the older input, and only its own dates
+    expect(chain.asOf).toBe(older);
+    expect(chain.isAvailable('2026-11-07')).toBe(name !== 'the newer published');
+  });
+
+  const json = (input: object) =>
+    rateFromJSON({
+      from: 'EUR',
+      to: 'JPY',
+      rate: '165',
+      derivedFrom: [{ from: 'EUR', to: 'JPY', rate: '165', ...input }],
+    });
+
+  it.each([
+    ['dated later', { asOf: newer }, 'notYetAvailable'],
+    ['published later', { availableAt: `${newer}T15:00:00Z` }, 'notYetAvailable'],
+    ['no longer valid', { validUntil: older }, 'expired'],
+  ] as const)('passes over a rate with an input %s, and says why', (_name, input, reason) => {
+    const derived = json(input);
+    const table = rateTable({ base: 'EUR', asOf: older, rates: { JPY: derived } });
+    const history = rateHistory([table]);
+    expect(history.lookup('EUR', 'JPY', { asOf: '2026-11-07' })).toStrictEqual({
+      rate: undefined,
+      skipped: [
+        { day: '2026-11-07', reason: 'noTable' },
+        { day: older, reason },
+        { day: '2026-11-05', reason: 'noTable' },
+        { day: '2026-11-04', reason: 'noTable' },
+        { day: '2026-11-03', reason: 'noTable' },
+      ],
+    });
+  });
+});

@@ -6,14 +6,14 @@
     "@ducatjs/money/allocate": 1.55,
     "@ducatjs/money/tax": 0.3,
     "@ducatjs/money/math": 0.56,
-    "@ducatjs/money/convert": 5.11,
-    "@ducatjs/money/convert/ecb": 4.73,
-    "@ducatjs/money/convert/fetch": 6.59,
-    "@ducatjs/money/convert/fed": 4.03,
-    "@ducatjs/money/convert/boe": 4,
-    "@ducatjs/money/convert/hmrc": 3.55,
-    "@ducatjs/money/convert/history": 3.27,
-    "@ducatjs/money/convert/boc": 3.62,
+    "@ducatjs/money/convert": 5.14,
+    "@ducatjs/money/convert/ecb": 4.78,
+    "@ducatjs/money/convert/fetch": 6.64,
+    "@ducatjs/money/convert/fed": 4.08,
+    "@ducatjs/money/convert/boe": 4.03,
+    "@ducatjs/money/convert/hmrc": 3.58,
+    "@ducatjs/money/convert/history": 3.29,
+    "@ducatjs/money/convert/boc": 3.67,
     "@ducatjs/money/exact": 1.63,
     "@ducatjs/money/policy": 0.4,
     "@ducatjs/money/pricing": 2.89,
@@ -63,8 +63,8 @@
     "@ducatjs/money/iso/EUR": 0.01
   },
   "aggregateCeilings": {
-    "@ducatjs/money/fn": 61.26,
-    "@ducatjs/money/all": 62.09
+    "@ducatjs/money/fn": 61.28,
+    "@ducatjs/money/all": 62.11
   },
   "snippets": {
     "excel: xnpv alone": {

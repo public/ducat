@@ -108,7 +108,7 @@ rateFromQuote('USD', 'EUR', { rate: '1.1650', inverted: true }).toString(); // â
 - `RateHistoryOptions`: `{ lookback?: number }`. Days to look back for a daily table; default 4, which covers Good Friday to Easter Monday.
 - `RateLookup<From, To>`: `{ rate: Rate<From, To> | undefined; skipped: readonly Fallback[] }`.
 - `Fallback`: `{ day: string; reason: FallbackReason }`.
-- `FallbackReason`: `'noTable'` (no table that day: a weekend or holiday), `'notYetAvailable'` (not published at the time asked for), `'expired'` (its period is over), `'missing'` (listed without a value) or `'notQuoted'` (not listed at all).
+- `FallbackReason`: `'noTable'` (no table that day: a weekend or holiday), `'notYetAvailable'` (the table, or the pair's rate or one it was derived from, not dated or published yet at the time asked for), `'expired'` (the period of one of those is over), `'missing'` (listed without a value) or `'notQuoted'` (not listed at all).
 - `QuotedTableSpec`: `RateTableSpec` with `rates: Record<string, string | QuotedRate | null>`, and `inverted?: boolean` (every rate is published as base per unit of the currency unless its entry says otherwise) and `decimals?: number`.
 - `QuotedRate`: `{ rate: string; per?: number; inverted?: boolean; decimals?: number }`. `per` is how many units the number is for: of `base`, or of the currency when `inverted` ("NOK per 100 JPY" is `{ rate: '6.50', per: 100, inverted: true }` in a NOK table).
 

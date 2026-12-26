@@ -204,17 +204,38 @@ impl<P: RateProvider> RateProvider for Via<P> {
     }
 }
 
-/// When a rate (or a table) applies at `at`: dated on or before that UTC day, published by then,
-/// and not yet expired.
-fn applies_at(
+/// Why a rate (or a table) doesn't apply at a time.
+pub(super) enum Lapse {
+    /// Its `valid_until` has passed.
+    Expired,
+    /// Dated after that UTC day, or not yet published then.
+    NotYetAvailable,
+}
+
+/// Why times don't apply at `at`, or `None` when they do.
+fn lapse(
     as_of: Option<Time>,
     available_at: Option<Time>,
     valid_until: Option<Time>,
     at: &Time,
-) -> bool {
-    as_of.is_none_or(|as_of| at.day() >= as_of.day())
-        && available_at.is_none_or(|available_at| available_at.has_started_by(at))
-        && valid_until.is_none_or(|valid_until| !valid_until.has_ended_at(at))
+) -> Option<Lapse> {
+    if valid_until.is_some_and(|valid_until| valid_until.has_ended_at(at)) {
+        return Some(Lapse::Expired);
+    }
+    let waiting = as_of.is_some_and(|as_of| at.day() < as_of.day())
+        || available_at.is_some_and(|available_at| !available_at.has_started_by(at));
+    waiting.then_some(Lapse::NotYetAvailable)
+}
+
+/// Why a rate doesn't apply at `at`. A derived rate applies only where every rate in its
+/// `derived_from` does: its own `as_of` is the oldest of theirs, so it can't say when the newest
+/// existed.
+pub(super) fn rate_lapse(rate: &AnyRate, at: &Time) -> Option<Lapse> {
+    let info = &rate.info;
+    lapse(info.as_of, info.available_at, info.valid_until, at).or_else(|| {
+        let inputs = &rate.derived_from;
+        inputs.iter().find_map(|input| rate_lapse(input, at))
+    })
 }
 
 /// A fixed set of rates: one base currency against many (as the ECB publishes them), or a list of
@@ -223,8 +244,9 @@ fn applies_at(
 /// Only the pairs given are answered; wrap it in [`reversed`] or [`via`] for the others. When a
 /// pair is given twice, the last rate wins. A query with an `as_of` gets nothing from a rate, or a
 /// table, that doesn't apply then: one dated after that UTC day, one published (`available_at`)
-/// after it, or one whose `valid_until` has passed. A date query covers its whole day, so without
-/// an `available_at` a query at any time on the rate's day gets it.
+/// after it, or one whose `valid_until` has passed. A derived rate is also refused when any rate
+/// in its `derived_from`, at any depth, is one of these. A date query covers its whole day, so
+/// without an `available_at` a query at any time on the rate's day gets it.
 #[derive(Clone, Debug, Default)]
 pub struct RateTable {
     rates: Vec<AnyRate>,
@@ -320,10 +342,8 @@ impl RateProvider for RateTable {
     fn rate(&self, from: CurrencyCode, to: CurrencyCode, query: &RateQuery) -> Option<AnyRate> {
         let rate = &self.rates[*self.by_pair.get(&(from, to))?];
         if let Some(at) = &query.as_of {
-            let info = &rate.info;
-            let rate_applies = applies_at(info.as_of, info.available_at, info.valid_until, at);
-            let table_applies = applies_at(self.as_of, self.available_at, self.valid_until, at);
-            if !(rate_applies && table_applies) {
+            let table = lapse(self.as_of, self.available_at, self.valid_until, at);
+            if rate_lapse(rate, at).is_some() || table.is_some() {
                 return None;
             }
         }

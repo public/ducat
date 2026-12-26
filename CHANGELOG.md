@@ -77,6 +77,14 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Fixed
 
+- A lookup by date in a `rateTable` refuses a derived rate when any rate in its `derivedFrom`
+  doesn't apply that day. A composite takes the oldest `asOf` of its inputs, so EUR→USD of the 6th
+  composed with USD→JPY of the 10th was answered for the 7th; it is now answered from the 10th.
+  `rateHistory`'s `lookup()` gives `notYetAvailable` or `expired` for such a day, and
+  `notYetAvailable` rather than `notQuoted` for a table's rate dated after the day asked. The
+  rate's own fields, `isAvailable()`, `isExpired()` and `convert()` with a `Rate` are unchanged.
+  The Rust port does the same. The `/convert` entries grow by 0.05 kB gzipped at most, and the
+  `/fn` and `/all` ceilings by 0.02 kB.
 - `money()`, `fromMinor()`, `zero()` and every other way of choosing a new amount's currency
   refuse one that isn't a string (plain JavaScript or unchecked JSON): `money('1', ['EUR'])` gave a
   Money whose currency was the array. Most throw `RangeError: Unknown currency: not a
