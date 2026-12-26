@@ -29,6 +29,10 @@ export interface TransactionFields {
   readonly effective: string;
   /** 'YYYY-MM-DDTHH:mm:ss.sssZ': when the books learned of it. */
   readonly recorded?: string;
+  /** Idempotency key: a journal holds one transaction for each. Without one, the id is the key. */
+  readonly key?: string;
+  /** What this transaction does to a stored one, named by its id. `reversal` writes it. */
+  readonly follows?: { readonly kind: 'reverses'; readonly id: string };
   readonly description?: string;
   readonly metadata?: Readonly<Record<string, string>>;
 }
@@ -61,7 +65,9 @@ export class UnbalancedTransactionError extends RangeError {
 
 type Values = Readonly<Record<string, unknown>>;
 
-const FIELDS = ['id', 'effective', 'recorded', 'description', 'metadata'];
+// what reversal() takes: all of a transaction's fields but the one it writes
+const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
+const FIELDS = [...REVERSAL, 'follows'];
 const TRANSACTION = [...FIELDS, 'legs'];
 const LEG = ['account', 'amount'];
 const JSON_TRANSACTION = [...TRANSACTION, 'version'];
@@ -207,6 +213,19 @@ function metadataCopy(value: unknown): Readonly<Record<string, string>> | undefi
   return entries.length === 0 ? undefined : Object.freeze(Object.fromEntries(entries));
 }
 
+function followsCopy(value: unknown): NonNullable<Transaction['follows']> {
+  const { kind, id } = fields(value, 'follows', ['kind', 'id']);
+  const given = string(kind, 'follows.kind');
+  const target = string(id, 'follows.id');
+  if (given !== 'reverses') {
+    throw new RangeError(`Unknown follows.kind ${JSON.stringify(given)}`);
+  }
+  if (target === '') {
+    throw new RangeError('follows.id is empty');
+  }
+  return Object.freeze({ kind: given, id: target });
+}
+
 /** Throws unless every currency sums to zero, legs of different scales summed exactly. */
 function checkBalance(legs: readonly Leg[]): void {
   const sums = new Map<string, { units: bigint; scale: number }>();
@@ -237,7 +256,7 @@ function checkBalance(legs: readonly Leg[]): void {
  */
 function check(value: unknown): Transaction {
   const source = fields(value, 'the transaction', TRANSACTION);
-  const { id, effective, recorded, description, metadata } = source;
+  const { id, effective, recorded, key, follows, description, metadata } = source;
   const result: {
     -readonly [K in keyof Transaction]: Transaction[K];
   } = { id: string(id, 'id'), effective: day(effective, 'effective'), legs: [] };
@@ -246,6 +265,15 @@ function check(value: unknown): Transaction {
   }
   if (recorded !== undefined) {
     result.recorded = instant(recorded, 'recorded');
+  }
+  if (key !== undefined) {
+    result.key = string(key, 'key');
+    if (result.key === '') {
+      throw new RangeError('key is empty');
+    }
+  }
+  if (follows !== undefined) {
+    result.follows = followsCopy(follows);
   }
   if (description !== undefined && string(description, 'description') !== '') {
     result.description = description as string;
@@ -286,16 +314,48 @@ export function credit(account: string, amount: Money): Leg {
  * zero. The result is a copy, frozen at every depth.
  */
 export function transaction(legs: readonly Leg[], about: TransactionFields): Transaction {
-  const { id, effective, recorded, description, metadata } = fields(about, 'the fields', FIELDS);
-  return check({ id, effective, recorded, description, metadata, legs });
+  const { id, effective, recorded, key, follows, description, metadata } = fields(
+    about,
+    'the fields',
+    FIELDS,
+  );
+  return check({ id, effective, recorded, key, follows, description, metadata, legs });
+}
+
+/**
+ * The transaction that undoes `entry`: its legs negated, in order, with `follows` naming its id.
+ * Nothing else is taken from it. A journal refuses one whose `effective` is before `entry`'s when
+ * it is posted, not here.
+ */
+export function reversal(
+  entry: Transaction,
+  about: Omit<TransactionFields, 'follows'>,
+): Transaction {
+  const target = check(entry);
+  const { id, effective, recorded, key, description, metadata } = fields(
+    about,
+    'the fields',
+    REVERSAL,
+  );
+  return check({
+    id,
+    effective,
+    recorded,
+    key,
+    follows: { kind: 'reverses', id: target.id },
+    description,
+    metadata,
+    legs: target.legs.map(({ account, amount }) => ({ account, amount: negate(amount) })),
+  });
 }
 
 /** The JSON form of a transaction, which is checked first. */
 export function transactionToJSON(entry: Transaction): TransactionJSON {
-  const { legs, metadata, ...rest } = check(entry);
+  const { legs, follows, metadata, ...rest } = check(entry);
   return {
     version: 1,
     ...rest,
+    ...(follows === undefined ? {} : { follows: { ...follows } }),
     ...(metadata === undefined ? {} : { metadata: { ...metadata } }),
     legs: legs.map(({ account, amount }) => ({ account, amount: amount.toJSON() })),
   };
@@ -321,7 +381,7 @@ export function transactionFromJSON(json: unknown): Transaction {
   if (version !== 1) {
     throw new RangeError(`Unknown version ${version} of a transaction's JSON`);
   }
-  const { id, effective, recorded, description, metadata, legs } = fields(
+  const { id, effective, recorded, key, follows, description, metadata, legs } = fields(
     parsed,
     'the JSON',
     JSON_TRANSACTION,
@@ -330,6 +390,8 @@ export function transactionFromJSON(json: unknown): Transaction {
     id,
     effective,
     recorded,
+    key,
+    follows,
     description,
     metadata,
     legs: list(legs).map((item) => {
@@ -368,11 +430,11 @@ export interface TrialBalance {
 /** Stored transactions and the reports derived from them, in memory. */
 export interface Journal {
   /**
-   * Stores a copy of `entry`, or returns the stored transaction with its id and content, with
-   * `duplicate: true`. A refusal stores nothing.
+   * Stores a copy of `entry`, or returns the stored transaction with its key and content, with
+   * `duplicate: true`. It decides as `checkCommit` does. A refusal stores nothing.
    */
   post(entry: Transaction): { transaction: Transaction; duplicate: boolean };
-  /** By effective key, which is the id. */
+  /** By effective key: `key`, or the id of a transaction without one. */
   get(key: string): Transaction | undefined;
   byId(id: string): Transaction | undefined;
   /** In the order stored. */
@@ -383,11 +445,20 @@ export interface Journal {
   trialBalance(at?: Bounds): TrialBalance;
 }
 
-/** Thrown when a journal refuses a transaction because of what it already holds. */
+/**
+ * What a database implements to hold a ledger. `commit` loads what `checkCommit` needs, checks and
+ * writes in one atomic step. It resolves to the stored transaction: for a duplicate, the one that
+ * was there.
+ */
+export interface LedgerStore {
+  commit(entry: Transaction): Promise<{ transaction: Transaction; duplicate: boolean }>;
+}
+
+/** Thrown when a journal or `checkCommit` refuses a transaction because of what is stored. */
 export class LedgerConflictError extends Error {
   override name = 'LedgerConflictError';
-  readonly reason: 'key' | 'recorded' | 'account';
-  constructor(reason: 'key' | 'recorded' | 'account', message: string) {
+  readonly reason: 'id' | 'key' | 'recorded' | 'account' | 'follows';
+  constructor(reason: 'id' | 'key' | 'recorded' | 'account' | 'follows', message: string) {
     super(message);
     this.reason = reason;
   }
@@ -467,13 +538,19 @@ function typeOf(chart: ChartNode, account: string): AccountType | undefined {
   return type;
 }
 
-/** Whether two checked transactions agree in all but id and `recorded`. */
+/** The key a transaction is stored under. */
+function keyOf({ key, id }: Transaction): string {
+  return key ?? id;
+}
+
+/** Whether two checked transactions agree in all but id, `key` and `recorded`. */
 function sameContent(stored: Transaction, given: Transaction): boolean {
   const before = stored.metadata ?? {};
   const after = given.metadata ?? {};
   const names = Object.keys(before);
   return (
     stored.effective === given.effective &&
+    stored.follows?.id === given.follows?.id &&
     stored.description === given.description &&
     names.length === Object.keys(after).length &&
     names.every((name) => Object.hasOwn(after, name) && after[name] === before[name]) &&
@@ -483,6 +560,174 @@ function sameContent(stored: Transaction, given: Transaction): boolean {
       return line.account === other.account && equals(line.amount, other.amount);
     })
   );
+}
+
+/** What is stored that bears on a commit. */
+interface Found {
+  /** The one with the effective key asked for. */
+  readonly byKey?: Transaction | undefined;
+  /** The one with the id asked for. */
+  readonly byId?: Transaction | undefined;
+  /** The one whose id `follows` names. */
+  readonly target?: Transaction | undefined;
+  /** One that already follows the target. */
+  readonly targetFollowedBy?: Transaction | undefined;
+  readonly lastRecorded?: string | undefined;
+}
+
+/** Throws unless `given`, which `follows` something, reverses what was found for it. */
+function checkFollows(given: Transaction, { target, targetFollowedBy }: Found): void {
+  const named = JSON.stringify(given.follows!.id);
+  let why: string | undefined;
+  if (target === undefined) {
+    why = `No transaction ${named} is stored`;
+  } else if (targetFollowedBy !== undefined) {
+    why = `Transaction ${named} is already reversed`;
+  } else if (given.effective < target.effective) {
+    why = `A reversal of ${named} can't be effective before ${target.effective}`;
+  } else if (
+    given.legs.length !== target.legs.length ||
+    !given.legs.every((line, index) => {
+      const other = target.legs[index]!;
+      return line.account === other.account && equals(line.amount, negate(other.amount));
+    })
+  ) {
+    why = `The legs are not those of ${named} reversed`;
+  }
+  if (why !== undefined) {
+    throw new LedgerConflictError('follows', why);
+  }
+}
+
+/** What a commit of the checked `given` does: the rules `journal()` and `checkCommit` share. */
+function decide(chart: ChartNode, given: Transaction, found: Found): 'write' | 'duplicate' {
+  const { byKey, byId, lastRecorded } = found;
+  // idempotency first, so that a retry is never refused for what its first attempt did
+  if (byId !== undefined && keyOf(byId) !== keyOf(given)) {
+    const id = JSON.stringify(given.id);
+    throw new LedgerConflictError('id', `The transaction ${id} is stored with another key`);
+  }
+  if (byKey !== undefined) {
+    if (!sameContent(byKey, given)) {
+      const key = JSON.stringify(keyOf(given));
+      throw new LedgerConflictError('key', `Another transaction has the key ${key}`);
+    }
+    return 'duplicate';
+  }
+  const { recorded } = given;
+  if (recorded === undefined) {
+    throw new RangeError('A commit needs recorded');
+  }
+  // both are toISOString's form, which sorts as time does
+  if (lastRecorded !== undefined && recorded < lastRecorded) {
+    throw new LedgerConflictError('recorded', `recorded ${recorded} is before ${lastRecorded}`);
+  }
+  for (const { account } of given.legs) {
+    if (typeOf(chart, account) === undefined) {
+      throw new LedgerConflictError('account', `No prefix of the chart types ${account}`);
+    }
+  }
+  if (given.follows !== undefined) {
+    checkFollows(given, found);
+  }
+  return 'write';
+}
+
+/**
+ * A store's answer for `given`, checked: a RangeError if a transaction in it is not the one asked
+ * for, or if it contradicts itself, so that a wrong query is not taken for "not found". Each value
+ * is read once.
+ */
+function foundCopy(given: Transaction, value: unknown): Found {
+  const { byKey, byId, target, targetFollowedBy, lastRecorded } = fields(value, 'found', [
+    'byKey',
+    'byId',
+    'target',
+    'targetFollowedBy',
+    'lastRecorded',
+  ]);
+  const read = (entry: unknown) => (entry === undefined ? undefined : check(entry));
+  const found = {
+    byKey: read(byKey),
+    byId: read(byId),
+    target: read(target),
+    targetFollowedBy: read(targetFollowedBy),
+    lastRecorded:
+      lastRecorded === undefined ? undefined : instant(lastRecorded, 'found.lastRecorded'),
+  };
+  const refuse = (what: string): never => {
+    throw new RangeError(`found ${what}`);
+  };
+  const named = given.follows?.id;
+  if (found.byKey !== undefined && keyOf(found.byKey) !== keyOf(given)) {
+    refuse('has a byKey with another key');
+  }
+  if (found.byId !== undefined && found.byId.id !== given.id) {
+    refuse('has a byId with another id');
+  }
+  if (found.target !== undefined && found.target.id !== named) {
+    refuse('has a target that follows does not name');
+  }
+  if (
+    found.targetFollowedBy !== undefined &&
+    (found.target === undefined || found.targetFollowedBy.follows?.id !== named)
+  ) {
+    refuse('has a targetFollowedBy without the target it follows');
+  }
+  const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
+    (entry) => entry !== undefined,
+  );
+  for (const [index, one] of held.entries()) {
+    const { recorded } = one;
+    if (
+      recorded === undefined ||
+      found.lastRecorded === undefined ||
+      recorded > found.lastRecorded
+    ) {
+      refuse('has a transaction that lastRecorded does not cover');
+    }
+    // one stored transaction has an id, and one a key
+    for (const other of held.slice(index + 1)) {
+      if (
+        (one.id === other.id || keyOf(one) === keyOf(other)) &&
+        (one.id !== other.id ||
+          keyOf(one) !== keyOf(other) ||
+          recorded !== other.recorded ||
+          !sameContent(one, other))
+      ) {
+        refuse('has two different transactions with one id or key');
+      }
+    }
+    if (one.id === given.id && found.byId === undefined) {
+      refuse('lacks byId though it holds that id');
+    }
+    if (keyOf(one) === keyOf(given) && found.byKey === undefined) {
+      refuse('lacks byKey though it holds that key');
+    }
+  }
+  return found;
+}
+
+/**
+ * What a store does with `entry`, given what it `found`: 'write' it, or take it for the
+ * 'duplicate' of `found.byKey`, which is then the transaction to return. It throws
+ * `LedgerConflictError` for what `journal()` refuses, and applies every rule of a transaction to
+ * `entry` and to each one found. Without a `chart`, the five default prefixes type accounts.
+ */
+export function checkCommit(
+  entry: Transaction,
+  found: {
+    readonly byKey?: Transaction | undefined;
+    readonly byId?: Transaction | undefined;
+    readonly target?: Transaction | undefined;
+    readonly targetFollowedBy?: Transaction | undefined;
+    readonly lastRecorded?: string | undefined;
+  },
+  chart?: Readonly<Record<string, { readonly type: AccountType }>>,
+): 'write' | 'duplicate' {
+  const types = chartTypes(chart);
+  const given = check(entry);
+  return decide(types, given, foundCopy(given, found));
 }
 
 /**
@@ -498,39 +743,30 @@ export function journal(options?: {
   const types = chartTypes(chart);
   const stored: Transaction[] = [];
   const ids = new Map<string, Transaction>();
-
-  function find(id: string): Transaction | undefined {
-    return ids.get(string(id, 'id'));
-  }
+  const keys = new Map<string, Transaction>();
+  // by the id followed, so that posting a reversal does not search the history
+  const followers = new Map<string, Transaction>();
 
   function post(entry: Transaction): { transaction: Transaction; duplicate: boolean } {
     const given = check(entry);
-    const before = ids.get(given.id);
-    if (before !== undefined) {
-      if (!sameContent(before, given)) {
-        throw new LedgerConflictError(
-          'key',
-          `Another transaction has the key ${JSON.stringify(given.id)}`,
-        );
-      }
-      return { transaction: before, duplicate: true };
-    }
-    const { recorded } = given;
-    if (recorded === undefined) {
-      throw new RangeError('A journal needs recorded');
-    }
-    const last = stored.at(-1)?.recorded;
-    // both are toISOString's form, which sorts as time does
-    if (last !== undefined && recorded < last) {
-      throw new LedgerConflictError('recorded', `recorded ${recorded} is before ${last}`);
-    }
-    for (const { account } of given.legs) {
-      if (typeOf(types, account) === undefined) {
-        throw new LedgerConflictError('account', `No prefix of the chart types ${account}`);
-      }
+    const named = given.follows?.id;
+    const byKey = keys.get(keyOf(given));
+    const found: Found = {
+      byKey,
+      byId: ids.get(given.id),
+      target: named === undefined ? undefined : ids.get(named),
+      targetFollowedBy: named === undefined ? undefined : followers.get(named),
+      lastRecorded: stored.at(-1)?.recorded,
+    };
+    if (decide(types, given, found) === 'duplicate') {
+      return { transaction: byKey!, duplicate: true };
     }
     stored.push(given);
     ids.set(given.id, given);
+    keys.set(keyOf(given), given);
+    if (named !== undefined) {
+      followers.set(named, given);
+    }
     return { transaction: given, duplicate: false };
   }
 
@@ -610,8 +846,8 @@ export function journal(options?: {
 
   const made: Journal = {
     post,
-    get: find,
-    byId: find,
+    get: (key) => keys.get(string(key, 'key')),
+    byId: (id) => ids.get(string(id, 'id')),
     transactions: () => Object.freeze([...stored]),
     lastRecorded: () => stored.at(-1)?.recorded,
     balance,

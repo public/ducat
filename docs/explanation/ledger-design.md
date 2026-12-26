@@ -1,6 +1,6 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form) and the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError` and idempotency by id). `key`, `follows` and reversals come with ducat-523.8. Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form) the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`) and, completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
@@ -57,6 +57,8 @@ interface Transaction extends Readonly<TransactionFields> {
 - `transaction()` throws `UnbalancedTransactionError` (a `RangeError`) when a currency doesn't sum to zero. Its `imbalances: Money[]` holds each non-zero sum, at the largest scale of that currency's legs, in the order the currencies first appear among the legs, and its message names them: `Unbalanced transaction: EUR 1.00, USD -0.50`.
 - It throws `RangeError` for no legs, a zero amount, an account name that isn't valid, an empty `id` or `key`, or a date that isn't one of the two forms above and a real day and time. A wrong type, `null` included, is a `TypeError`, a missing `id` or `effective` among them. When several rules are broken, which error is thrown isn't promised; the sums are checked last.
 - The result is frozen all the way down: the transaction, its legs array, each leg, its `Money`, `follows` and `metadata`, all copies of the caller's. `Money` instances are otherwise unfrozen, because freezing costs construction time (`src/money.ts`), so JavaScript could change one the caller still holds; a ledger leg can afford the cost. The caller's own `Money` stays unfrozen.
+- An empty `key` is a `RangeError`. One equal to the id is allowed: it is the same key as none, and is stored and written as given.
+- `follows` is an object of `kind` and `id` and nothing else. A wrong shape or type, or an unknown field, is a `TypeError`; another `kind` or an empty `id` is a `RangeError`.
 - `transaction()` and `checkCommit` refuse an unknown field of the fields, a leg or `follows` (`TypeError`; one set to `undefined` counts as absent) and an unknown `follows.kind` (`RangeError`), so a JavaScript caller's `pending` is not dropped without a word.
 - An **unknown field** is an enumerable name that isn't listed, own or inherited, whose value isn't `undefined`. A name only inherited from `Object.prototype` (of any realm) is not one, or a library that extends it would make every transaction throw. Listed fields are read once each, so getters and inherited ones work. Symbol and non-enumerable keys are ignored.
 - `metadata` must be a plain object: its prototype is `null`, or has a `null` prototype, so objects of another realm count. A `Map`, a `Date`, an array or a class instance is a `TypeError`, since it would be emptied without a word. Its own enumerable string keys are copied, `__proto__` as an ordinary one, and their values are strings.
@@ -96,13 +98,13 @@ bag(money('100', 'EUR'), money('-99', 'EUR')).get('EUR'); // → 1.00 EUR (unbal
 
 ### Idempotency
 
-No two stored transactions have the same id, or the same key. A transaction's key is `key`, or its `id` when it has none; `get(key)` and `byKey` mean that key, so `get('inv-7')` finds nothing when `inv-7` has the key `order-7`. An id may equal another transaction's key. `byId(id)` looks up by id, which is what `follows` names. Posting checks it **before anything else the journal checks**, so that a retry is never refused for what its first attempt did. Only the rules of a transaction come earlier: a retry with a `recorded` that isn't an instant, or with a field this release doesn't know, is refused like any other. Until ducat-523.8 there is no `key` field, so every transaction's key is its id, and the only conflict is rule 2's.
+No two stored transactions have the same id, or the same key. A transaction's key is `key`, or its `id` when it has none; `get(key)` and `byKey` mean that key, so `get('inv-7')` finds nothing when `inv-7` has the key `order-7`. An id may equal another transaction's key. `byId(id)` looks up by id, which is what `follows` names. Posting checks it **before anything else the journal checks**, so that a retry is never refused for what its first attempt did. Only the rules of a transaction come earlier: a retry with a `recorded` that isn't an instant, or with a field this release doesn't know, is refused like any other. So the retry of a reversal is a duplicate, not a second reversal.
 
 1. A stored transaction has the same id and another key: `LedgerConflictError`, `id`.
 2. A stored transaction has the same key and other content: `LedgerConflictError`, `key`.
 3. A stored transaction has the same key and content: nothing is written, and the **stored** one is returned, with `duplicate: true`. The caller must use it.
 
-Content is every field except `id`, `recorded` and `key`, since a retry often makes a new id and time. It includes every field of every leg, those later beads add too. Without a `key`, a new id is a new transaction. Legs are compared in order, by account, currency and value (`1.5` and `1.50` EUR are equal); metadata as a set of pairs.
+Content is every field except `id`, `recorded` and `key`, since a retry often makes a new id and time. It includes `follows`, so a retry of a reversal without it is refused (`key`), and every field of every leg, those later beads add too. Without a `key`, a new id is a new transaction. Legs are compared in order, by account, currency and value (`1.5` and `1.50` EUR are equal); metadata as a set of pairs.
 
 A retry must **send the same transaction again**, not compute it again: a settlement or revaluation computed after the first attempt landed has other figures, or nothing to post. `journal.get(key)` says what was stored. So `inv-7` with key `order-7`, sent again as `inv-8`, writes nothing and returns `inv-7`.
 
@@ -114,11 +116,13 @@ A retry must **send the same transaction again**, not compute it again: a settle
 reversal(t: Transaction, fields: Omit<TransactionFields, 'follows'>): Transaction;
 ```
 
-It returns `t`'s legs negated, in order (an output and a spend also [swap](#utxo-beads-4-and-9)), with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted.
+It returns `t`'s legs negated, in order (an output and a spend also [swap](#utxo-beads-4-and-9)), with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted. It applies the rules of a transaction to `t` and to what it makes, and takes nothing else from `t`: the key, `recorded`, description and metadata are those of `fields`. `fields` with a `follows` is a `TypeError`.
 
-- A journal checks that it has `t`, that the legs (and, from bead .6, the notes) are its reversal exactly, in order, and that `t` has not been reversed already (`follows`). A transaction built by hand with `follows` passes the same checks.
-- A reversal can itself be reversed, which restores the original's effect. The original stays reversed: to undo again, reverse the last one.
-- `effective` is required and may not be before `t`'s (`follows`): earlier, the books would show the undoing of something not yet there. The same date removes `t` from every balance by effective date; a later date shows that it stood until then. ducat doesn't know which periods are closed. To move a wrong date, reverse on that date and post again.
+- A journal checks that it has `t`, that the legs (and, from bead .6, the notes) are its reversal exactly, in order, and that `t` has not been reversed already (`follows`). A transaction built by hand with `follows` passes the same checks. The legs are compared as a retry's are: by account, currency and value, the scale aside, since a leg coarser than its currency's exponent reads back from JSON at the exponent.
+- `follows.id` is an id, not a key.
+- A reversal can itself be reversed, once, which restores the original's effect. The original stays reversed: to undo again, reverse the last one.
+- `effective` is required and may not be before `t`'s (`follows`): earlier, the books would show the undoing of something not yet there. `reversal()` builds it all the same; posting it is refused. The same date removes `t` from every balance by effective date; a later date shows that it stood until then. ducat doesn't know which periods are closed. To move a wrong date, reverse on that date and post again.
+- A reversed pair changes no balance in value from the later date on. A currency or a trial-balance row that the pair brought stays, at zero.
 
 ### The two dates
 
@@ -161,9 +165,9 @@ interface TrialBalance {
 - `at` includes a transaction whose date is on or before the bound, for each bound given. `effective` takes a date only and `recorded` an instant only, in the forms above; anything else is a `RangeError` (`TypeError` for a non-string).
 - `get` and `byId` take a string (`TypeError`) and return `undefined` for one that names nothing. `transactions()` returns a new frozen array each time, and the stored, frozen transactions.
 - **The trial balance** has one row per account and currency among the legs `at` includes, not rolled up, sorted by account and then currency in UTF-16 code-unit order (the whole name, not segment by segment). The net is in `debit` or `credit`, never negative, the other being zero; a net of zero keeps its row. A row has the largest scale of its legs. `totals` are sorted by currency code; in each the two are equal, and have the largest scale of that currency's included legs.
-- `post` first applies every rule of `transaction()` to what it is given, since `Transaction` is a structural type, and keeps its own frozen copy. Then it checks, in this order: idempotency; `recorded` is there (`RangeError`) and not too early (`recorded`); every account is typed (`account`); and, when later beads add them, `follows`, outputs and then floors. It writes all or nothing.
+- `post` first applies every rule of `transaction()` to what it is given, since `Transaction` is a structural type, and keeps its own frozen copy. Then it checks, in this order: idempotency; `recorded` is there (`RangeError`) and not too early (`recorded`); every account is typed (`account`); `follows`; and, when later beads add them, outputs and then floors. It writes all or nothing.
 
-**Cost.** `post` takes time in proportion to the transaction alone, however many are stored. `balance` and `trialBalance` read every stored leg each time (the trial balance also sorts its accounts), and `transactions()` copies the list. A journal that holds running totals would not answer for past dates.
+**Cost.** `post` takes time in proportion to the transaction alone, however many are stored: the journal indexes them by id, by key and by the id followed. `balance` and `trialBalance` read every stored leg each time (the trial balance also sorts its accounts), and `transactions()` copies the list. A journal that holds running totals would not answer for past dates.
 
 **Replay.** `journal({ chart, history: j.transactions() })` posts stored transactions in their order, applying every rule to them (but floors, from bead .7), and gives the same balances and reports. A repeated id in `history` is a retry like any other.
 
@@ -193,21 +197,39 @@ j.balance('assets').get('EUR'); // → 100.00 EUR (all of it in the bank)
 j.balance('assets', { effective: '2026-03-01' }).get('EUR'); // → 100.00 EUR (the receivable)
 ```
 
-The reversal (ducat-523.8) puts the receivable back and empties the bank:
-
-<!-- doctest: skip (not built) -->
+The reversal puts the receivable back and empties the bank:
 
 ```ts
+import { money } from '@ducatjs/money';
+import { credit, debit, journal, reversal, transaction } from '@ducatjs/money/ledger';
+
+const j = journal();
+const at = '2026-03-01T09:00:00.000Z';
+const eur = money('100', 'EUR');
+const paid = transaction([debit('assets:bank:eur', eur), credit('assets:receivable', eur)], {
+  id: 'pay-1',
+  effective: '2026-03-02',
+  recorded: at,
+});
+j.post(
+  transaction([debit('assets:receivable', eur), credit('income:sales', eur)], {
+    id: 'sale-1',
+    effective: '2026-03-01',
+    recorded: at,
+  }),
+);
+j.post(paid);
 j.post(reversal(paid, { id: 'rev-1', effective: '2026-03-03', recorded: at }));
-j.balance('assets').get('EUR'); // 100.00: the receivable again, the bank at zero
-j.balance('assets', { effective: '2026-03-02' }).get('EUR'); // 100.00: all of it in the bank
+j.balance('assets').get('EUR'); // → 100.00 EUR (the receivable again)
+j.balance('assets:bank').get('EUR'); // → 0.00 EUR
+j.balance('assets:bank', { effective: '2026-03-02' }).get('EUR'); // → 100.00 EUR
 ```
 
 ## Storage
 
-`journal()` is synchronous and in memory. It holds the transactions and indexes them by id and key. It is not a database interface. A database implements this, which the first release exports as a type, with the check that the journal itself uses:
+`journal()` is synchronous and in memory. It holds the transactions and indexes them by id, key and followed id. It is not a database interface. A database implements this, which the first release exports as a type, with the check that the journal itself uses:
 
-<!-- doctest: skip (not built) -->
+<!-- doctest: skip (declarations) -->
 
 ```ts
 interface LedgerStore {
@@ -216,22 +238,34 @@ interface LedgerStore {
 checkCommit(
   t: Transaction,
   found: {
-    byKey?: Transaction; // stored with t's key
+    byKey?: Transaction; // stored with t's effective key
     byId?: Transaction; // stored with t's id
     target?: Transaction; // the one t.follows names
     targetFollowedBy?: Transaction; // one that already follows the target
     lastRecorded?: string;
-    supports?: readonly string[]; // features the store handles; absent: the first release's only
   },
   chart?: Record<string, { type: AccountType }>,
 ): 'write' | 'duplicate'; // or throws LedgerConflictError
 ```
 
-With no `chart`, the five default prefixes are checked, as by `journal()`. `commit` must load what `checkCommit` needs, check and write **in one atomic step**. In a relational database: unique constraints on the id, the key and the followed id, and one row holding the last `recorded`, locked while committing. That row puts commits in one line; it is the cost of the date rule. A store computes its own balances, or loads transactions into a journal to report them.
+With no `chart`, the five default prefixes are checked, as by `journal()`. `checkCommit` applies every rule of `transaction()` to `t` and to every transaction in `found`, reads each value once, and refuses an unknown field of `found` (`TypeError`; one set to `undefined` is absent). `lastRecorded` is an instant (`RangeError`; `TypeError` for a non-string).
+
+**`found` is what a store holds, so it must say one consistent thing**, or it is a `RangeError`, before any conflict: a wrong query must not pass for "not found". The rule: each transaction in it is the one asked for, and is a stored one.
+
+- `byKey` has `t`'s effective key, `byId` `t`'s id, `target` the id `follows` names, and `targetFollowedBy` comes with a `target` and follows it. A `t` without `follows` has neither.
+- Each has a `recorded`, and `lastRecorded` is there and not before any of them. So a store loads `lastRecorded` on every commit, retries included.
+- Two with one id or one effective key are one transaction: the same id, key, `recorded` and content.
+- One with `t`'s id is also in `byId`, and one with `t`'s effective key in `byKey`.
+
+What it can't verify is that `undefined` means there is none. Idempotency comes before `follows`, so a retry of a reversal is a duplicate even if no `target` was loaded.
+
+`commit` must load what `checkCommit` needs, check and write **in one atomic step**, and return `found.byKey` for a duplicate. In a relational database: unique constraints on the id, on the **effective** key in a column that is never null, and on the followed id, and one row holding the last `recorded`, locked before anything else is read. That row puts commits in one line; it is the cost of the date rule. With a key column that is null for a transaction without a key, a unique constraint would let in both `x` and another with the key `x`. A store computes its own balances, or loads transactions into a journal to report them, in the order committed, which it has to keep: `recorded` doesn't give it, since transactions may share one.
 
 ducat promises no durability, concurrency control or access control. A store that skips the check or the single step can write a retry twice.
 
-Outputs (bead .4) are created and spent by legs, so their store is this store: a second one could not commit atomically with it. Later beads add to `found` what their checks need. `checkCommit` refuses a transaction or chart that uses a feature (`'residuals'`, `'book'`, `'pending'`, `'floors'`, `'outputs'`) that `found.supports` doesn't list, so a store written for the first release, which passes none, rejects a hold from a newer ducat rather than posting it. A store lists a feature only when it does all the feature needs, such as bead .6's expectations.
+Outputs (bead .4) are created and spent by legs, so their store is this store: a second one could not commit atomically with it. Later beads add to `found` what their checks need.
+
+**Features (from ducat-523.6, not in the first release).** The first bead that adds one adds `found.supports`, the features a store handles (`'residuals'`, `'book'`, `'pending'`, `'floors'`, `'outputs'`); an absent one means the first release's features. `checkCommit` refuses a transaction or chart that uses one it doesn't list, so that a store written for the first release rejects a hold from a newer ducat rather than posting it. A store lists a feature only when it does all the feature needs, such as bead .6's expectations. Until then the first release has no `supports`, and a transaction with a field it doesn't know is a `TypeError`.
 
 ## Rounding residuals (bead .6)
 
@@ -566,7 +600,7 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 - **Lean**, on a model with legs as (account, currency, integer): `post`, `capture` and `reversal` keep each currency's sum at zero; an output is spent at most once; inputs = outputs + fee. As for other [proved models](proofs.md), the TypeScript is checked against oracle fixtures in `spec/vectors`, not proved.
 - **Property tests**: random balanced legs build, and changing any one leg's amount or currency throws; the trial balance is zero after any sequence; replay; a reversed pair changes no balance; a repeat posts nothing; posted + carried = exact through settlements and reversals; available never goes below a floor through a hold or a payment; outputs unspent equal the balance.
 - **Fixtures**: the examples above, and the tables of the cycle and of the average-cost case.
-- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the journal (ducat-523.3) `/ledger` is 4.95 kB: about 1.45 for transactions, 1.28 for the journal's own code and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted.
+- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted.
 - **Rust**: after the TypeScript API has been used and settled, with shared vectors. The JSON form is the common ground.
 
 ## Build order and changes to the beads

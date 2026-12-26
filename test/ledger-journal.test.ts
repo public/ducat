@@ -68,8 +68,8 @@ describe('post', () => {
       [{ ...good, legs: [line('assets:', eur('1')), line('income', eur('-1'))] }, RangeError],
       [{ ...good, legs: [] }, RangeError],
       // what a later ducat adds is refused, not dropped
-      [{ ...move('b'), key: 'order-7' }, TypeError],
-      [{ ...move('b'), follows: { kind: 'reverses', id: 'a' } }, TypeError],
+      [{ ...move('b'), supports: [] }, TypeError],
+      [{ ...move('b'), follows: { kind: 'captures', id: 'a' } }, RangeError],
       // and so for a retry: the rules of a transaction come before idempotency
       [{ ...move('a'), recorded: 'yesterday' }, RangeError],
       [{ ...move('a'), pending: true }, TypeError],

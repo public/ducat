@@ -1209,7 +1209,8 @@
         "format.money",
         "parse.money",
         "parse.detect",
-        "ledger.journal"
+        "ledger.journal",
+        "ledger.checkCommit"
       ]
     },
     "rowsByOp": {
@@ -3856,6 +3857,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.journal"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.checkCommit"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.checkCommit"
                 }
               }
             }
@@ -8543,7 +8565,9 @@
           "description",
           "post",
           "outcomes",
+          "returned",
           "stored",
+          "keys",
           "lastRecorded",
           "balanceQueries",
           "balances",
@@ -8571,64 +8595,35 @@
           "post": {
             "type": "array",
             "items": {
-              "type": "object",
-              "required": ["version", "id", "effective", "legs"],
-              "additionalProperties": false,
-              "properties": {
-                "version": {
-                  "const": 1
-                },
-                "id": {
-                  "type": "string"
-                },
-                "effective": {
-                  "type": "string"
-                },
-                "recorded": {
-                  "type": "string"
-                },
-                "description": {
-                  "type": "string"
-                },
-                "metadata": {
-                  "type": "object",
-                  "additionalProperties": {
-                    "type": "string"
-                  }
-                },
-                "legs": {
-                  "type": "array",
-                  "items": {
-                    "type": "object",
-                    "required": ["account", "amount"],
-                    "additionalProperties": false,
-                    "properties": {
-                      "account": {
-                        "type": "string"
-                      },
-                      "amount": {
-                        "type": "object",
-                        "required": ["amount", "currency"],
-                        "additionalProperties": false,
-                        "properties": {
-                          "amount": {
-                            "$ref": "#/$defs/decimal"
-                          },
-                          "currency": {
-                            "$ref": "#/$defs/currency"
-                          }
-                        }
-                      }
-                    }
-                  }
-                }
-              }
+              "$ref": "#/$defs/ledgerTransaction"
             }
           },
           "outcomes": {
             "type": "array",
             "items": {
-              "enum": ["stored", "duplicate", "type", "range", "key", "recorded", "account"]
+              "enum": [
+                "stored",
+                "duplicate",
+                "type",
+                "range",
+                "id",
+                "key",
+                "recorded",
+                "account",
+                "follows"
+              ]
+            }
+          },
+          "returned": {
+            "type": "array",
+            "items": {
+              "type": ["string", "null"]
+            }
+          },
+          "keys": {
+            "type": "array",
+            "items": {
+              "type": "string"
             }
           },
           "stored": {
@@ -8756,6 +8751,64 @@
                 }
               ]
             }
+          }
+        }
+      },
+      "ledger.checkCommit": {
+        "type": "object",
+        "required": ["description", "transaction", "found", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "chart": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["type"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": ["asset", "liability", "equity", "income", "expense"]
+                }
+              }
+            }
+          },
+          "transaction": {
+            "$ref": "#/$defs/ledgerTransaction"
+          },
+          "found": {
+            "type": "object",
+            "additionalProperties": false,
+            "properties": {
+              "byKey": {
+                "type": "object"
+              },
+              "byId": {
+                "type": "object"
+              },
+              "target": {
+                "type": "object"
+              },
+              "targetFollowedBy": {
+                "type": "object"
+              },
+              "lastRecorded": {}
+            }
+          },
+          "result": {
+            "enum": [
+              "write",
+              "duplicate",
+              "type",
+              "range",
+              "id",
+              "key",
+              "recorded",
+              "account",
+              "follows"
+            ]
           }
         }
       }
@@ -9113,6 +9166,62 @@
         }
       },
       "additionalProperties": false
+    },
+    "ledgerTransaction": {
+      "type": "object",
+      "required": ["version", "id", "effective", "legs"],
+      "additionalProperties": false,
+      "properties": {
+        "version": {
+          "const": 1
+        },
+        "id": {
+          "type": "string"
+        },
+        "effective": {
+          "type": "string"
+        },
+        "recorded": {
+          "type": "string"
+        },
+        "key": {},
+        "follows": {},
+        "description": {
+          "type": "string"
+        },
+        "metadata": {
+          "type": "object",
+          "additionalProperties": {
+            "type": "string"
+          }
+        },
+        "legs": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["account", "amount"],
+            "additionalProperties": false,
+            "properties": {
+              "account": {
+                "type": "string"
+              },
+              "amount": {
+                "type": "object",
+                "required": ["amount", "currency"],
+                "additionalProperties": false,
+                "properties": {
+                  "amount": {
+                    "$ref": "#/$defs/decimal"
+                  },
+                  "currency": {
+                    "$ref": "#/$defs/currency"
+                  }
+                }
+              }
+            }
+          }
+        }
+      }
     }
   },
   "oneOf": [

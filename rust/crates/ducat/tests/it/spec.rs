@@ -47,7 +47,7 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
     ("excel", 2878),
     ("finance", 2720),
     ("fixed", 28),
-    ("ledger", 122),
+    ("ledger", 246),
     ("format", 8390),
     ("math", 750),
     ("parse", 3525),
@@ -61,7 +61,10 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
 
 /// Operations the runner knows about but the Rust port doesn't implement yet, with the milestone
 /// that brings them. Each is named in full, so a new operation in the spec is an error here.
-const NOT_YET: &[(&str, &str)] = &[("ledger.journal", "the ledger is not ported yet")];
+const NOT_YET: &[(&str, &str)] = &[
+    ("ledger.journal", "the ledger is not ported yet"),
+    ("ledger.checkCommit", "the ledger is not ported yet"),
+];
 
 /// Operations another crate of the workspace runs, with its own spec test over the same files:
 /// they are counted here, and reported on their own, never as passes.

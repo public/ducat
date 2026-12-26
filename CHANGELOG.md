@@ -16,7 +16,13 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 - A journal in `@ducatjs/money/ledger`: `journal()` stores transactions in memory, returns the stored
   one for a retry, refuses with a `LedgerConflictError` other content under the same id, a `recorded`
   time that goes back and an account the chart doesn't type, and reports balances and a trial balance
-  by effective and recorded date. With it `/ledger` adds 4.95 kB gzipped over the core.
+  by effective and recorded date.
+- Idempotency keys and reversals in `@ducatjs/money/ledger`, which complete the ledger's first
+  release: a transaction may carry a `key`, `reversal()` builds the transaction that undoes another
+  (`follows`), and `checkCommit` and the `LedgerStore` type are for a database that holds a ledger.
+  Other content under a stored key, a stored id under another key and a reversal that isn't
+  exact, or is a second one, are refused with a `LedgerConflictError`. With them `/ledger` adds
+  5.91 kB gzipped over the core.
 - `import '@ducatjs/money/dev'` (for development) makes a call to a method whose module isn't
   imported throw an error that names the import, such as `addTax comes from @ducatjs/money/tax:
   import '@ducatjs/money/tax'`, where JavaScript alone says `m.addTax is not a function`. With it,

@@ -24,6 +24,7 @@ import {
 import { readFileSync } from 'node:fs';
 import { isDeepStrictEqual } from 'node:util';
 import {
+  checkCommit,
   journal,
   LedgerConflictError,
   transactionFromJSON,
@@ -1196,6 +1197,9 @@ function journalResults(books: Journal, row: Row): Row {
   const queries = row['balanceQueries'] as readonly Row[];
   return {
     stored: books.transactions().map((entry) => entry.id),
+    keys: books.transactions().map((entry) => entry.key ?? entry.id),
+    // what get() finds by each of the model's keys
+    found: (row['keys'] as readonly string[]).map((key) => books.get(key)?.id),
     lastRecorded: books.lastRecorded() ?? null,
     balances: queries.map(({ account, ...at }) =>
       ledgerOutcome(() =>
@@ -1226,11 +1230,14 @@ function checkJournal(row: Row): string[] {
       : never
     : never;
   const books = journal({ chart });
+  const returned: (string | null)[] = [];
   const outcomes = (row['post'] as readonly unknown[]).map((json) => {
     const posted = ledgerOutcome(() => books.post(transactionFromJSON(json)));
     if ('error' in posted) {
+      returned.push(null);
       return posted.error;
     }
+    returned.push(posted.transaction.id);
     // what is returned is what is stored, for a duplicate too
     if (books.byId(posted.transaction.id) !== posted.transaction) {
       return 'not the stored transaction';
@@ -1238,13 +1245,14 @@ function checkJournal(row: Row): string[] {
     return posted.duplicate ? 'duplicate' : 'stored';
   });
   const replayed = journal({ chart, history: books.transactions() });
+  const expected: Row = { ...row, found: row['stored'] };
   const results: [string, Row][] = [
-    ['', { outcomes, ...journalResults(books, row) }],
+    ['', { outcomes, returned, ...journalResults(books, row) }],
     ['replayed: ', journalResults(replayed, row)],
   ];
   return results.flatMap(([prefix, result]) =>
     Object.entries(result)
-      .filter(([field, value]) => !isDeepStrictEqual(value, row[field]))
+      .filter(([field, value]) => !isDeepStrictEqual(value, expected[field]))
       .map(
         ([field, value]) =>
           `${prefix}${String(row['description'])}: ${field} ${JSON.stringify(value)}`,
@@ -1252,11 +1260,37 @@ function checkJournal(row: Row): string[] {
   );
 }
 
+// the found transactions of a row are JSON, which is how a store holds them
+function checkCommitRow(row: Row): string[] {
+  const { lastRecorded, ...stored } = row['found'] as Row;
+  const decided = ledgerOutcome(() => {
+    const found = Object.fromEntries(
+      Object.entries(stored).map(([name, json]) => [name, transactionFromJSON(json)]),
+    );
+    return checkCommit(
+      transactionFromJSON(row['transaction']),
+      lastRecorded === undefined ? found : { ...found, lastRecorded: lastRecorded as string },
+      row['chart'] as Parameters<typeof checkCommit>[2],
+    );
+  });
+  const result = typeof decided === 'string' ? decided : decided.error;
+  return result === row['result'] ? [] : [`${String(row['description'])}: ${result}`];
+}
+
 export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.journal': {
-    expects: ['outcomes', 'stored', 'lastRecorded', 'balances', 'trialBalances'],
+    expects: [
+      'outcomes',
+      'returned',
+      'stored',
+      'keys',
+      'lastRecorded',
+      'balances',
+      'trialBalances',
+    ],
     checkRow: checkJournal,
   },
+  'ledger.checkCommit': { expects: ['result'], checkRow: checkCommitRow },
   ...RATE_OPERATIONS,
   ...SOURCE_OPERATIONS,
   ...WIRE_OPERATIONS,

@@ -25,6 +25,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [How to round to a policy](how-to/round-to-a-policy.md)
 - [How to round cash amounts](how-to/round-cash.md)
 - [How to split and allocate amounts](how-to/split-and-allocate.md)
+- [How to keep books](how-to/keep-books.md): a sale, a payment, a retry and a reversal
 - [How to set prices](how-to/set-prices.md): price endings, tiered and volume pricing
 - [How to work in one currency](how-to/work-in-one-currency.md)
 - [How to use other currencies](how-to/use-other-currencies.md): your own codes, withdrawn codes, crypto
@@ -86,4 +87,4 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [Where money arithmetic goes wrong](explanation/footguns.md): floats, double rounding, lost cents, overflow and lenient parsing in other libraries, with code
 - [The finance module's design](explanation/finance-design.md)
 - [The design for taxes and duties](explanation/tax-design.md): not built yet
-- [The design for a ledger](explanation/ledger-design.md): transactions and the journal are built
+- [The design for a ledger](explanation/ledger-design.md): transactions, the journal, keys and reversals are built

@@ -1,0 +1,51 @@
+[
+  {
+    "version": 1,
+    "id": "inv-7",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:30:00.000Z",
+    "key": "order-7",
+    "legs": [
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "100.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "-100.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "rev-7",
+    "effective": "2026-03-02",
+    "recorded": "2026-03-02T08:00:00.000Z",
+    "follows": {
+      "kind": "reverses",
+      "id": "inv-7"
+    },
+    "legs": [
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "-100.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "100.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  }
+]

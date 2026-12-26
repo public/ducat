@@ -241,6 +241,8 @@ Not ported yet: Rust follows once the TypeScript API is used.
 | `LedgerConflictError` | | missing | |
 | `LedgerConflictError#name` | | missing | |
 | `LedgerConflictError#reason` | | missing | |
+| `LedgerStore` | | missing | |
+| `LedgerStore#commit` | | missing | |
 | `Leg` | | missing | |
 | `Transaction` | | missing | |
 | `TransactionFields` | | missing | |
@@ -249,9 +251,11 @@ Not ported yet: Rust follows once the TypeScript API is used.
 | `UnbalancedTransactionError` | | missing | |
 | `UnbalancedTransactionError#imbalances` | | missing | |
 | `UnbalancedTransactionError#name` | | missing | |
+| `checkCommit` | | missing | |
 | `credit` | | missing | |
 | `debit` | | missing | |
 | `journal` | | missing | |
+| `reversal` | | missing | |
 | `transaction` | | missing | |
 | `transactionFromJSON` | | missing | |
 | `transactionToJSON` | | missing | |
@@ -1371,7 +1375,7 @@ Re-exports every plugin entry and `./fn`'s functions, and installs every plugin'
 Every `missing` row, grouped into pull requests in the order users would hit them. None is decided yet; they are
 proposals.
 
-1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Journal`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#get`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `Leg`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `journal`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`.
+1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Journal`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#get`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `LedgerStore`, `./ledger` `LedgerStore#commit`, `./ledger` `Leg`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `checkCommit`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `journal`, `./ledger` `reversal`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`.
 
 ### Follow-ups, not parity
 

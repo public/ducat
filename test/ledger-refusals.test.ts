@@ -186,7 +186,7 @@ describe('transaction() refuses the fields', () => {
     }
   });
 
-  it.each(['key', 'follows', 'pending', 'legs', 'Id'])(
+  it.each(['supports', 'Key', 'pending', 'legs', 'Id'])(
     'when %s is there: an unknown field (TypeError)',
     (name) => {
       expect(thrownBy(() => build(legs(), { ...fields, [name]: 'x' }))).toBe(TypeError);
@@ -361,10 +361,10 @@ describe('transactionFromJSON refuses', () => {
   it('an unknown field at any level (TypeError)', () => {
     const value = json();
     const [a, b] = value.legs;
-    expect(thrownBy(() => read({ ...value, key: 'k' }))).toBe(TypeError);
-    expect(thrownBy(() => read({ ...value, follows: { kind: 'reverses', id: 'x' } }))).toBe(
-      TypeError,
-    );
+    expect(thrownBy(() => read({ ...value, pending: true }))).toBe(TypeError);
+    expect(
+      thrownBy(() => read({ ...value, follows: { kind: 'reverses', id: 'x', note: 'n' } })),
+    ).toBe(TypeError);
     expect(thrownBy(() => read({ ...value, legs: [{ ...a, book: null }, b] }))).toBe(TypeError);
     expect(thrownBy(() => read(withAmount({ ...a!.amount, scale: 2 })))).toBe(TypeError);
     expect(thrownBy(() => read(JSON.stringify(value).replace('{', '{"__proto__":1,')))).toBe(
@@ -412,7 +412,7 @@ describe('transactionToJSON applies the rules to what it is given', () => {
   it('refuses a hand-built value that breaks one', () => {
     const t = transaction(legs(), fields);
     expect(() => write(t)).not.toThrow();
-    expect(thrownBy(() => write({ ...t, key: 'k' }))).toBe(TypeError);
+    expect(thrownBy(() => write({ ...t, pending: true }))).toBe(TypeError);
     expect(thrownBy(() => write({ ...t, legs: [t.legs[0]] }))).toBe(UnbalancedTransactionError);
     expect(thrownBy(() => write({ ...t, id: '' }))).toBe(RangeError);
     expect(thrownBy(() => write(null))).toBe(TypeError);
