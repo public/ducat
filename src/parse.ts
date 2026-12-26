@@ -95,6 +95,9 @@ function asciiDigit(cp: number): number {
 
 const AFFIX = /^[\p{L}\p{Sc}\p{Z}\s\p{Cf}.()+\-−]*$/u;
 const SIGN = /[-−(]/;
+const SIGN_OR_PAREN = /[-−()]/;
+/** A hyphen or minus directly between two letters, which belongs to a word ("pre-tax"). */
+const IN_WORD = /(?<=\p{L})[-−](?=\p{L})/uy;
 /** What may stand beside a currency's own text in an affix: spaces, bidi marks and signs. */
 const BOUNDARY = /[\s\p{Z}\p{Cf}()+\-−]/u;
 
@@ -292,7 +295,8 @@ function assertNoLongerSymbol(
 
 /**
  * `side` with each of the currency's own texts that stands there as a whole (bounded by the
- * side's ends, spaces, bidi marks or signs) replaced by a space: it adds no sign and no digits.
+ * side's ends, spaces, bidi marks or signs) blanked out, so that it adds no sign and no digits.
+ * It keeps its length: every other character stays at its position.
  */
 function withoutOwnTexts(side: string, texts: readonly string[]): string {
   let out = side;
@@ -302,7 +306,7 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
       const before = at === 0 ? '' : out.charAt(at - 1);
       const after = out.charAt(at + text.length);
       if ((before === '' || BOUNDARY.test(before)) && (after === '' || BOUNDARY.test(after))) {
-        out = `${out.slice(0, at)} ${out.slice(at + text.length)}`;
+        out = out.slice(0, at) + ' '.repeat(text.length) + out.slice(at + text.length);
         at = out.indexOf(text, at + 1);
       } else {
         at = out.indexOf(text, at + 1);
@@ -313,11 +317,60 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
 }
 
 /**
+ * Whether the signs around the number make it negative: a minus that isn't inside a word, or
+ * parentheses that enclose the number. A pair on one side is a remark; throws for a parenthesis
+ * without its partner. `prefix` and `suffix` have the currency's own texts blanked out; `before`
+ * and `after` are the same as typed, position for position.
+ */
+function isNegativeAffix(
+  input: string,
+  prefix: string,
+  suffix: string,
+  before: string,
+  after: string,
+): boolean {
+  let negative = false;
+  let open = 0;
+  /** how many of the parentheses opened before the number are still open */
+  let around = 0;
+  // two indexed passes, over the prefix and the suffix: every negative amount takes this path
+  for (let at = 0; at < 2 && open >= 0; at++) {
+    const side = at === 0 ? prefix : suffix;
+    for (let i = 0; i < side.length && open >= 0; i++) {
+      const ch = side[i];
+      if (ch === '(') {
+        open++;
+      } else if (ch === ')') {
+        open--;
+        if (open >= 0 && open < around) {
+          around = open;
+          negative = true;
+        }
+      } else if (ch === '-' || ch === '−') {
+        // at either end of its side it has no letter on one side: no need to look
+        IN_WORD.lastIndex = i;
+        negative ||= i === 0 || i === side.length - 1 || !IN_WORD.test(at === 0 ? before : after);
+      }
+    }
+    if (at === 0) {
+      around = open;
+    }
+  }
+  if (open !== 0) {
+    throw new SyntaxError(`Cannot parse "${input}": unmatched parenthesis`);
+  }
+  return negative;
+}
+
+/**
  * Parses a locale-formatted amount: parse('1.234,50 €', 'EUR', 'de-DE'),
  * parse('CHF 1’234.50', 'CHF', 'de-CH'), parse('١٢٣٫٤٥ US$', 'USD', 'ar-EG'). The currency's own
  * symbol and code, spaces and bidi marks around the number are skipped, another currency's throws
- * (the currency is the `currency` argument, never guessed from the text). A minus sign (ASCII or
- * U+2212) or accounting parentheses anywhere in the affixes make it negative. Inside the number
+ * (the currency is the `currency` argument, never guessed from the text). Parentheses around the
+ * number (accounting style) make it negative, and so does a minus sign (ASCII or U+2212) before or
+ * after it, unless it stands directly between two letters (`pre-tax`). A pair of parentheses on
+ * one side of the number is a remark and adds no sign (`12.50 (incl. VAT)`); one without its
+ * partner throws. Inside the number
  * only digits, the locale's group separator (before the decimal separator) and one decimal
  * separator are allowed.
  *
@@ -361,8 +414,10 @@ function parseText<C extends CurrencyInput>(
   if (first < 0) {
     throw new SyntaxError(`Cannot parse "${input}": no digits`);
   }
-  let prefix = chars.slice(0, first).join('');
-  let suffix = chars.slice(last + 1).join('');
+  const before = chars.slice(0, first).join('');
+  const after = chars.slice(last + 1).join('');
+  let prefix = before;
+  let suffix = after;
   // The currency's own symbol, code or name, as Intl writes it for this locale, stands for itself
   // as a whole and adds no sign: PEN's "S/" in es-PE, "(UF)" in CLF's English name. Looked up only
   // for affixes that are not just that symbol or code, with spaces and signs around it.
@@ -387,7 +442,7 @@ function parseText<C extends CurrencyInput>(
   if (!AFFIX.test(affix)) {
     throw new SyntaxError(`Cannot parse "${input}": unexpected characters`);
   }
-  const neg = SIGN.test(affix);
+  const neg = SIGN_OR_PAREN.test(affix) && isNegativeAffix(input, prefix, suffix, before, after);
   const isGroup = (ch: string) =>
     ch === group ||
     (/^[\s\p{Z}]$/u.test(group) && /^[\s\p{Z}]$/u.test(ch)) ||

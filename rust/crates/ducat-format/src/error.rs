@@ -35,6 +35,8 @@ pub enum SyntaxError {
     /// [`parse()`](crate::parse): a currency code or symbol around the number that means another
     /// currency than the one asked for.
     OtherCurrency,
+    /// A parenthesis around the number without its partner: `(12.50`, `12.50)`.
+    UnmatchedParenthesis,
 }
 
 impl SyntaxError {
@@ -52,6 +54,7 @@ impl SyntaxError {
             Self::NoCurrency => "no currency in the text",
             Self::NotTheHint => "another currency than the hint",
             Self::OtherCurrency => "a code or symbol of another currency than the one asked for",
+            Self::UnmatchedParenthesis => "unmatched parenthesis",
         }
     }
 }

@@ -44,6 +44,8 @@ mod root;
     feature = "sr"
 ))]
 mod runtime;
+#[cfg(all(feature = "en", feature = "de"))]
+mod signs;
 // the languages of the format and parse vectors
 #[cfg(all(
     feature = "ar",

@@ -77,6 +77,15 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Fixed
 
+- `parse` and `parseMoney` no longer make an amount negative for a remark or a hyphenated word
+  beside it. Parentheses now count only when they enclose the number, and a hyphen or minus
+  directly between two letters counts as part of a word. These now read as positive, where they
+  read as negative before: `12.50 (incl. VAT)`, `$12.50 (USD)`, `Total (net) 12.50`,
+  `12.50 ()`, `pre-tax 12.50`, `12.50 non-refundable`, and `1.0000 (UF)` as CLF. These now throw
+  `SyntaxError`, for a parenthesis without its partner: `(12.50`, `)12.50(` (both read as -12.50
+  before), `12.50)` and `a) 12.50` (both read as 12.50 before). The Rust port does the same, with
+  `SyntaxError::UnmatchedParenthesis`. `/parse` grows by 0.2 kB gzipped; its
+  budget and the `/fn` and `/all` ceilings are raised to match.
 - A lookup by date in a `rateTable` refuses a derived rate when any rate in its `derivedFrom`
   doesn't apply that day. A composite takes the oldest `asOf` of its inputs, so EUR→USD of the 6th
   composed with USD→JPY of the 10th was answered for the 7th; it is now answered from the 10th.

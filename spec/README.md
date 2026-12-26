@@ -48,9 +48,9 @@ spec/
 | `excel`      | `microsoft.json`        |    23 | Microsoft's pages  | the worked examples on Excel's function pages                                                   |
 | `words`      | `rbnf.json`             | 2,808 | ICU 79.1           | numbers spelled out by ICU on its own CLDR 49 data, each language's main rule sets              |
 | `words`      | `rbnf-data.json`        | 4,096 | ICU 74.2           | the same on the CLDR 49 rule text ducat ships, for the other public rule sets                   |
-| `format`     | `cldr.json`             | 8,326 | CLDR 48 (TR35)     | money as currency text and parts: every display and sign, digits and rounding, Intl's options   |
+| `format`     | `cldr.json`             | 8,325 | CLDR 48 (TR35)     | money as currency text and parts: every display and sign, digits and rounding, Intl's options   |
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
-| `parse`      | `cldr.json`             | 3,331 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
+| `parse`      | `cldr.json`             | 3,366 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
 
 The General Decimal Arithmetic test cases (decTest), which `test/dectest.test.ts` runs, aren't in
@@ -788,14 +788,12 @@ group; ICU's `fr_CH.txt` sets `group` "'" as well, so fr-CH writes `1'234.50 CHF
 Other runtimes ship other builds of the same ICU and CLDR versions. Deno 2.9.8 reports ICU 78.3
 and CLDR 48.0, but its data differs: among others, de-CH's group is U+2019 (`CHF 1’234.50`, not
 `CHF 1'234.50`), fr-CA's currency names follow a space rather than U+00A0 (`1,00 dollar
-canadien`), fr-CH keeps CLDR's U+202F group, without ICU's override, and en has no name for CLF
-(`1.0000 CLF`).
+canadien`), and fr-CH keeps CLDR's U+202F group, without ICU's override.
 
 So the files declare the build they were checked on, `provenance.data.referenceRuntime` (`Node 24
 (ICU 78.3, CLDR 48.0)`), and a runner checks each locale with known build differences with a
 canary: it formats one value (de-CH `1234.50` CHF, fr-CA `1.00` CAD by name, fr-CH `1234.50` CHF)
-and compares the text with the file's row for it. A canary for one currency's name (en `1.0000`
-CLF by name) stands for that locale's rows in that currency alone.
+and compares the text with the file's row for it.
 
 - On the declared runtime (Node of that major version, with exactly that ICU and CLDR, decided
   from the runtime and its versions), a canary mismatch is a failure: its data changed.

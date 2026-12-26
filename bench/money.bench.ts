@@ -47,6 +47,12 @@ const usd = cents.map((c) => fromMinor(c, 'USD'));
 const chf = cents.map((c) => fromMinor(c, 'CHF'));
 const json = eur.map((m) => JSON.parse(JSON.stringify(m)) as MoneyJSON<'EUR'>);
 const formatted = eur.map((m) => format(m, 'de-DE'));
+// negative amounts as en-US writes them, half with a minus and half in accounting parentheses
+const negative = cents.map((c, i) =>
+  format(fromMinor(-c - 1, 'EUR'), 'en-US', {
+    currencySign: i % 2 === 0 ? 'standard' : 'accounting',
+  }),
+);
 const rate = ratio('1.075');
 const eurUsd = exchangeRate('EUR', 'USD', '1.0832');
 const fiveCents = money('0.05', 'CHF');
@@ -194,6 +200,9 @@ describe('formatting', () => {
   });
   bench('parse de-DE', () => {
     for (let i = 0; i < N; i++) sink = parse(formatted[i]!, 'EUR', 'de-DE');
+  });
+  bench('parse en-US negative', () => {
+    for (let i = 0; i < N; i++) sink = parse(negative[i]!, 'EUR', 'en-US');
   });
 });
 

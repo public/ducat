@@ -204,8 +204,8 @@ fn bounds(ch: Option<char>) -> bool {
     })
 }
 
-/// `side` with each of the currency's own texts that stands there as a whole replaced by a space:
-/// it adds no sign and no digits.
+/// `side` with each of the currency's own texts that stands there as a whole blanked out, so that
+/// it adds no sign and no digits. It keeps its length: every other character stays where it was.
 fn without_own_texts(side: &str, texts: &[String]) -> String {
     let mut out = String::from(side);
     for text in texts {
@@ -214,7 +214,7 @@ fn without_own_texts(side: &str, texts: &[String]) -> String {
             let at = from + found;
             let end = at + text.len();
             if bounds(out[..at].chars().next_back()) && bounds(out[end..].chars().next()) {
-                out.replace_range(at..end, " ");
+                out.replace_range(at..end, &" ".repeat(text.len()));
                 from = at + 1;
             } else {
                 from = at + out[at..].chars().next().map_or(1, char::len_utf8);
@@ -225,6 +225,51 @@ fn without_own_texts(side: &str, texts: &[String]) -> String {
         }
     }
     out
+}
+
+/// Whether the signs around the number make it negative: a minus that isn't inside a word, or
+/// parentheses that enclose the number. A pair on one side is a remark; a parenthesis without its
+/// partner is an error. `sides` are the prefix and suffix with the currency's own texts blanked
+/// out, `written` the same as they stand in the text, byte for byte.
+fn is_negative(sides: [&str; 2], written: [&str; 2]) -> Result<bool, Error> {
+    const UNMATCHED: Error = Error::Syntax(SyntaxError::UnmatchedParenthesis);
+    let mut negative = false;
+    let mut open = 0_usize;
+    // how many of the parentheses opened before the number are still open
+    let mut around = 0;
+    for (index, (side, written)) in sides.into_iter().zip(written).enumerate() {
+        for (at, ch) in side.char_indices() {
+            match ch {
+                '(' => open += 1,
+                ')' => {
+                    open = open.checked_sub(1).ok_or(UNMATCHED)?;
+                    if open < around {
+                        around = open;
+                        negative = true;
+                    }
+                }
+                '-' | '−' => {
+                    let in_word = written[..at]
+                        .chars()
+                        .next_back()
+                        .is_some_and(unicode::is_letter)
+                        && written[at + ch.len_utf8()..]
+                            .chars()
+                            .next()
+                            .is_some_and(unicode::is_letter);
+                    negative |= !in_word;
+                }
+                _ => {}
+            }
+        }
+        if index == 0 {
+            around = open;
+        }
+    }
+    if open > 0 {
+        return Err(UNMATCHED);
+    }
+    Ok(negative)
 }
 
 /// Whether one side of the number is empty, or just the currency's symbol or code with spaces,
@@ -468,34 +513,37 @@ impl<'a> OtherCurrencies<'a> {
 }
 
 /// Reads a locale-formatted amount in `currency`: ducat's `parse`. Currency symbols and codes,
-/// spaces and bidi marks around the number are ignored (the currency is the argument, never
-/// guessed from the text); a minus sign (ASCII or U+2212) or parentheses in them make it
-/// negative; the currency's own code, symbol, narrow symbol or long name, as the locale writes
-/// it, counts as a whole and adds no sign, whatever its characters (`S/` in es-PE, CLF's
-/// `Chilean units of account (UF)` in en). Inside the number only digits (ASCII, Arabic-Indic,
-/// Persian, Devanagari, Thai and the other decimal digit blocks ducat reads), the group separator
-/// before the decimal separator, and one decimal separator are allowed. Group separators must be
-/// where the locale puts them, unless `lenient`.
+/// spaces and bidi marks around the number are ignored (the currency is the argument, never guessed
+/// from the text). Parentheses around the number (accounting style) make it negative, and so does a
+/// minus sign (ASCII or U+2212) before or after it, unless it stands directly between two letters
+/// (`pre-tax`). A pair of parentheses on one side of the number is a remark and adds no sign
+/// (`12.50 (incl. VAT)`); one without its partner is an error. The currency's own code, symbol,
+/// narrow symbol or long name, as the locale writes it, counts as a whole and adds no sign,
+/// whatever its characters (`S/` in es-PE, CLF's `Chilean units of account (UF)` in en). Inside the
+/// number only digits (ASCII, Arabic-Indic, Persian, Devanagari, Thai and the other decimal digit
+/// blocks ducat reads), the group separator before the decimal separator, and one decimal separator
+/// are allowed. Group separators must be where the locale puts them, unless `lenient`.
 ///
 /// A currency code or symbol in the text that means another currency than `currency` is an error
 /// (`£12.50` as EUR, `12.50 USD`, `$12,50` as TWD in de-DE); `lenient` doesn't relax that. A code
-/// is three capital letters that `Intl` has an English name for (`USD`, `DEM`, `XAU`, not `ABC`),
-/// a symbol one the locale's own table has for a currency `Intl` lists (else English's, in a build
+/// is three capital letters that `Intl` has an English name for (`USD`, `DEM`, `XAU`, not `ABC`), a
+/// symbol one the locale's own table has for a currency `Intl` lists (else English's, in a build
 /// with the `en` feature: `US$`, `CA$`), and one several currencies share (`$`, `kr`) passes when
 /// `currency` is one of them. Words, lower-case codes, long currency names and signs no currency
-/// has (`₿`) aren't checked. The longest symbol wins: two to four words, spaces left out, that
-/// are a symbol of other currencies only (`$ US` in fr-CA is USD's, `$` alone CAD's) are refused,
+/// has (`₿`) aren't checked. The longest symbol wins: two to four words, spaces left out, that are
+/// a symbol of other currencies only (`$ US` in fr-CA is USD's, `$` alone CAD's) are refused,
 /// unless they lie inside one of the currency's own texts (XAF's Persian name begins with XOF's
-/// symbol), and a symbol Intl doesn't have (`$ CA` in fr-CA) is not looked for. The lists of codes are built in, from `Intl` on Node 26 (ICU 78.3),
-/// so a build without `en` differs from ducat only in English's symbols: `US$` and `CA$` are
-/// then known only where the locale's own table has them (de-DE's `$` is the dollar, so
-/// `US$12,50` as EUR is refused through it all the same), and a text with only such a symbol is
-/// read.
+/// symbol), and a symbol Intl doesn't have (`$ CA` in fr-CA) is not looked for. The lists of codes
+/// are built in, from `Intl` on Node 26 (ICU 78.3), so a build without `en` differs from ducat only
+/// in English's symbols: `US$` and `CA$` are then known only where the locale's own table has them
+/// (de-DE's `$` is the dollar, so `US$12,50` as EUR is refused through it all the same), and a text
+/// with only such a symbol is read.
 ///
 /// # Errors
 ///
 /// [`Error::Syntax`] for text that isn't an amount, or that names another currency
-/// ([`SyntaxError::OtherCurrency`]); [`Error::NoLocaleData`] for a locale the
+/// ([`SyntaxError::OtherCurrency`]) or has a parenthesis without its partner
+/// ([`SyntaxError::UnmatchedParenthesis`]); [`Error::NoLocaleData`] for a locale the
 /// build has no data for; [`Error::InputTooLong`]; [`Error::Money`] with
 /// [`ducat::Error::Rounding`] for more decimals than the scale without `rounding`.
 pub fn parse(
@@ -522,8 +570,10 @@ fn parse_text(
     let (decimal, group) = currency_format.separators();
     let chars: Vec<char> = input.chars().collect();
     let (first, last) = digit_span(&chars)?;
-    let mut prefix: String = chars[..first].iter().collect();
-    let mut suffix: String = chars[last + 1..].iter().collect();
+    let written_prefix: String = chars[..first].iter().collect();
+    let written_suffix: String = chars[last + 1..].iter().collect();
+    let mut prefix = written_prefix.clone();
+    let mut suffix = written_suffix.clone();
     // The currency's own code, symbol or name, as the locale writes it, stands for itself as a
     // whole and adds no sign: PEN's "S/" in es-PE, "(UF)" in CLF's English name. Looked up only
     // for affixes that are not just that symbol or code with spaces and signs around it (every
@@ -550,10 +600,7 @@ fn parse_text(
     if !prefix.chars().chain(suffix.chars()).all(is_affix) {
         return Err(Error::Syntax(SyntaxError::UnexpectedCharacters));
     }
-    let negative = prefix
-        .chars()
-        .chain(suffix.chars())
-        .any(|ch| matches!(ch, '-' | '−' | '('));
+    let negative = is_negative([&prefix, &suffix], [&written_prefix, &written_suffix])?;
     let group_char = {
         let mut group_chars = group.chars();
         match (group_chars.next(), group_chars.next()) {

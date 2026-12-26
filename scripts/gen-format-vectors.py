@@ -935,6 +935,30 @@ def is_plain_affix(side: str, currency: str, tag: str) -> bool:
     return side == "" or (side in (currency, symbol) and not any(ch in "-−(" for ch in side))
 
 
+def is_negative(sides: tuple, written: tuple) -> bool:
+    """Whether the signs around the number make it negative (docs/reference/parse.md): parentheses
+    that enclose the number, or a minus that doesn't stand directly between two letters of the text
+    as written. A pair on one side is a remark; one without its partner is refused. `sides` are the
+    prefix and suffix with the currency's own texts blanked out."""
+    negative = False
+    opened = []  # for each open parenthesis, whether it stands before the number
+    for index, (side, before_blanking) in enumerate(zip(sides, written)):
+        for at, ch in enumerate(side):
+            if ch == "(":
+                opened.append(index == 0)
+            elif ch == ")":
+                if not opened:
+                    raise Refused("syntax")
+                negative = (opened.pop() and index == 1) or negative
+            elif ch in "-−":
+                neighbours = (before_blanking[max(at - 1, 0) : at], before_blanking[at + 1 : at + 2])
+                in_word = all(n != "" and unicodedata.category(n).startswith("L") for n in neighbours)
+                negative = negative or not in_word
+    if opened:
+        raise Refused("syntax")
+    return negative
+
+
 def parse_number(text: str, currency: str, tag: str, options: dict, check_currency: bool = True) -> str:
     if not has_data(tag):
         raise Refused("range")
@@ -945,6 +969,7 @@ def parse_number(text: str, currency: str, tag: str, options: dict, check_curren
         raise Refused("syntax")
     first, last = digit_at[0], digit_at[-1]
     prefix, suffix = "".join(chars[:first]), "".join(chars[last + 1 :])
+    written = (prefix, suffix)
     # Nothing around the number but the currency's symbol or code, dotted or not: nothing to look
     # up. Else the currency's own texts, which add no sign, no digits and no characters of their
     # own to refuse, are taken out before the rest is judged.
@@ -959,7 +984,7 @@ def parse_number(text: str, currency: str, tag: str, options: dict, check_curren
     affix = prefix + suffix
     if not all(affix_allowed(ch) for ch in affix):
         raise Refused("syntax")
-    negative = any(ch in "-−(" for ch in affix)
+    negative = is_negative((prefix, suffix), written)
 
     def is_group(ch: str) -> bool:
         return ch == group or (is_space(group) and is_space(ch)) or (group in "'’" and ch in "'’") or ch == "٬"
@@ -1083,7 +1108,8 @@ def own_texts(currency: str, tag: str) -> set:
 
 def without_own_texts(side: str, currency: str, tag: str) -> str:
     """The side with each of the currency's own texts that stands there as a whole (between the
-    side's ends, spaces, bidi marks or signs) replaced by a space, longest text first."""
+    side's ends, spaces, bidi marks or signs) blanked out, longest text first. The side keeps its
+    length, so every other character stays where it was."""
     boundary = lambda ch: ch == "" or is_space(ch) or unicodedata.category(ch) == "Cf" or ch in "()+-−"
     for text in sorted(own_texts(currency, tag), key=len, reverse=True):
         at = side.find(text)
@@ -1092,7 +1118,7 @@ def without_own_texts(side: str, currency: str, tag: str) -> str:
             before = side[at - 1] if at > 0 else ""
             after = side[end] if end < len(side) else ""
             if boundary(before) and boundary(after):
-                side = side[:at] + " " + side[end:]
+                side = side[:at] + " " * len(text) + side[end:]
                 at = side.find(text, at + 1)
             else:
                 at = side.find(text, at + 1)
@@ -1290,8 +1316,6 @@ def format_rows(tags: list, general: bool) -> list:
         return rows
     # currency names in each plural form: whole numbers shown without fraction digits, and the
     # same numbers with them (1.00 is "other" in English)
-    # a name with a sign-like part, which parse's rows read back (and the canary for runtimes without it)
-    rows.append(format_row("1.0000", "CLF", "en", {"currencyDisplay": "name"}))
     for tag in ["en", "fr", "pt-BR", "ru-RU", "ar-EG", "sw-KE", "ja", "de-DE", "hi-IN"]:
         currency = LOCAL_CURRENCY[tag]
         for whole in [0, 1, 2, 3, 5, 11, 21, 100, 1000000]:
@@ -1712,6 +1736,31 @@ def parse_rows(tags: list, general: bool):
         ("1.0000 (UF)", "CLF", "en", None),
         ("Chilean Unit of Account (UF)12.50", "CLF", "en", None),
         ("AED12,50Verenigde Arabische Emiraten-dirham", "AED", "nl-NL", None),
+        # parentheses around the number, remarks beside it, unpaired ones, and hyphens in words
+        ("(12.50)", "USD", "en", None),
+        ("($12.50)", "USD", "en", None),
+        ("(12.50 USD)", "USD", "en", None),
+        ("(12.50 (net))", "USD", "en", None),
+        ("(12.50) (net)", "USD", "en", None),
+        ("12.50 (incl. VAT)", "USD", "en", None),
+        ("$12.50 (USD)", "USD", "en", None),
+        ("Total (net) 12.50", "USD", "en", None),
+        ("(a) 12.50", "USD", "en", None),
+        ("12.50 ()", "USD", "en", None),
+        ("12,50 € (netto)", "EUR", "de-DE", None),
+        ("12.50 (EUR)", "USD", "en", None),
+        ("(12.50", "USD", "en", None),
+        ("12.50)", "USD", "en", None),
+        (")12.50(", "USD", "en", None),
+        ("(12.50))", "USD", "en", None),
+        ("pre-tax 12.50", "USD", "en", None),
+        ("12.50 non-refundable", "USD", "en", None),
+        ("12.50 (pre-tax)", "USD", "en", None),
+        ("12.50-", "USD", "en", None),
+        ("USD-12.50", "USD", "en", None),
+        ("US$-12,50", "USD", "nl", None),
+        ("Total - 12.50", "USD", "en", None),
+        ("12.50 (-)", "USD", "en", None),
     ]:
         parse.append(parse_row(text, currency, tag, options))
     for text, tag, options in [
@@ -1753,6 +1802,17 @@ def parse_rows(tags: list, general: bool):
         ("(USD 5.00)", "en", None),
         ("-€5.00", "en", None),
         ("€-5.00", "nl", None),
+        ("12.50 (EUR)", "en", None),
+        ("(12.50 EUR)", "en", None),
+        ("(12.50) EUR", "en", None),
+        ("(12.50 EUR", "en", None),
+        ("12.50 EUR)", "en", None),
+        ("12.50 () EUR", "en", None),
+        ("EUR-12.50", "en", None),
+        ("12.50 ()", "en", {"hint": "EUR", "lenient": True}),
+        ("(12.50)", "en", {"hint": "EUR", "lenient": True}),
+        ("12.50 (bucks)", "en", {"symbols": {"bucks": "USD"}}),
+        ("(12.50 bucks)", "en", {"symbols": {"bucks": "USD"}}),
         ("1,234,567 USD", "en-IN", None),
         ("12,34,567 USD", "en-IN", None),
         ("1,2,3 USD", "en", {"lenient": True}),

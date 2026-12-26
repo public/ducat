@@ -25,30 +25,21 @@ export interface Canary {
   readonly options?: FormatOptions;
   /** whether it stands for the locale's notation rows alone */
   readonly notation?: boolean;
-  /** whether it stands for the locale's rows in its own currency alone */
-  readonly currencyRows?: boolean;
 }
 
-/** A canary's name in the verdict and the warnings: its locale, and which rows if not all. */
-export const canaryName = (canary: Canary): string => {
-  if (canary.currencyRows === true) {
-    return `${canary.locale} (${canary.currency})`;
-  }
-  return canary.notation === true ? `${canary.locale} (notation)` : canary.locale;
-};
+/** A canary's name in the verdict and the warnings: its locale, and whether for notation. */
+export const canaryName = (canary: Canary): string =>
+  canary.notation === true ? `${canary.locale} (notation)` : canary.locale;
 
 /**
  * Whether a format or parse row is one a canary stands for: the canary's locale, also with
  * `-u-` keywords (de-CH-u-nu-thai is de-CH's data); for a notation canary only the rows with a
- * notation other than standard, for a currency's canary only the rows in that currency.
+ * notation other than standard.
  */
 export function covers(canary: Canary, row: Readonly<Record<string, unknown>>): boolean {
   const base = String(row['locale']).split('-u-')[0];
   if (base !== canary.locale) {
     return false;
-  }
-  if (canary.currencyRows === true) {
-    return row['currency'] === canary.currency;
   }
   if (canary.notation !== true) {
     return true;
@@ -62,14 +53,6 @@ export const CANARIES: readonly Canary[] = [
   { locale: 'de-CH', amount: '1234.50', currency: 'CHF' },
   // ICU 78.3's unitPattern has U+00A0 before the name; Deno 2.9.8's a space
   { locale: 'fr-CA', amount: '1.00', currency: 'CAD', options: { currencyDisplay: 'name' } },
-  // ICU 78.3 names CLF in English; Deno 2.9.8's data writes the code
-  {
-    locale: 'en',
-    amount: '1.0000',
-    currency: 'CLF',
-    options: { currencyDisplay: 'name' },
-    currencyRows: true,
-  },
   // ICU 78.3 overrides CLDR's U+202F group with U+0027; Deno 2.9.8 keeps CLDR's
   { locale: 'fr-CH', amount: '1234.50', currency: 'CHF' },
   // notation: ICU 78.3's (CLDR 48's) compact patterns, which Deno 2.9.8's data has older ones of
