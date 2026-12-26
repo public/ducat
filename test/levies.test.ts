@@ -10,6 +10,7 @@ import {
   levyRule,
   type Condition,
   type LevyCell,
+  type LevyRate,
   type Assessment,
   type LevyRule,
   type Mode,
@@ -17,6 +18,7 @@ import {
 } from '../src/entries/levies.js';
 import { exact, sumExact, type ExactMoney } from '../src/exact.js';
 import { exchangeRate, type Rate } from '../src/convert.js';
+import { fixed, fromScaled, type Fixed } from '../src/fixed.js';
 import { fromMinor } from '../src/index.js';
 import { money, type Money } from '../src/plugins/all.js';
 import { addTax, extractTax } from '../src/tax.js';
@@ -537,7 +539,7 @@ function model({ rule, lines, scale, rates }: Case) {
         ),
       );
       const met = (levy.when ?? []).map((condition) => holds(sold, condition)).every(Boolean);
-      let value = met ? on.percentage(levy.rate.percent) : zero;
+      let value = met ? on.percentage((levy.rate as { percent: string }).percent) : zero;
       const per = (levy.min ?? levy.max)?.per;
       if (per === 'line' && !value.isZero()) {
         value = clamped(value, levy);
@@ -590,7 +592,12 @@ function model({ rule, lines, scale, rates }: Case) {
     const multiples = given.map(({ named }) => {
       const at = new Map([['price', unit]]);
       for (const { id, rate, base } of named) {
-        at.set(id, add(base!.map((name) => at.get(name) ?? zero)).percentage(rate.percent));
+        at.set(
+          id,
+          add(base!.map((name) => at.get(name) ?? zero)).percentage(
+            (rate as { percent: string }).percent,
+          ),
+        );
       }
       return named.map(({ id }) => at.get(id)!);
     });
@@ -1363,11 +1370,11 @@ describe('a result', () => {
     ]);
   });
 
-  it('has no field of a later bead, and decided on cells but not on totals', () => {
+  it('has no quantities or picks for percents, and decided on cells but not on totals', () => {
     const result = assess(good(), sale());
     const keys = new Set([...objects(result)].flatMap((part) => Object.keys(part)));
-    for (const later of ['quantities', 'picks']) {
-      expect(keys).not.toContain(later);
+    for (const absent of ['quantities', 'picks']) {
+      expect(keys).not.toContain(absent);
     }
     expect(result.lines[0]!.levies.map(({ decided }) => decided)).toEqual([{}, {}]);
     expect(result.totals.flatMap((total) => Object.keys(total))).not.toContain('decided');
@@ -1392,5 +1399,597 @@ describe('a result', () => {
       const document = { lines: [{ id: '1', amounts: { price: eur(amount) }, levies: ['a'] }] };
       expect(outcome(() => assess(rule, document))).toBe('RoundingError');
     }
+  });
+});
+
+// --- rate kinds ---------------------------------------------------------------------------------
+
+/** One levy, 'a', on one line of 10.00 with a quantity. */
+const rated = (rate: unknown, prices: LevyRule['prices'] = 'exclusive'): LevyRule =>
+  ({ currency: 'EUR', prices, levies: [{ id: 'a', rate }], rounding: line }) as LevyRule;
+const holding = (quantity: unknown) => ({
+  lines: [{ id: '1', amounts: { price: eur('10') }, levies: ['a'], quantity: quantity as never }],
+});
+const perKg = (amount: string, unit = 'kg'): LevyRate => ({ perUnit: { amount, unit } });
+const cellOf = (rate: unknown, quantity: unknown) =>
+  assess(rated(rate), holding(quantity)).lines[0]!.levies[0]!;
+
+describe('a quantity', () => {
+  it('is a decimal string or a Fixed, shown at its shortest', () => {
+    for (const quantity of ['12.50', fixed('12.50'), { value: 1250n, scale: 2 }, '125e-1']) {
+      const cell = cellOf(perKg('2'), { kg: quantity });
+      expect([cell.amount.toString(), cell.quantities]).toEqual(['25.00 EUR', { kg: '12.5' }]);
+    }
+    expect(cellOf(perKg('2'), { kg: fixed('-0.00') }).quantities).toEqual({ kg: '0' });
+  });
+
+  it('is nothing else', () => {
+    const wrong = [
+      1,
+      1n,
+      null,
+      true,
+      [],
+      eur('1'),
+      { value: 1.5, scale: 0 },
+      { value: '1', scale: 0 },
+      { value: 2 ** 53, scale: 0 },
+      { value: 1, scale: -1 },
+      { value: 1, scale: 1001 },
+      { value: 1, scale: 0.5 },
+      { value: 1, scale: '1' },
+      { value: 1 },
+    ];
+    for (const quantity of wrong) {
+      expect(() => cellOf(perKg('2'), { kg: quantity })).toThrow(TypeError);
+      // checked whether or not a levy uses the unit
+      expect(() => cellOf(perKg('2'), { kg: '1', l: quantity })).toThrow(TypeError);
+    }
+    expect(() => cellOf(perKg('2'), { kg: 'x' })).toThrow(RangeError);
+  });
+
+  it('is in a plain object, of which own keys count', () => {
+    for (const quantity of [null, 'kg', ['1'], new Map([['kg', '1']])]) {
+      expect(() => cellOf(perKg('2'), quantity)).toThrow(TypeError);
+    }
+    expect(() => cellOf(perKg('2'), Object.create({ kg: '1' }))).toThrow(TypeError);
+    expect(() => cellOf(perKg('2'), { kg: undefined })).toThrow(/no quantity in "kg"/);
+    expect(cellOf(perKg('2'), { kg: '1', l: undefined }).quantities).toEqual({ kg: '1' });
+    const bare = Object.assign(Object.create(null) as object, { kg: '1' });
+    expect(cellOf(perKg('2'), bare).amount).toEqual(eur('2'));
+  });
+
+  it('is read once, as are a Fixed’s value and scale and every field of a rate', () => {
+    const reads: string[] = [];
+    const watched = <T extends object>(values: T): T => {
+      const out = {};
+      for (const [name, value] of Object.entries(values)) {
+        Object.defineProperty(out, name, {
+          enumerable: true,
+          get: () => (reads.push(name), value),
+        });
+      }
+      return out as T;
+    };
+    const rate = watched({
+      sum: [
+        watched({ percent: '10' }),
+        watched({ perUnit: watched({ amount: '2', unit: 'kg', currency: 'EUR' }) }),
+      ],
+    });
+    const quantity = watched({ kg: watched({ value: 3, scale: 0 }) });
+    expect(cellOf(rate, quantity).amount).toEqual(eur('7'));
+    expect(reads.toSorted()).toEqual(
+      [
+        'amount',
+        'currency',
+        'kg',
+        'perUnit',
+        'percent',
+        'scale',
+        'sum',
+        'unit',
+        'value',
+      ].toSorted(),
+    );
+  });
+
+  it('is listed in the order of the rate, on cells and not on totals', () => {
+    const rate = {
+      greatest: [perKg('1', 'l'), { sum: [perKg('1', 'kg'), perKg('1', 'l'), perKg('1', '20')] }],
+    };
+    const result = assess(rated(rate), holding({ kg: '1', m: '9', '20': '2', l: '3' }));
+    const { quantities, decided } = result.lines[0]!.levies[0]!;
+    // JavaScript puts the keys that are array indices first
+    expect(Object.keys(quantities!)).toEqual(['20', 'l', 'kg']);
+    expect(decided).toEqual({ picks: [1] });
+    expect(Object.isFrozen(quantities)).toBe(true);
+    expect(Object.isFrozen(decided.picks)).toBe(true);
+    expect(Object.keys(result.totals[0]!)).not.toContain('quantities');
+  });
+});
+
+describe('a rate', () => {
+  const nested = {
+    sum: [{ greatest: [{ least: [{ percent: '1' }, perKg('2')] }] }, perKg('3', ' kg')],
+  };
+
+  it('is copied as written, frozen at every depth', () => {
+    const written = structuredClone(nested);
+    const copy = levyRule(rated(written)).levies[0]!.rate;
+    expect(copy).toEqual(nested);
+    for (const part of objects(copy)) {
+      expect(Object.isFrozen(part)).toBe(true);
+    }
+    written.sum.push({ percent: '9' } as never);
+    expect(copy).toEqual(nested);
+    expect(levyRule(rated({ perUnit: { amount: '1', unit: 'kg', currency: undefined } }))).toEqual(
+      rated(perKg('1')),
+    );
+  });
+
+  it('is refused however deep it goes, a cycle too', () => {
+    let deep: unknown = { percent: '1' };
+    for (let at = 0; at < 100_000; at += 1) {
+      deep = { sum: [deep] };
+    }
+    const cycle: { sum: unknown[] } = { sum: [] };
+    cycle.sum.push(cycle);
+    for (const rate of [deep, cycle]) {
+      expect(() => levyRule(rated(rate))).toThrow(RangeError);
+    }
+  });
+
+  it('names what is wrong with a document', () => {
+    expect(() => cellOf(perKg('1', 'l'), { kg: '1' })).toThrow(
+      'line "1" has no quantity in "l", which levy "a" needs',
+    );
+    expect(() => cellOf(perKg('1'), { kg: '-1' })).toThrow(/Line "1".*"kg".*"a".*opposite signs/);
+    expect(() => cellOf({ least: [{ percent: '1' }, perKg('-1')] }, { kg: '1' })).toThrow(
+      /Line "1": levy "a" has a least of amounts of both signs/,
+    );
+  });
+
+  it('converts a specific amount with the caller’s rate, listed as it is', () => {
+    const rate = exchangeRate('USD', 'EUR', '0.92');
+    const result = assess(rated({ perUnit: { amount: '0.005', unit: 'kg', currency: 'USD' } }), {
+      ...holding({ kg: '3' }),
+      rates: [rate],
+    });
+    expect(result.lines[0]!.levies[0]!.exact.toString()).toBe('69/5000 EUR');
+    expect(result.conversions).toEqual([{ what: 'perUnit', levy: 'a', rate }]);
+    expect(result.conversions[0]!.rate).toBe(rate);
+    expect(Object.isFrozen(result.conversions[0])).toBe(true);
+  });
+});
+
+describe('rates that name more than one unit, and inclusive chains over them', () => {
+  const two: LevyRate = {
+    sum: [{ perUnit: { amount: '1', unit: 'kg' } }, { perUnit: { amount: '0', unit: 'l' } }],
+  };
+  const charge = (quantity: Record<string, string>) =>
+    assess(
+      {
+        currency: 'EUR',
+        prices: 'exclusive',
+        levies: [{ id: 'a', rate: two }],
+        rounding: { level: 'line' },
+      },
+      { lines: [{ id: '1', amounts: { price: eur('10') }, levies: ['a'], quantity }] },
+    );
+
+  it('asks for every unit, not only the first', () => {
+    expect(() => charge({ kg: '1' })).toThrow(RangeError);
+  });
+
+  it('says what a quantity has to be', () => {
+    for (const kg of [1, null, true, [], {}, eur('1')]) {
+      expect(() => charge({ kg: kg as string, l: '0' })).toThrow(TypeError);
+      expect(() => charge({ kg: kg as string, l: '0' })).toThrow(
+        'must be a decimal string or a Fixed',
+      );
+    }
+  });
+
+  it('checks the sign of every unit, not only the first', () => {
+    expect(() => charge({ kg: '1', l: '-1' })).toThrow(RangeError);
+  });
+
+  it('carries a specific levy through two later bases', () => {
+    const result = assess(
+      {
+        currency: 'EUR',
+        prices: 'inclusive',
+        levies: [
+          { id: 'a', rate: { perUnit: { amount: '10', unit: 'kg' } } },
+          { id: 'b', rate: { percent: '10' }, base: ['price', 'a'] },
+          { id: 'c', rate: { percent: '10' }, base: ['price', 'b'] },
+        ],
+        rounding: { level: 'line' },
+      },
+      {
+        lines: [
+          {
+            id: '1',
+            amounts: { price: eur('100') },
+            levies: ['a', 'b', 'c'],
+            quantity: { kg: '1' },
+          },
+        ],
+      },
+    );
+    expect(result.net).toEqual(eur('73.47'));
+    expect(result.totals.map(({ amount }) => amount)).toEqual([
+      eur('10'),
+      eur('8.35'),
+      eur('8.18'),
+    ]);
+  });
+});
+
+// --- random rates -------------------------------------------------------------------------------
+
+const specific = fc
+  .record({
+    amount: fc.integer({ min: -5000, max: 5000 }).map((n) => String(n / 1000)),
+    unit: fc.constantFrom('kg', 'l'),
+  })
+  .map((perUnit): LevyRate => ({ perUnit }));
+const share = percent.map((value): LevyRate => ({ percent: value }));
+const anyRate = (prices: LevyRule['prices']) =>
+  fc.letrec<{ rate: LevyRate }>((tie) => {
+    const parts = fc.array(tie('rate'), { minLength: 1, maxLength: 3 });
+    const lists = [
+      parts.map((sum): LevyRate => ({ sum })),
+      parts.map((greatest): LevyRate => ({ greatest })),
+      parts.map((least): LevyRate => ({ least })),
+    ];
+    return {
+      rate: fc.oneof(
+        { maxDepth: 3, depthSize: 'small' },
+        share,
+        specific,
+        ...(prices === 'inclusive' ? lists.slice(0, 1) : lists),
+      ),
+    };
+  }).rate;
+
+const amounted = fc.record({
+  price: units,
+  kg: fc.integer({ min: 0, max: 10 ** 6 }),
+  l: fc.integer({ min: 0, max: 10 ** 4 }),
+  places: fc.integer({ min: 0, max: 4 }),
+});
+
+function ratedCase(prices: LevyRule['prices']) {
+  return fc.record({
+    rates: fc.array(anyRate(prices), { minLength: 1, maxLength: 3 }),
+    lines: fc.array(amounted, { minLength: 1, maxLength: 4 }),
+    level: fc.constantFrom(...LEVELS),
+    mode: fc.constantFrom<Mode>('halfEven', 'halfExpand', 'trunc', 'expand'),
+  });
+}
+
+function assessRated(
+  prices: LevyRule['prices'],
+  {
+    rates,
+    lines,
+    level,
+    mode,
+  }: ReturnType<typeof ratedCase> extends fc.Arbitrary<infer T> ? T : never,
+  sign: 1 | -1,
+) {
+  const rule: LevyRule = {
+    currency: 'EUR',
+    prices,
+    // inclusive bases must hold the price
+    levies: rates.map((rate, at) => ({ id: `l${at}`, rate })),
+    rounding: { level, mode },
+  };
+  return assess(rule, {
+    lines: lines.map(({ price, kg, l, places }, at) => {
+      // every quantity has the sign of its price; a price of zero goes with either
+      const quantity = (value: number): Fixed =>
+        fromScaled(BigInt((price < 0n ? -value : value) * sign), places);
+      return {
+        id: String(at),
+        amounts: { price: fromMinor(sign === 1 ? price : -price, 'EUR') },
+        levies: rates.map((_, levy) => `l${levy}`),
+        quantity: { kg: quantity(kg), l: quantity(l) },
+      };
+    }),
+  });
+}
+
+describe.each(['exclusive', 'inclusive'] as const)('rates of every kind, %s', (prices) => {
+  it('keeps the identities and the residuals, and mirrors', () => {
+    fc.assert(
+      fc.property(ratedCase(prices), (given) => {
+        const result = outcome(() => assessRated(prices, given, 1));
+        const other = outcome(() => assessRated(prices, given, -1));
+        if (typeof result === 'string') {
+          expect(other).toBe(result);
+          return;
+        }
+        const mirrored = other as Assessment;
+        const sum = (parts: readonly Money[]) =>
+          parts.reduce((all, part) => all.add(part), eur('0'));
+        for (const [at, row] of result.lines.entries()) {
+          expect(row.net.add(sum(row.levies.map(({ amount }) => amount)))).toEqual(row.gross);
+          for (const [levy, cell] of row.levies.entries()) {
+            expect(cell.amount.add(eur('0')).currency).toBe('EUR');
+            expect(cell.exact.subtract(cell.amount).equals(cell.residual)).toBe(true);
+            const twin = mirrored.lines[at]!.levies[levy]!;
+            expect(twin.amount).toEqual(cell.amount.negate());
+            expect(twin.exact.negate().equals(cell.exact)).toBe(true);
+            expect(twin.decided).toEqual(cell.decided);
+          }
+        }
+        expect(result.net.add(sum(result.totals.map(({ amount }) => amount)))).toEqual(
+          result.gross,
+        );
+        for (const [levy, total] of result.totals.entries()) {
+          const cells = result.lines.map(({ levies }) => levies[levy]!);
+          expect(total.amount).toEqual(sum(cells.map(({ amount }) => amount)));
+          expect(sumExact(cells.map((cell) => cell.exact)).equals(total.exact)).toBe(true);
+          expect(total.exact.subtract(total.amount).equals(total.residual)).toBe(true);
+        }
+      }),
+      { numRuns: 1000 },
+    );
+  });
+});
+
+// --- random rates on bases, with conditions, bounds and another currency ------------------------
+
+const fxUsd = exchangeRate('USD', 'EUR', '0.92');
+const foreign = fc
+  .record({
+    amount: fc.integer({ min: -5000, max: 5000 }).map((n) => String(n / 1000)),
+    unit: fc.constantFrom('kg', 'l'),
+    currency: fc.constant('USD'),
+  })
+  .map((perUnit): LevyRate => ({ perUnit }));
+
+const compounded = (prices: LevyRule['prices']) =>
+  fc.record({
+    levies: fc.array(
+      fc.record({
+        rate: fc.oneof(anyRate(prices), foreign),
+        // which of the price and the earlier levies the base names
+        base: fc.array(fc.boolean(), { minLength: 4, maxLength: 4 }),
+        over: fc.option(fc.integer({ min: -500, max: 500 }), { nil: undefined }),
+        min: fc.option(fc.integer({ min: 0, max: 500 }), { nil: undefined }),
+        more: fc.option(fc.integer({ min: 0, max: 500 }), { nil: undefined }),
+      }),
+      { minLength: 2, maxLength: 3 },
+    ),
+    lines: fc.array(amounted, { minLength: 1, maxLength: 3 }),
+    level: fc.constantFrom(...LEVELS),
+  });
+
+type Compounded = ReturnType<typeof compounded> extends fc.Arbitrary<infer T> ? T : never;
+
+/** A rate's exact value on a base, worked out apart from the engine. */
+function valueOf(
+  rate: LevyRate,
+  base: ExactMoney,
+  quantity: Readonly<Record<string, { digits: bigint; places: number }>>,
+): ExactMoney {
+  if ('percent' in rate) {
+    return base.percentage(rate.percent);
+  }
+  if ('perUnit' in rate) {
+    const { amount, unit, currency: own } = rate.perUnit;
+    const { digits, places } = quantity[unit]!;
+    const thousandths = BigInt(Math.round(Number(amount) * 1000));
+    const value = eur('1')
+      .exact()
+      .multiply(`${thousandths * digits}/${1000n * 10n ** BigInt(places)}`);
+    return own === 'USD' ? value.multiply('0.92') : value;
+  }
+  if ('sum' in rate) {
+    return rate.sum
+      .map((part) => valueOf(part, base, quantity))
+      .reduce((all, part) => all.add(part));
+  }
+  const greatest = 'greatest' in rate;
+  return (greatest ? rate.greatest : rate.least)
+    .map((part) => valueOf(part, base, quantity))
+    .reduce((best, part) => {
+      const more = part.abs().compare(best.abs());
+      return more === (greatest ? 1 : -1) ? part : best;
+    });
+}
+
+/** Whether the document was assessed; refused ones are only checked to be refused both ways. */
+function checkCompounded(
+  prices: LevyRule['prices'],
+  { levies, lines, level }: Compounded,
+): boolean {
+  const inclusive = prices === 'inclusive';
+  const amountOf = (n: number) => fromMinor(BigInt(n), 'EUR');
+  const built = levies.map(({ rate, base, over, min, more }, at) => {
+    const named = ['price', ...levies.slice(0, at).map((_, earlier) => `l${earlier}`)].filter(
+      // a levy rounded per document can't be named, and inclusive bases hold the price
+      (name, place) =>
+        name === 'price' ? inclusive || base[place] : level !== 'document' && base[place],
+    );
+    const bound = (n: number) => ({ amount: amountOf(n).toJSON().amount, per: 'line' as const });
+    return {
+      id: `l${at}`,
+      rate,
+      base: named.length > 0 ? named : ['price'],
+      ...(inclusive || over === undefined
+        ? {}
+        : {
+            when: [
+              {
+                on: 'line' as const,
+                of: ['price'],
+                is: 'atLeast' as const,
+                amount: { amount: amountOf(Math.abs(over)).toJSON().amount, currency: 'EUR' },
+              },
+            ],
+          }),
+      ...(inclusive || min === undefined ? {} : { min: bound(min) }),
+      ...(inclusive || more === undefined ? {} : { max: bound((min ?? 0) + more) }),
+    };
+  });
+  const soldAs = (sign: 1 | -1) =>
+    lines.map(({ price, kg, l, places }) => {
+      // a quantity has the sign of its price
+      const signed = (value: number) => ({
+        digits: BigInt((price < 0n ? -value : value) * sign),
+        places,
+      });
+      return {
+        price: fromMinor(sign === 1 ? price : -price, 'EUR'),
+        quantity: { kg: signed(kg), l: signed(l) },
+      };
+    });
+  const sold = soldAs(1);
+  const assessed = (given: typeof sold) =>
+    assess(
+      { currency: 'EUR', prices, levies: built, rounding: { level } },
+      {
+        lines: given.map(({ price, quantity }, at) => ({
+          id: String(at),
+          amounts: { price },
+          levies: built.map(({ id }) => id),
+          quantity: {
+            kg: fromScaled(quantity.kg.digits, quantity.kg.places),
+            l: fromScaled(quantity.l.digits, quantity.l.places),
+          },
+        })),
+        rates: [fxUsd],
+      },
+    );
+  const result = outcome(() => assessed(sold));
+  const other = outcome(() => assessed(soldAs(-1)));
+  // two candidates of opposite signs, or no net for a price
+  if (typeof result === 'string') {
+    expect([result, other]).toEqual(['RangeError', 'RangeError']);
+    return false;
+  }
+  const mirrored = other as Assessment;
+  const sum = (parts: readonly Money[]) => parts.reduce((all, part) => all.add(part), eur('0'));
+  expect(mirrored.net).toEqual(result.net.negate());
+  expect(result.net.add(sum(result.totals.map(({ amount }) => amount)))).toEqual(result.gross);
+  for (const [index, sumOfLevy] of result.totals.entries()) {
+    const cells = result.lines.map((row) => row.levies[index]!);
+    expect(sumOfLevy.amount).toEqual(sum(cells.map(({ amount }) => amount)));
+    expect(sumExact(cells.map((cell) => cell.exact)).equals(sumOfLevy.exact)).toBe(true);
+  }
+  for (const figure of [...result.totals, ...result.lines.flatMap((row) => row.levies)]) {
+    expect(figure.exact.subtract(figure.amount).equals(figure.residual)).toBe(true);
+  }
+  for (const [at, row] of result.lines.entries()) {
+    const { price, quantity } = sold[at]!;
+    const net = row.net.exact().add(row.netResidual);
+    const before = new Map<string, ExactMoney>([['price', inclusive ? net : price.exact()]]);
+    let total = net;
+    expect(row.net.add(sum(row.levies.map(({ amount }) => amount)))).toEqual(row.gross);
+    for (const [index, levy] of built.entries()) {
+      const cell = row.levies[index]!;
+      const base = levy.base.map((name) => before.get(name)!).reduce((all, part) => all.add(part));
+      let value = valueOf(levy.rate, base, quantity);
+      if (
+        levy.when &&
+        price
+          .abs()
+          .exact()
+          .lessThan(amountOf(Math.abs(levies[index]!.over!)))
+      ) {
+        value = eur('0').exact();
+      } else if (!value.isZero()) {
+        let size = value.abs();
+        if (levy.min) {
+          size = size.max(eur(levy.min.amount));
+        }
+        if (levy.max) {
+          size = size.min(eur(levy.max.amount));
+        }
+        value = value.isNegative() ? size.negate() : size;
+      }
+      expect(cell.exact.toString()).toBe(value.toString());
+      const twin = mirrored.lines[at]!.levies[index]!;
+      expect(twin.amount).toEqual(cell.amount.negate());
+      expect(twin.exact.negate().equals(cell.exact)).toBe(true);
+      // what was compared is signed
+      expect(twin.decided).toEqual({
+        ...cell.decided,
+        ...(cell.decided.when && {
+          when: cell.decided.when.map(({ met, compared }) => ({
+            met,
+            compared: compared.negate(),
+          })),
+        }),
+      });
+      // a later base takes a rounded amount, but with inclusive prices the exact value
+      before.set(levy.id, inclusive ? value : cell.amount.exact());
+      total = total.add(value);
+    }
+    if (inclusive) {
+      expect(total.toString()).toBe(price.exact().toString());
+    }
+  }
+  return true;
+}
+
+describe.each(['exclusive', 'inclusive'] as const)('rates on bases, %s', (prices) => {
+  it('keeps the identities, mirrors, and takes each exact value from what the rule says', () => {
+    let accepted = 0;
+    fc.assert(
+      fc.property(compounded(prices), (given) => {
+        accepted += checkCompounded(prices, given) ? 1 : 0;
+      }),
+      { numRuns: 500 },
+    );
+    // not passed by refusals alone
+    expect(accepted).toBeGreaterThan(250);
+  });
+});
+
+describe('greatest, least and sum', () => {
+  it('take magnitudes no smaller and no larger than each other, and a sum of one is its part', () => {
+    fc.assert(
+      fc.property(
+        fc.array(fc.oneof(share, specific), { minLength: 1, maxLength: 4 }),
+        units,
+        fc.integer({ min: 0, max: 10_000 }),
+        (parts, price, kg) => {
+          const quantity = String(price < 0n ? -kg : kg);
+          const value = (rate: LevyRate) =>
+            outcome(
+              () =>
+                assess(rated(rate), {
+                  lines: [
+                    {
+                      id: '1',
+                      amounts: { price: fromMinor(price, 'EUR') },
+                      levies: ['a'],
+                      quantity: { kg: quantity, l: quantity },
+                    },
+                  ],
+                }).lines[0]!.levies[0]!.exact,
+            );
+          const each = parts.map((part) => value(part) as ExactMoney);
+          expect((value({ sum: [parts[0]!] }) as ExactMoney).equals(each[0]!)).toBe(true);
+          const most = value({ greatest: parts });
+          const least = value({ least: parts });
+          if (typeof most === 'string') {
+            expect([most, least]).toEqual(['RangeError', 'RangeError']);
+            return;
+          }
+          for (const part of each) {
+            expect((most as ExactMoney).abs().compare(part.abs())).toBeGreaterThanOrEqual(0);
+            expect((least as ExactMoney).abs().compare(part.abs())).toBeLessThanOrEqual(0);
+          }
+        },
+      ),
+      { numRuns: 1000 },
+    );
   });
 });

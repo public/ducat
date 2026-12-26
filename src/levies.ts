@@ -1,13 +1,14 @@
 // `@ducatjs/money/levies`: taxes, duties and fees by rules the caller supplies
 // (docs/explanation/tax-design.md). ducat ships no rates and doesn't decide which levy applies.
-// Built so far: percent rates, `base`, both price kinds, rounding per line, rate and document, cash
+// Built so far: every rate kind, `base`, both price kinds, rounding per line, rate and document, cash
 // rounding of the total, conditions, bounds, consignments and amounts in other currencies.
 //
 // Amounts are bigints in units of 10^-scale of the rule's rounding (only the payable may need more
-// decimals), percents are exact ratios, and every value of a caller's is read once.
+// decimals), rates and quantities are exact, and every value of a caller's is read once.
 import { currencyExponent } from './currency.js';
-import { checkScale, parseDecimal, pow10n, ratio, type Ratio } from './decimal.js';
+import { checkScale, formatScaled, parseDecimal, pow10n, ratio, type Ratio } from './decimal.js';
 import { ExactMoney } from './exact.js';
+import type { Fixed } from './fixed.js';
 import { fromMinor, isMoney, toScaledUnits, type Money } from './money.js';
 import type { Rate } from './rate.js';
 import { divideAndRoundBigint } from './rounding.js';
@@ -15,10 +16,24 @@ import { divideAndRoundBigint } from './rounding.js';
 /** How a levy is rounded: the modes under which a credit note mirrors its invoice. */
 export type Mode = 'halfEven' | 'halfExpand' | 'halfTrunc' | 'expand' | 'trunc' | 'unnecessary';
 
-export interface LevyRate {
-  /** A decimal ('7.7') or a ratio ('1/3'); may be negative. */
-  readonly percent: string;
-}
+/** How a levy's exact value on a line follows from its base and the line's quantities. */
+export type LevyRate =
+  /** Of the levy's base: a decimal ('7.7') or a ratio ('1/3'); may be negative. */
+  | { readonly percent: string }
+  /** An amount, a decimal of either sign, times the line's quantity in `unit`. */
+  | {
+      readonly perUnit: {
+        readonly amount: string;
+        readonly unit: string;
+        /** Default: the rule's currency. */
+        readonly currency?: string;
+      };
+    }
+  /** The rates added. */
+  | { readonly sum: readonly LevyRate[] }
+  /** The one of the greatest or least magnitude; a tie takes the first. */
+  | { readonly greatest: readonly LevyRate[] }
+  | { readonly least: readonly LevyRate[] };
 
 export interface Rounding {
   /** Round each line's amount, each levy's sum over the lines, or one sum of all such levies. */
@@ -87,8 +102,10 @@ export interface LevyDocument {
     readonly levies: readonly string[];
     /** The lines with one value are one consignment. */
     readonly consignment?: string;
+    /** The line's quantity per unit, as a decimal string or a `Fixed`, for `perUnit` rates. */
+    readonly quantity?: Readonly<Record<string, string | Fixed>>;
   }[];
-  /** For amounts, thresholds and bounds in another currency: the direct rate of each pair. */
+  /** For amounts, thresholds, bounds and `perUnit` rates in another currency. */
   readonly rates?: readonly Rate[];
 }
 
@@ -104,9 +121,13 @@ export interface LevyTotal {
 
 /** One levy on one line. */
 export interface LevyCell extends LevyTotal {
+  /** The line's quantity, for each unit the rate names; not there if a condition failed. */
+  readonly quantities?: Readonly<Record<string, string>>;
   readonly decided: {
     /** For each condition, whether it held and the signed sum it compared. */
     readonly when?: readonly { readonly met: boolean; readonly compared: ExactMoney }[];
+    /** The chosen index of each `greatest` and `least` of the rate, outer ones first. */
+    readonly picks?: readonly number[];
     /** The bound that changed the value. */
     readonly bound?: 'min' | 'max';
   };
@@ -132,7 +153,8 @@ export type Conversion =
       readonly amount: Money;
       readonly residual: ExactMoney;
     }
-  | { readonly what: 'threshold'; readonly levy: string; readonly rate: Rate };
+  | { readonly what: 'threshold'; readonly levy: string; readonly rate: Rate }
+  | { readonly what: 'perUnit'; readonly levy: string; readonly rate: Rate };
 
 export interface Assessment {
   /** The rule's `id`, if it has one. */
@@ -147,7 +169,7 @@ export interface Assessment {
   }[];
   /** One per levy that a line names, in the rule's order. A `base` leaves failed conditions out. */
   readonly totals: readonly LevyTotal[];
-  /** The amounts converted, then each levy's thresholds and bounds in the rule's order. */
+  /** The amounts converted, then each levy's thresholds, `perUnit` rates and bounds. */
   readonly conversions: readonly Conversion[];
   readonly net: Money;
   /** `net` plus every total. */
@@ -253,6 +275,81 @@ function factor(text: string): Ratio {
   const [top, bottom = { digits: 1n, scale: 0 }] = parts.map(decimal);
   return ratio(top!.digits * pow10n(bottom.scale), bottom.digits * pow10n(top!.scale) * 100n);
 }
+
+/** A `perUnit` as read: `digits` × 10^-`scale` of `currency` per `unit`. */
+interface PerUnit {
+  readonly digits: bigint;
+  readonly scale: number;
+  readonly currency: string;
+}
+
+/** A rate ready to evaluate: `parts` of a list, or the position of a percent or perUnit. */
+type Tree =
+  | { readonly kind: 'sum' | 'greatest' | 'least'; readonly parts: readonly Tree[] }
+  | { readonly kind: 'leaf'; readonly at: number; readonly unit: string | undefined };
+
+const KINDS = ['percent', 'perUnit', 'sum', 'greatest', 'least'] as const;
+/** The most rates inside one another, so that no rule can exhaust the stack. */
+const DEPTH = 10;
+
+/** Reads a rate, adding its percents and perUnits to `leaves`. Returns the tree and a copy. */
+function readRate(
+  value: unknown,
+  currency: string,
+  what: string,
+  leaves: (Ratio | PerUnit)[],
+  depth: number,
+): [Tree, LevyRate] {
+  const source = fields(value, 'a rate', KINDS);
+  const given = KINDS.map((name) => [name, source[name]] as const).filter(
+    ([, held]) => held !== undefined,
+  );
+  if (given.length > 1) {
+    throw new TypeError(`A rate of ${what} has two kinds`);
+  }
+  if (given.length === 0) {
+    throw new RangeError(`${what} has no rate`);
+  }
+  if (depth > DEPTH) {
+    throw new RangeError(`The rate of ${what} is more than ${DEPTH} rates deep`);
+  }
+  const [kind, held] = given[0]!;
+  const at = leaves.length;
+  if (kind === 'percent') {
+    const text = string(held, 'rate.percent');
+    leaves.push(factor(text));
+    return [{ kind: 'leaf', at, unit: undefined }, frozen({ percent: text })];
+  }
+  if (kind === 'perUnit') {
+    const read = fields(held, 'perUnit', ['amount', 'unit', 'currency']);
+    const { amount, unit: named, currency: written } = read;
+    const text = string(amount, 'perUnit.amount');
+    const unit = filled(named, 'perUnit.unit');
+    const own =
+      written === undefined ? undefined : currencyCode(written, `perUnit.currency of ${what}`);
+    leaves.push({ ...decimal(text), currency: own ?? currency });
+    const perUnit = present<{ amount: string; unit: string; currency?: string }>({
+      amount: text,
+      unit,
+      currency: own,
+    });
+    return [{ kind: 'leaf', at, unit }, frozen({ perUnit })];
+  }
+  const read = list(held, `${kind} of ${what}`).map((part) =>
+    readRate(part, currency, what, leaves, depth + 1),
+  );
+  if (read.length === 0) {
+    throw new RangeError(`${kind} of ${what} is empty`);
+  }
+  return [
+    { kind, parts: read.map(([tree]) => tree) },
+    frozen({ [kind]: frozen(read.map(([, copy]) => copy)) }) as unknown as LevyRate,
+  ];
+}
+
+/** Whether a rate takes the greatest or least somewhere. */
+const picking = (tree: Tree): boolean =>
+  tree.kind !== 'leaf' && (tree.kind !== 'sum' || tree.parts.some(picking));
 
 /** A rounding with its defaults filled in, its step in units of 10^-scale of the rule's. */
 interface Step {
@@ -417,6 +514,14 @@ interface Compiled {
   readonly levies: readonly {
     readonly id: string;
     readonly rate: LevyRate;
+    readonly tree: Tree;
+    /** Of `tree`, in the order written. */
+    readonly leaves: readonly (Ratio | PerUnit)[];
+    /** The units the rate names, each once, in the order written. */
+    readonly units: readonly string[];
+    /** The other currencies of its perUnits, sorted. */
+    readonly currencies: readonly string[];
+    /** The percents added: what inclusive prices solve with. */
     readonly factor: Ratio;
     readonly base: readonly number[];
     readonly when: readonly ReturnType<typeof readCondition>[];
@@ -499,6 +604,29 @@ function present<T extends object>(source: { [K in keyof T]: T[K] | undefined })
   return frozen(Object.fromEntries(entries)) as T;
 }
 
+/** The units a rate names, each once, in the order written. */
+function unitsOf(tree: Tree, into = new Set<string>()): string[] {
+  if (tree.kind !== 'leaf') {
+    for (const part of tree.parts) {
+      unitsOf(part, into);
+    }
+  } else if (tree.unit !== undefined) {
+    into.add(tree.unit);
+  }
+  return [...into];
+}
+
+/** The percents among a rate's leaves, added. */
+function percents(leaves: readonly (Ratio | PerUnit)[]): Ratio {
+  let total = ratio(0n, 1n);
+  for (const leaf of leaves) {
+    if ('num' in leaf) {
+      total = ratio(total.num * leaf.den + leaf.num * total.den, total.den * leaf.den);
+    }
+  }
+  return total;
+}
+
 function compile(value: unknown): Compiled {
   const source = fields(value, 'the rule', [
     'id',
@@ -548,11 +676,12 @@ function compile(value: unknown): Compiled {
     if (rate === undefined) {
       throw new RangeError(`${what} has no rate`);
     }
-    const { percent } = fields(rate, 'a rate', ['percent']);
-    if (percent === undefined) {
-      throw new RangeError(`${what} has no rate`);
+    const leaves: (Ratio | PerUnit)[] = [];
+    const [tree, copy] = readRate(rate, currency, what, leaves, 1);
+    if (inclusive && picking(tree)) {
+      throw new RangeError(`${what} has a greatest or least, which inclusive prices don't allow`);
     }
-    const text = string(percent, 'rate.percent');
+    const perUnits = leaves.filter((leaf): leaf is PerUnit => 'currency' in leaf);
     const written = base === undefined ? undefined : nameList(base, 'base');
     const indexes = written ? positionsOf(written, positions, `base of ${what}`) : all;
     if (inclusive && !indexes.includes(0)) {
@@ -587,8 +716,14 @@ function compile(value: unknown): Compiled {
     positions.set(own, positions.size);
     return {
       id: own,
-      rate: frozen({ percent: text }),
-      factor: factor(text),
+      rate: copy,
+      tree,
+      leaves,
+      units: unitsOf(tree),
+      currencies: [...new Set(perUnits.map((leaf) => leaf.currency))]
+        .filter((other) => other !== currency)
+        .toSorted(),
+      factor: inclusive ? percents(leaves) : ratio(0n, 1n),
       base: indexes,
       written,
       replaced: replaced?.copy as Rounding | undefined,
@@ -689,6 +824,13 @@ interface Line {
   /** The positions of the levies the line names, in the rule's order. */
   readonly named: readonly number[];
   readonly consignment: string | undefined;
+  readonly quantities: ReadonlyMap<string, Quantity>;
+}
+
+/** `digits` × 10^-`scale`, with no trailing zero after the point. */
+interface Quantity {
+  readonly digits: bigint;
+  readonly scale: number;
 }
 
 /** A caller's rate, its codes and numbers read once. */
@@ -743,8 +885,62 @@ function givenAmount(value: unknown, what: string): Given {
   return { minor: toScaledUnits(fromMinor(minor, currency, scale)), currency, scale };
 }
 
+/** An object to read own keys of: a Map or a class instance would read as empty. */
+function plain(value: unknown, what: string): Values {
+  const values = object(value, what);
+  const prototype = Object.getPrototypeOf(values) as object | null;
+  if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
+    throw new TypeError(`${what} must be a plain object`);
+  }
+  return values;
+}
+
+/** A decimal string, or a `Fixed`, of which `value` and `scale` are read. */
+function readQuantity(value: unknown, what: string): Quantity {
+  let digits: bigint;
+  let scale: number;
+  if (typeof value === 'string') {
+    ({ digits, scale } = decimal(value));
+  } else {
+    // no `instanceof Fixed`: the class would come along with the entry
+    // `Object`: a number or null has neither, and gets the message below
+    const { value: held, scale: places } = Object(value) as Record<string, unknown>;
+    if (
+      !(typeof held === 'bigint' || Number.isSafeInteger(held)) ||
+      !(Number.isInteger(places) && (places as number) >= 0 && (places as number) <= 1000)
+    ) {
+      throw new TypeError(`${what} must be a decimal string or a Fixed`);
+    }
+    digits = BigInt(held as number | bigint);
+    scale = places as number;
+  }
+  while (scale > 0 && digits % 10n === 0n) {
+    digits /= 10n;
+    scale -= 1;
+  }
+  return { digits, scale };
+}
+
+function readQuantities(value: unknown, what: string): Map<string, Quantity> {
+  const quantities = new Map<string, Quantity>();
+  if (value !== undefined) {
+    const values = plain(value, what);
+    for (const unit of Object.keys(values)) {
+      const given = values[unit];
+      if (given === undefined) {
+        continue;
+      }
+      if (unit === '') {
+        throw new RangeError(`${what} has an empty unit`);
+      }
+      quantities.set(unit, readQuantity(given, `${quoted(unit)} of ${what}`));
+    }
+  }
+  return quantities;
+}
+
 /** An amount of the rule's currency in the rule's units. */
-function units({ minor, scale }: Given, what: string, rule: Compiled): bigint {
+function inRuleUnits({ minor, scale }: Given, what: string, rule: Compiled): bigint {
   const up = rule.scale - scale;
   const divisor = up < 0 ? pow10n(-up) : 1n;
   const result = up < 0 ? minor / divisor : minor * pow10n(up);
@@ -761,8 +957,8 @@ function readDocument(value: unknown, rule: Compiled) {
   const known = new Set(rule.amounts);
   const ids = new Set<string>();
   const read = list(lines, 'lines').map((item): Line => {
-    const source = fields(item, 'a line', ['id', 'amounts', 'levies', 'consignment']);
-    const { id, amounts, levies, consignment } = source;
+    const source = fields(item, 'a line', ['id', 'amounts', 'levies', 'consignment', 'quantity']);
+    const { id, amounts, levies, consignment, quantity } = source;
     const own = filled(id, 'a line id');
     if (ids.has(own)) {
       throw new RangeError(`Line ${quoted(own)} is there twice`);
@@ -772,12 +968,7 @@ function readDocument(value: unknown, rule: Compiled) {
     if (amounts === undefined || levies === undefined) {
       throw new RangeError(`${what} needs amounts and levies`);
     }
-    const values = object(amounts, `amounts of ${what}`);
-    // a Map or a class instance has no own keys to read: refuse it rather than find it empty
-    const prototype = Object.getPrototypeOf(values) as object | null;
-    if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
-      throw new TypeError(`amounts of ${what} must be a plain object`);
-    }
+    const values = plain(amounts, `amounts of ${what}`);
     const keys = new Set(Object.keys(values));
     for (const key of keys) {
       if (!known.has(key) && values[key] !== undefined) {
@@ -794,10 +985,11 @@ function readDocument(value: unknown, rule: Compiled) {
       const one = givenAmount(amount, name);
       given.push(one);
       // one in another currency is converted once every line is read
-      return one.currency === rule.currency ? units(one, name, rule) : 0n;
+      return one.currency === rule.currency ? inRuleUnits(one, name, rule) : 0n;
     });
     const group =
       consignment === undefined ? undefined : filled(consignment, `consignment of ${what}`);
+    const quantities = readQuantities(quantity, `quantity of ${what}`);
     const taken = new Set<number>();
     for (const levy of list(levies, `levies of ${what}`)) {
       const at = positions.get(string(levy, `a levy of ${what}`));
@@ -805,7 +997,13 @@ function readDocument(value: unknown, rule: Compiled) {
         throw new RangeError(`${what} names an unknown levy, or one twice`);
       }
       taken.add(at);
-      const { when, bounds } = rule.levies[at]!;
+      const { when, bounds, units: needed } = rule.levies[at]!;
+      const missing = needed.find((unit) => !quantities.has(unit));
+      if (missing !== undefined) {
+        throw new RangeError(
+          `${what} has no quantity in ${quoted(missing)}, which levy ${quoted(levy)} needs`,
+        );
+      }
       if (
         group === undefined &&
         (bounds?.per === 'consignment' || when.some(({ on }) => on === 'consignment'))
@@ -819,6 +1017,7 @@ function readDocument(value: unknown, rule: Compiled) {
       amounts: converted,
       named: [...taken].toSorted((first, second) => first - second),
       consignment: group,
+      quantities,
     };
   });
   return { lines: read, rateOf };
@@ -892,6 +1091,104 @@ function convertAmounts(lines: readonly Line[], rateOf: Rates, rule: Compiled): 
   return conversions;
 }
 
+/** A quantity left positive on a credit would charge a specific levy again. */
+function checkSigns(lines: readonly Line[], rule: Compiled): void {
+  for (const line of lines) {
+    const total = line.amounts.reduce((all, amount) => all + amount, 0n);
+    for (const levy of line.named) {
+      const { id, units: needed } = rule.levies[levy]!;
+      for (const unit of needed) {
+        if (line.quantities.get(unit)!.digits * total < 0n) {
+          throw new RangeError(
+            `Line ${quoted(line.id)}: its amounts and its quantity in ${quoted(unit)}, which ` +
+              `levy ${quoted(id)} needs, have opposite signs`,
+          );
+        }
+      }
+    }
+  }
+}
+
+/** A levy's percents and perUnits over one denominator, `den`, and the exchange rates used. */
+interface Parts {
+  /** Per leaf: of a base in units for a percent, of a quantity for a perUnit. */
+  readonly times: readonly bigint[];
+  readonly den: bigint;
+  readonly used: readonly Conversion[];
+}
+
+/** The least common multiple of two positive integers. */
+const lcm = (first: bigint, second: bigint): bigint => first * ratio(second, first).num;
+
+function partsOf(levy: number, rateOf: Rates, rule: Compiled): Parts {
+  const { id, leaves, currencies } = rule.levies[levy]!;
+  const pairs = new Map(currencies.map((from) => [from, rateOf(from, rule.currency)]));
+  // foreign amounts are converted exactly, and not rounded
+  const values = leaves.map((leaf) => {
+    if ('num' in leaf) {
+      return leaf;
+    }
+    const { num, den } = pairs.get(leaf.currency) ?? { num: 1n, den: 1n };
+    return ratio(leaf.digits * num * pow10n(rule.scale), pow10n(leaf.scale) * den);
+  });
+  const den = values.reduce((common, value) => lcm(common, value.den), 1n);
+  return {
+    times: values.map((value) => value.num * (den / value.den)),
+    den,
+    used: [...pairs.values()].map(({ rate }): Conversion =>
+      frozen({ what: 'perUnit', levy: id, rate }),
+    ),
+  };
+}
+
+/** The most decimals of a line's quantities in `units`. */
+const placesOf = (line: Line, units: readonly string[]): number =>
+  units.reduce((most, unit) => Math.max(most, line.quantities.get(unit)!.scale), 0);
+
+/**
+ * A rate on a line, times `den` × 10^`places`: `base` is given times 10^`places`. `picks` gets the
+ * choice of each greatest and least, those not chosen too.
+ */
+function evaluate(
+  tree: Tree,
+  times: readonly bigint[],
+  base: bigint,
+  line: Line,
+  places: number,
+  picks: number[],
+  levy: string,
+): bigint {
+  if (tree.kind === 'leaf') {
+    if (tree.unit === undefined) {
+      return base * times[tree.at]!;
+    }
+    const { digits, scale } = line.quantities.get(tree.unit)!;
+    return digits * pow10n(places - scale) * times[tree.at]!;
+  }
+  const { kind, parts } = tree;
+  const place = kind === 'sum' ? -1 : picks.push(0) - 1;
+  const values = parts.map((part) => evaluate(part, times, base, line, places, picks, levy));
+  if (kind === 'sum') {
+    return values.reduce((total, value) => total + value, 0n);
+  }
+  if (values.some((value) => value > 0n) && values.some((value) => value < 0n)) {
+    throw new RangeError(
+      `Line ${quoted(line.id)}: levy ${quoted(levy)} has a ${kind} of amounts of both signs`,
+    );
+  }
+  let chosen = 0;
+  values.forEach((value, index) => {
+    const best = values[chosen]!;
+    // one sign, so the magnitudes compare as the values times it
+    const more = (value < 0n ? -value : value) - (best < 0n ? -best : best);
+    if (kind === 'greatest' ? more > 0n : more < 0n) {
+      chosen = index;
+    }
+  });
+  picks[place] = chosen;
+  return values[chosen]!;
+}
+
 /** A levy on a line before it is written out: figures in units, `exact` is `top / bottom` units. */
 interface Figure {
   readonly levy: number;
@@ -906,6 +1203,7 @@ interface Figure {
   /** Whether every condition holds. */
   met: boolean;
   when: NonNullable<LevyCell['decided']['when']> | undefined;
+  picks: number[] | undefined;
   bound: 'min' | 'max' | undefined;
 }
 
@@ -931,6 +1229,7 @@ function emptyWorking(line: Line, net: bigint, at: number): Working {
     line: at,
     met: true,
     when: undefined,
+    picks: undefined,
     bound: undefined,
   }));
   return { figures, net, netTop: 0n, netBottom: 1n };
@@ -1133,13 +1432,16 @@ function applyBounds(
   const { per } = bounds!;
   const groups = per === 'line' ? figures.map((figure) => [figure]) : partitions(run, per, figures);
   for (const group of groups) {
-    // one levy's figures have one denominator
-    const { bottom } = group[0]!;
+    // one levy's denominators differ by the decimals of its quantities: each divides the largest
+    const bottom = group.reduce(
+      (most, figure) => (figure.bottom > most ? figure.bottom : most),
+      1n,
+    );
     let total = 0n;
     let above = false;
     let below = false;
-    for (const { top } of group) {
-      total += top;
+    for (const { top, bottom: own } of group) {
+      total += top * (bottom / own);
       above ||= top > 0n;
       below ||= top < 0n;
     }
@@ -1168,8 +1470,8 @@ function applyBounds(
         figure.top = figure.top < 0n ? -clamped : clamped;
         figure.bottom = 1n;
       } else {
-        // top / bottom × clamped / (magnitude / bottom)
-        figure.top *= clamped;
+        // top / its bottom × clamped / (magnitude / bottom)
+        figure.top *= (bottom / figure.bottom) * clamped;
         figure.bottom = magnitude;
       }
       figure.bound = hit;
@@ -1182,7 +1484,8 @@ function figureOut(run: Run, levy: number, figures: readonly Figure[]): void {
   if (figures.length === 0) {
     return;
   }
-  const { id, factor: rate, base, when, bounds } = run.rule.levies[levy]!;
+  const { id, tree, units: needed, base, when, bounds } = run.rule.levies[levy]!;
+  const { times, den, used } = partsOf(levy, run.rateOf, run.rule);
   const converted = bounds && convertBounds(run, levy);
   const thresholds = new Map<string, Pair>();
   // what each condition compared on a line, consignment or document
@@ -1207,8 +1510,17 @@ function figureOut(run: Run, levy: number, figures: readonly Figure[]): void {
       );
       figure.met = figure.when.every(({ met }) => met);
     }
-    figure.top = figure.met ? figure.base * rate.num : 0n;
-    figure.bottom = rate.den;
+    if (figure.met) {
+      const line = run.lines[figure.line]!;
+      const places = placesOf(line, needed);
+      const shift = pow10n(places);
+      const picks: number[] = [];
+      figure.top = evaluate(tree, times, figure.base * shift, line, places, picks, id);
+      figure.bottom = den * shift;
+      figure.picks = picks.length > 0 ? frozen(picks) : undefined;
+    } else {
+      figure.bottom = den;
+    }
   }
   // a bound counts as used if a cell that isn't zero is compared with it
   const compared = converted !== undefined && figures.some(({ top }) => top !== 0n);
@@ -1218,7 +1530,8 @@ function figureOut(run: Run, levy: number, figures: readonly Figure[]): void {
   run.used[levy] = [
     ...[...thresholds.values()]
       .toSorted((first, second) => (first.codes < second.codes ? -1 : 1))
-      .map(({ rate: used }): Conversion => frozen({ what: 'threshold', levy: id, rate: used })),
+      .map(({ rate }): Conversion => frozen({ what: 'threshold', levy: id, rate })),
+    ...used,
     ...(compared ? converted.entries : []),
   ];
 }
@@ -1302,9 +1615,9 @@ function exclusiveLines(lines: readonly Line[], rateOf: Rates, rule: Compiled) {
 }
 
 /**
- * For inclusive prices every levy is a multiple of the exact net. Over one denominator, `whole`,
- * the product of the percents' denominators, each multiple is an integer of `parts`, in the rule's
- * order; the net is `gross × whole / divisor` and a levy `gross × part / divisor`.
+ * For inclusive prices every levy is a multiple of the exact net, from its percents, plus a part
+ * from the line's quantities. Over one denominator, `whole`, the product of the percents'
+ * denominators, each multiple is an integer of `parts`, in the rule's order.
  */
 function multiples(named: readonly number[], rule: Compiled) {
   const whole = named.reduce((product, levy) => product * rule.levies[levy]!.factor.den, 1n);
@@ -1318,7 +1631,8 @@ function multiples(named: readonly number[], rule: Compiled) {
     divisor += part;
     return part;
   });
-  return { whole, parts, divisor };
+  const units = [...new Set(named.flatMap((levy) => rule.levies[levy]!.units))];
+  return { named, whole, parts, divisor, units };
 }
 
 type Multiples = ReturnType<typeof multiples>;
@@ -1329,20 +1643,63 @@ interface Group {
   readonly lines: [Line, Working][];
 }
 
-function inclusiveGroup({ shared, lines }: Group, rule: Compiled): void {
-  const { whole, parts, divisor } = shared;
+/**
+ * What each levy of a line has whatever the net: its own perUnits and its percents of earlier
+ * ones, as `fixed[i] / (whole × scale)`.
+ */
+function fixedParts(
+  line: Line,
+  { named, whole, units }: Multiples,
+  rates: readonly Parts[],
+  rule: Compiled,
+) {
+  const common = named.reduce((den, levy) => lcm(den, rates[levy]!.den), 1n);
+  const places = placesOf(line, units);
+  const values: (bigint | undefined)[] = [];
+  let total = 0n;
+  const fixed = named.map((levy) => {
+    const { id, factor: rate, base, tree } = rule.levies[levy]!;
+    const { times, den } = rates[levy]!;
+    // the percents of a base of nothing are nothing: what is left is the perUnits
+    const own = evaluate(tree, times, 0n, line, places, [], id);
+    const part = (sum(base, values) / rate.den) * rate.num + own * (common / den) * whole;
+    values[1 + levy] = part;
+    total += part;
+    return part;
+  });
+  return { fixed, total, scale: common * pow10n(places) };
+}
+
+function inclusiveGroup({ shared, lines }: Group, rates: readonly Parts[], rule: Compiled): void {
+  const { whole, parts, divisor, units } = shared;
   const { step, mode } = rule.rounding;
   const gross = lines.reduce((total, [line]) => total + line.amounts[0]!, 0n);
-  // line by line, then the rule's order
-  const figures = lines.flatMap(([line, working]) => {
+  // line by line, then the rule's order. A line's exact net is `top / (scale × divisor)`
+  const nets = lines.map(([line, working]) => {
+    const price = line.amounts[0]!;
+    const specific = units.length > 0 ? fixedParts(line, shared, rates, rule) : undefined;
+    const scale = specific?.scale ?? 1n;
+    const top = price * whole * scale - (specific?.total ?? 0n);
     working.figures.forEach((figure, index) => {
-      figure.top = line.amounts[0]! * parts[index]!;
-      figure.bottom = divisor;
+      if (specific === undefined) {
+        figure.top = price * parts[index]!;
+        figure.bottom = divisor;
+      } else {
+        figure.top = parts[index]! * top + specific.fixed[index]! * divisor;
+        figure.bottom = whole * divisor * scale;
+      }
     });
-    return working.figures;
+    return { top, scale };
   });
-  roundTogether(figures, rule.rounding, gross - toStep(gross * whole, divisor, step, mode));
-  for (const [line, working] of lines) {
+  // the scales differ by the decimals of the quantities: each divides the largest
+  const most = nets.reduce((largest, { scale }) => (scale > largest ? scale : largest), 1n);
+  const net = nets.reduce((total, { top, scale }) => total + top * (most / scale), 0n);
+  roundTogether(
+    lines.flatMap(([, working]) => working.figures),
+    rule.rounding,
+    gross - toStep(net, most * divisor, step, mode),
+  );
+  lines.forEach(([, working], at) => {
     for (const figure of working.figures) {
       working.net -= figure.amount;
       figure.values[1 + figure.levy] = figure.amount;
@@ -1351,16 +1708,26 @@ function inclusiveGroup({ shared, lines }: Group, rule: Compiled): void {
       figure.values[0] = working.net;
       figure.base = sum(rule.levies[figure.levy]!.base, figure.values);
     }
-    working.netTop = line.amounts[0]! * whole - working.net * divisor;
-    working.netBottom = divisor;
-  }
+    const { top, scale } = nets[at]!;
+    working.netTop = top - working.net * divisor * scale;
+    working.netBottom = divisor * scale;
+  });
 }
 
-function inclusiveLines(lines: readonly Line[], rule: Compiled): Working[] {
+function inclusiveLines(lines: readonly Line[], rateOf: Rates, rule: Compiled) {
+  // every exchange rate needed and every divisor is checked before anything is rounded
+  const named = new Set(lines.flatMap((line) => line.named));
+  const rates: Parts[] = [];
+  const used = rule.levies.flatMap((_, levy) => {
+    if (!named.has(levy)) {
+      return [];
+    }
+    rates[levy] = partsOf(levy, rateOf, rule);
+    return rates[levy].used;
+  });
   // lines that name the same levies share their multiples, and unless rounded per line a group
   const sets = new Map<string, Multiples>();
   const groups = new Map<Multiples | Line, Group>();
-  // every divisor is checked before anything is rounded
   const working = lines.map((line, index) => {
     // by the levies' places in the rule: an id may hold any separator
     const key = line.named.join();
@@ -1387,9 +1754,9 @@ function inclusiveLines(lines: readonly Line[], rule: Compiled): Working[] {
     return own;
   });
   for (const group of groups.values()) {
-    inclusiveGroup(group, rule);
+    inclusiveGroup(group, rates, rule);
   }
-  return working;
+  return { working, used };
 }
 
 /** The sum of at least one value, added in pairs so that large denominators meet as late as can be. */
@@ -1416,6 +1783,7 @@ export function assess(rule: LevyRule, document: LevyDocument): Assessment {
   const { currency, scale } = compiled;
   const { lines, rateOf } = readDocument(document, compiled);
   const conversions = convertAmounts(lines, rateOf, compiled);
+  checkSigns(lines, compiled);
   const unit = pow10n(scale);
   const money = (amount: bigint): Money => frozen(fromMinor(amount, currency, scale));
   // top / bottom units, as an exact amount of major units
@@ -1444,19 +1812,15 @@ export function assess(rule: LevyRule, document: LevyDocument): Assessment {
     only: LevyTotal | undefined;
   }
   const totals = compiled.levies.map((): Total | undefined => undefined);
-  let working: Working[];
-  if (compiled.inclusive) {
-    working = inclusiveLines(lines, compiled);
-  } else {
-    const figured = exclusiveLines(lines, rateOf, compiled);
-    working = figured.working;
-    conversions.push(...figured.used);
-  }
+  const { working, used } = compiled.inclusive
+    ? inclusiveLines(lines, rateOf, compiled)
+    : exclusiveLines(lines, rateOf, compiled);
+  conversions.push(...used);
   let net = 0n;
   let gross = 0n;
   const written = working.map((figured, index) => {
     const cells = figured.figures.map((figure): LevyCell => {
-      const { levy, base, top, bottom, amount, met, when, bound } = figure;
+      const { levy, base, top, bottom, amount, met, when, picks, bound } = figure;
       const value = exact(top, bottom);
       const residual = exact(top - amount * bottom, bottom);
       const one = cell(levy, base, value, amount, residual);
@@ -1472,10 +1836,20 @@ export function assess(rule: LevyRule, document: LevyDocument): Assessment {
         total.only = undefined;
       }
       const decided =
-        when === undefined && bound === undefined
+        when === undefined && picks === undefined && bound === undefined
           ? nothing
-          : present<LevyCell['decided']>({ when, bound });
-      return frozen({ ...one, decided });
+          : present<LevyCell['decided']>({ when, picks, bound });
+      const { units: needed } = compiled.levies[levy]!;
+      if (needed.length === 0 || !met) {
+        return frozen({ ...one, decided });
+      }
+      const quantities = Object.fromEntries(
+        needed.map((asked) => {
+          const { digits, scale: places } = lines[index]!.quantities.get(asked)!;
+          return [asked, formatScaled(digits, places)];
+        }),
+      );
+      return frozen({ ...one, quantities: frozen(quantities), decided });
     });
     const lineGross = figured.figures.reduce((total, { amount }) => total + amount, figured.net);
     net += figured.net;

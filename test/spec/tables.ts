@@ -1301,6 +1301,7 @@ function assessmentJSON(assessment: Assessment) {
   });
   const cell = (one: LevyCell) => ({
     ...total(one),
+    ...(one.quantities === undefined ? {} : { quantities: one.quantities }),
     decided: {
       ...(one.decided.when === undefined
         ? {}
@@ -1310,12 +1311,13 @@ function assessmentJSON(assessment: Assessment) {
               compared: { amount: levyExact(compared), currency: compared.currency },
             })),
           }),
+      ...(one.decided.picks === undefined ? {} : { picks: one.decided.picks }),
       ...(one.decided.bound === undefined ? {} : { bound: one.decided.bound }),
     },
   });
   const conversion = (one: Conversion) => {
     const rate = { from: one.rate.from, to: one.rate.to };
-    return one.what === 'threshold'
+    return one.what === 'threshold' || one.what === 'perUnit'
       ? { ...one, rate }
       : {
           ...one,

@@ -1,6 +1,6 @@
 # Taxes and duties: design of `@ducatjs/money/levies`
 
-Status: a design (ducat-eg3.1), built in steps. **Built (ducat-eg3.2, eg3.3, eg3.5):** `levyRule` and `assess` with percent rates, `base`, both price kinds, rounding per line, rate and document, a levy's own rounding, cash rounding of the total, conditions, bounds, consignments and amounts in other currencies: [the reference page](../reference/levies.md). **Everything else here is not built yet**, and `levyRule` or `assess` refuses it by name until [its bead](#build-order-and-changes-to-the-beads). The blocks that run are checked by CI; the others are declarations or sketches, marked so that the doctests skip them.
+Status: a design (ducat-eg3.1), built in steps. **Built (ducat-eg3.2 to .5):** `levyRule` and `assess` with every rate kind, `base`, both price kinds, rounding per line, rate and document, a levy's own rounding, cash rounding of the total, conditions, bounds, consignments and amounts in other currencies: [the reference page](../reference/levies.md). **What else is here is not built yet**: the [later beads](#build-order-and-changes-to-the-beads), of which eg3.6 is deferred. The blocks that run are checked by CI; the others are declarations or sketches, marked so that the doctests skip them.
 
 ducat does the arithmetic of taxes and duties exactly, with rules the caller supplies. It ships no tax or duty rates, tariff schedules, thresholds or product classifications: they change often, differ by goods and place, and a stale copy gives a wrong amount without an error ([what ducat does ship](decisions.md)). Finding which rate applies to which goods is the caller's job. Every rate in this document is an illustration.
 
@@ -15,9 +15,6 @@ Refused: `charges` (the name in the request). To a payment processor, which duca
 ```ts
 levyRule(json: unknown): LevyRule; // validates once; throws RangeError or TypeError
 assess(rule: LevyRule, document: LevyDocument): Assessment;
-assessmentToJSON(a: Assessment): AssessmentJSON;
-assessmentFromJSON(json: unknown): Assessment; // re-checks the identities
-formatAssessment(a: Assessment): string; // for debugging; the text is not stable
 ```
 
 ## The rule
@@ -74,6 +71,8 @@ interface Bound {
 
 The `amount` of a condition or a bound is a decimal string as `percent`'s are (no ratio), zero or more, at any number of decimals; a negative one is a `RangeError`. A condition's `currency` must be given and a bound's may be left out, which means the rule's currency; a given one must be one ducat knows. A bound in the rule's currency must be a multiple of the levy's step (`RangeError`). A `min` above its `max` is a `RangeError`: from `levyRule` if both are in one currency, else from `assess`, once both are converted. `levyRule` needs no exchange rate and says nothing about amounts in other currencies.
 
+A **rate** is an object with exactly one of the five fields (two are a `TypeError`, none, as in `{}`, is a missing rate: a `RangeError`). `sum` adds its rates; `greatest` and `least` take one of them, [by magnitude](#conditions-bounds-and-rates-per-unit). A list holds at least one rate (empty: `RangeError`), and one is enough. Rates nest at most **10 deep**, the levy's `rate` being the first (`RangeError`), so that no rule can exhaust the stack. Every `percent` in a rate is of the levy's one `base`. In `perUnit`, `amount` is a decimal string of either sign with any number of decimals (no ratio), `unit` a string that isn't empty, compared exactly (nothing is trimmed, and no unit is converted), and `currency`, which may be left out for the rule's, one ducat knows. `amount` and `unit` are required.
+
 In `rounding` and in a levy's own, `level` is required; `payable` has no `level`, and `{}` is a valid one.
 
 **Reading** follows [the ledger's rules](ledger-design.md). `levyRule` takes the parsed JSON value, not a string of it. An unknown field is any enumerable name, own or inherited, that the format doesn't have, except one only inherited from `Object.prototype`; `undefined` counts as absent; each value is read once. The result is a copy of what was written (defaults are not filled in), frozen at every depth, and `JSON.stringify` of it reads back as an equal rule. `assess` validates the rule it is given in the same way, so a hand-built one is checked or refused.
@@ -104,6 +103,8 @@ interface LevyDocument {
 ```
 
 **Each line names its levies.** A document with lines at two rates lists two levies in one rule, and each line names one. `levies` is required: `[]` means no cells, and the line's amounts still count in the net. A missing list, an unknown id, or a levy or line id given twice is a `RangeError`. The rule's order, not the line's, is the order of calculation and of cells. A document with no lines is valid: `net` and `gross` are zero and `totals` is empty. An empty line id is a `RangeError`, and so is an empty `consignment`. A line without a `consignment` belongs to none.
+
+**`quantity`** gives the line's quantity per unit, for the levies that have a `perUnit` rate. A value is a decimal string as `percent`'s are (no ratio) or a `Fixed`, of which only `value` (a safe integer or a bigint) and `scale` (an integer, 0 to 1000) are read, so that the class isn't loaded; any other value, a number or a `Money` among them, is a `TypeError`. `quantity` is a plain object as `amounts` is, its units are its own enumerable string keys, each value is read once and checked whether or not a levy uses the unit, and `undefined` is absent. Units that no levy uses are allowed; an empty unit is a `RangeError`. A line that names a levy must give **every unit its rate names**, in whatever branch (`RangeError` naming the line, the levy and the unit), whether or not the levy's conditions hold.
 
 **`rates`** lists exchange rates: each is a `Rate`, of which only `from` and `to` (strings) and `ratio.num` and `ratio.den` (positive bigints) are checked (`TypeError` otherwise; the `Rate`s of `/convert` are the ones meant), and a rate from a currency to itself, or two for the same pair, equal or unused ones too, are a `RangeError`. A rate nobody needs is allowed (pass the day's table) and isn't listed in the result. Its `from`, `to` and `ratio` are read once, before the calculation, and nothing else of it: which rate applies on which day is the caller's to say.
 
@@ -167,7 +168,7 @@ interface LevyCell {
   exact: ExactMoney;
   amount: Money;
   residual: ExactMoney;
-  quantities?: Record<string, string>; // unit → the quantity a perUnit rate used, as a decimal
+  quantities?: Record<string, string>; // unit → the line's quantity, for the units the rate names
   decided: {
     when?: { met: boolean; compared: ExactMoney }[];
     picks?: number[];
@@ -176,15 +177,16 @@ interface LevyCell {
 }
 ```
 
-- **`base`** is the sum of the breakdown's figures that the levy's `base` names: the line's amounts after step 1 below (for inclusive prices the line's `net`, its gross less its cells) and the rounded earlier levies. For inclusive prices `exact` comes from the exact net, so it can't be recomputed from `base`. A cell whose condition failed shows its base and a zero amount; `totals.base` leaves it out, so a taxable amount holds only what was taxed.
-- **`conversions`** is always there, empty if nothing was converted: first the amounts of step 1 (by line, then `amounts` order; a zero too), then, levy by levy in rule order, its `threshold` rates, `perUnit` rates and bounds (`min` first). Each is listed once per levy, and the rates of one kind sorted by the two currency codes, `from` first. A levy no line names has none. A bound is listed if a cell that wasn't zero before it was compared with it. In an `amount` or `bound` entry, `from` is the amount before conversion (a bound's at the decimals written, or its currency's exponent if that is more), `amount` the converted and rounded one, and `residual` the exact converted value less it. `rate` is the `Rate` object the caller gave, so that its audit chain stays with it: the one thing in a result that is not a frozen copy.
-- **`decided`** is on every cell, `{}` if nothing was decided, and never on a total. `when` is there if the levy has conditions: `met` and `compared`, the signed sum a condition compared, in the threshold's currency, one per condition in the order of `when`. Every condition is evaluated even after one has failed, so a missing rate is always an error. `bound` is there only if a bound changed the value: a value already equal to it isn't recorded. `picks` has the chosen index of each `greatest` and `least` in the rate, in the order they are written (an outer one before those inside it); a tie takes the first.
+- **`base`** is the sum of the breakdown's figures that the levy's `base` names: the line's amounts after step 1 below (for inclusive prices the line's `net`, its gross less its cells) and the rounded earlier levies. It is what the rate's `percent`s are of; a `perUnit` takes the line's quantity instead. For inclusive prices `exact` comes from the exact net, so it can't be recomputed from `base`. A cell whose condition failed shows its base and a zero amount; `totals.base` leaves it out, so a taxable amount holds only what was taxed.
+- **`quantities`** is on a cell whose rate has a `perUnit` and whose conditions hold, never on a total (adding up the lines' quantities is the caller's): each unit the rate names once, in the order it first appears in the rate, branches that weren't picked included, as the shortest decimal (`'12.5'` for `'12.50'`, `'0'` for `'-0'`). JavaScript puts keys that are array indices (`'20'`) before the others.
+- **`conversions`** is always there, empty if nothing was converted: first the amounts of step 1 (by line, then `amounts` order; a zero too), then, levy by levy in rule order, its `threshold` rates, `perUnit` rates and bounds (`min` first). Each is listed once per levy, and the rates of one kind sorted by the two currency codes, `from` first. A levy no line names has none. A `perUnit` rate in another currency is listed for each pair, whether or not the levy's conditions hold anywhere. A bound is listed if a cell that wasn't zero before it was compared with it. In an `amount` or `bound` entry, `from` is the amount before conversion (a bound's at the decimals written, or its currency's exponent if that is more), `amount` the converted and rounded one, and `residual` the exact converted value less it. `rate` is the `Rate` object the caller gave, so that its audit chain stays with it: the one thing in a result that is not a frozen copy.
+- **`decided`** is on every cell, `{}` if nothing was decided, and never on a total. `when` is there if the levy has conditions: `met` and `compared`, the signed sum a condition compared, in the threshold's currency, one per condition in the order of `when`. Every condition is evaluated even after one has failed, so a missing rate is always an error. `bound` is there only if a bound changed the value: a value already equal to it isn't recorded. `picks` is there if the rate has a `greatest` or a `least` and the conditions hold: the chosen index of **each** of them, those in a branch that wasn't picked too, in the order they are written (an outer one before those inside it); a tie takes the first.
 - **Every `Money` of a result but `adjustment`, `payable` and a conversion's `from` has the scale of the rule's rounding** (`scale`, else the currency's exponent), a zero too, so a levy rounded to whole euros reads 12.00. A cell and a total carry the rate as the rule wrote it.
 - **The result is frozen at every depth**, its `Money` and `ExactMoney` too, and shares nothing with the document, except for each `rate` in `conversions`: the caller's own object, neither copied nor frozen; the caller's `Money` stays unfrozen.
-- **`totals`** has no entry for a levy that no line names, and one at zero for a levy named only on lines of zero.
+- **`totals`** has no entry for a levy that no line names, and has one for every levy a line names, even if all its cells are zero.
 - **The residual is `exact − rounded`** everywhere, as in `roundWithResidual`, and a levy's cell residuals add up to its total's.
 - **Cash rounding is not in the gross.** `net + Σ levies = gross`, and `gross + adjustment = payable`, and `gross` never changes; a rule without `payable` leaves `adjustment` zero and `payable` equal to `gross` ([cash rounding](#cash-rounding)). Refused: rounding the gross to cash, which would no longer be the taxed total.
-- **JSON:** `Money` as its own `{ amount, currency }`, rates as `RateJSON`, and each exact value as a `"num/den"` string of major units in the rule's currency (`compared` as `{ amount, currency }`). `ExactMoney.toJSON` throws on purpose, so the engine writes these itself. Refused: rounded decimals for residuals, which would not round-trip.
+- **A JSON form of results and `formatAssessment` are deferred** (ducat-eg3.6): there is none, and no format is promised. `ExactMoney.toJSON` throws on purpose.
 
 ## Calculation and rounding points
 
@@ -193,8 +195,8 @@ The **step** is `increment × 10^-scale`. Line amounts in the rule's currency mu
 For exclusive prices:
 
 1. Convert each foreign amount into the rule's currency with the document's rate, round it once to the rule's step with the rule's mode (`unnecessary` applies to it), and record it in `conversions`.
-2. Take the levies in the rule's order, those at level `document` last. **Each is wholly rounded before the next starts**: compute its exact value per line (conditions, rate, bounds), then round at its level. The levies at level `document` are rounded together, after all others and whatever their place in the rule; their `base` may name earlier levies of the other levels. Cells and totals stay in the rule's order.
-3. A later `base` uses the **rounded** earlier amounts, so anyone can reproduce it from the breakdown. Refused: the exact amounts (import VAT on 103.776 of duty that is billed as 103.78). Whether a customs authority requires them is to check before ducat-eg3.4; the format would then gain `base: [{ id, exact: true }]`.
+2. Take the levies in the rule's order, those at level `document` last. **Each is wholly rounded before the next starts**: compute its exact value per line (conditions, then, where they hold, the rate, then bounds), then round at its level. The levies at level `document` are rounded together, after all others and whatever their place in the rule; their `base` may name earlier levies of the other levels. Cells and totals stay in the rule's order.
+3. A later `base` uses the **rounded** earlier amounts, so anyone can reproduce it from the breakdown. Refused: the exact amounts (import VAT on 103.776 of duty that is billed as 103.78). There is no way to ask for them: no authority's text could be opened to say whether one requires them, so the caller has to check that; the format could gain `base: [{ id, exact: true }]`.
 4. Net, totals and gross are sums of rounded figures: a line's `net` is the sum of all its amounts, its `gross` that plus its cells. The cash rounding comes last.
 
 The three levels:
@@ -210,16 +212,18 @@ A levy's own `rounding` replaces the rule's **as a whole**, so duty can be round
 Round each exact amount of a group to the step with `halfExpand`. Let `T` be the exact sum rounded once with the levy's mode (for inclusive prices `T` is instead [gross less net](#tax-inclusive-prices)), and `D = T − Σ rounded`. Add one step, with the sign of `D`, to the `|D|/step` cells with the largest `(exact − rounded)` in that sign; ties go in line order, then the rule's order of the levies (so reordering tied lines moves a step). A cell whose exact amount is a step multiple, zero included, has no error and never receives a step. `unnecessary` checks the sum only, at every level: at `rate` and `document` it doesn't throw for cells that merely share an exact sum.
 
 - The cells sum to `T`, and each is less than one step from its exact value.
-- Negating every input negates every output, so a full credit note cancels its invoice line by line.
+- Negating every amount and quantity of a document negates every amount of the result, so a full credit note cancels its invoice line by line.
 - There are always enough candidates: each cell's error is at most half a step and `T` is less than a step from the exact sum (with either kind of price), so `D` never exceeds the number of cells with an error in its direction.
 
 A script over 200,000 random cases (scales 0, 2 and 4, increments 1, 5 and 25, the five modes that round) had no failure. Refused: `allocate()`, which splits one total by non-negative weights and cannot take a mix of positive and negative exact amounts; and "floor, then hand units to the largest remainders", which does not mirror on ties.
 
 ### Tax-inclusive prices
 
-The line amount is the gross, and the rule has one amount name. An amount in another currency is converted and rounded first, as in step 1 above, and that is the gross. Every levy is linear in the net, compounded ones included: in rule order each is `a × net + b`, with `a` and `b` taken through its `base`. So the exact net is `(gross − Σ b) / (1 + Σ a)` (a `RangeError` if the divisor is zero or less). Every levy's `base` must include the amount; here it stands for the net. A `base` without it, like a second amount name, is a `RangeError` from `levyRule`; the divisor depends on the levies a line names, so `assess` throws that one, naming the line, for every line before anything is rounded. All cells come from the exact net, and a later levy's `exact` from the exact earlier ones (the rounded ones are only in its `base`). Lines with the same set of levies, in whatever order they name them, form a group (of one line at level `line`; at `rate` and `document`, all such lines, so the two levels give the same result). The set is that of the levies' places in the rule, not of joined ids, which an id holding the separator could confuse. For each group, the group's net is the exact nets' sum rounded once with the rule's mode (`unnecessary` applies to it), its tax is gross minus net, and the spread divides that tax over the group's cells, `T` being that tax: not the exact tax rounded with the mode, which differs under `expand`, `trunc` and a tie. A line that names no levy has its amount as net and gross, with nothing to round. `netResidual` is the line's exact net less its net.
+The line amount is the gross, and the rule has one amount name. An amount in another currency is converted and rounded first, as in step 1 above, and that is the gross. Every levy is linear in the net, compounded ones included: in rule order each is `a × net + b`, with `a` (from the `percent`s of its rate) and `b` (from its `perUnit`s and the line's quantities) taken through its `base`. So the exact net is `(gross − Σ b) / (1 + Σ a)` (a `RangeError` if the divisor is zero or less). Every levy's `base` must include the amount; here it stands for the net. A `base` without it, like a second amount name, is a `RangeError` from `levyRule`; the divisor depends on the levies a line names, so `assess` throws that one, naming the line, for every line before anything is rounded. All cells come from the exact net, and a later levy's `exact` from the exact earlier ones (the rounded ones are only in its `base`). Lines with the same set of levies, in whatever order they name them, form a group (of one line at level `line`; at `rate` and `document`, all such lines, so the two levels give the same result). The set is that of the levies' places in the rule, not of joined ids, which an id holding the separator could confuse. For each group, the group's net is the exact nets' sum rounded once with the rule's mode (`unnecessary` applies to it), its tax is gross minus net, and the spread divides that tax over the group's cells, `T` being that tax: not the exact tax rounded with the mode, which differs under `expand`, `trunc` and a tie. A line that names no levy has its amount as net and gross, with nothing to round. `netResidual` is the line's exact net less its net.
 
-Each line's net is its gross less its cells and each levy's total is the sum of its cells, so lines and totals both reconcile. In a group with several levies only the net and the tax as a whole are rounded once; one levy's total may be more than a step from exact. With one levy on one line this is exactly `extractTax`. With several levies a line's net can be more than a step from exact; the levies can't.
+With a `perUnit` rate the net needn't have the sign of the price: free goods that bear a duty have a price of 0.00 and a net below zero, which is what the seller bears. No sign of `gross − Σ b` is refused.
+
+Each line's net is its gross less its cells and each levy's total is the sum of its cells, so lines and totals both reconcile. In a group with several levies only the net and the tax as a whole are rounded once; one levy's total may be more than a step from exact. With one `percent` levy on one line this is exactly `extractTax`. With several levies a line's net can be more than a step from exact; the levies can't.
 
 Refused with inclusive prices: `when`, `min`, `max`, `greatest`, `least` and a levy's own `rounding`. They make the net a case distinction or ambiguous. Refused too: solving for the net iteratively.
 
@@ -233,22 +237,24 @@ Refused with inclusive prices: `when`, `min`, `max`, `greatest`, `least` and a l
 - A line that names a levy with a condition or bound per consignment must have a `consignment` (`RangeError`). Taking it alone, or with the other untagged lines, would settle a de minimis question silently.
 - **`min` and `max`** apply to the exact amount, before rounding: a non-zero `x` becomes `sign(x) × clamp(|x|)`; zero stays zero. `exact` is the value after the bound. A bound is a multiple of the levy's step, so no rounding can then cross it: one in another currency is converted and rounded once to the levy's step with the levy's mode, for each levy a line names, whether or not a cell comes to be compared with it (so `unnecessary` can throw, and a `min` above its `max` is found). For a consignment or document bound, the group is the levy's cells in that consignment or in the document whose conditions hold: their exact sum is clamped, shared pro rata of the exact amounts, and the group is rounded once and spread. The levy needs level `rate`, which here means once per consignment or document; any other level is a `RangeError` from `levyRule`. Cells of opposite signs in a group are a `RangeError` naming the levy; zero cells stay zero. `decided.bound` is then on every cell of the group that wasn't zero. Refused: rounding such a levy per line, which takes a minimum of 10.00 over three equal lines to 3 × 3.33 = 9.99.
 - A levy rounded per **document** may have conditions and a bound per line. Its conditions, like its `base`, may name earlier levies of the other levels only.
-- **`perUnit`** multiplies the line's quantity in the same unit; a missing unit is a `RangeError` (no unit conversion). A credit note's quantities are negative (`{ kg: '-12.5' }`), like its amounts. On a line with such a levy, a quantity and a sum of the line's amounts of opposite signs are a `RangeError`: a quantity left positive on a credit would charge the duty again. `greatest` and `least` compare magnitudes; candidates of opposite signs are a `RangeError`.
-- **Another currency**, of a line amount, threshold, bound or specific rate, needs the document's rate for that direction. A missing pair is a `RangeError` that names it, also when the amount to convert is zero; ducat does not invert or chain rates. A threshold or bound needs its rate only if some line names the levy. A condition whose `of` names a levy needs the rate from the rule's currency to the threshold's, if they differ, whether or not a line in its scope names that levy.
+- **`perUnit`** is its amount times the line's quantity in the same unit, exact; a missing unit is a `RangeError` (no unit conversion). An amount in another currency is converted exactly with the document's rate and not rounded. A credit note's quantities are negative (`{ kg: '-12.5' }`), like its amounts. On every line that names such a levy, whatever its conditions say, **each quantity its rate names and the sum of all the line's amounts** (after step 1) must not have opposite signs (`RangeError`): a quantity left positive on a credit would charge the duty again. Zero on either side passes, so free goods still bear a specific duty.
+- **`greatest` and `least`** compare magnitudes, and a tie takes the first. Candidates of opposite signs are a `RangeError` naming the line and the levy, in a branch that isn't picked too; zero goes with either sign, so `least` with a zero candidate is zero. Candidates are compared exact, before any bound or rounding.
+- The rate is worked out before `min` and `max`, which apply to what it gives, whatever its kind; so do `when`, every level and a levy's own rounding.
+- **Another currency**, of a line amount, threshold, bound or specific rate, needs the document's rate for that direction. A missing pair is a `RangeError` that names it, also when the amount to convert is zero; ducat does not invert or chain rates. A threshold, bound or specific rate needs its rate only if some line names the levy (and `assess` doesn't find a `min` above its `max` for a levy that none names). A condition whose `of` names a levy needs the rate from the rule's currency to the threshold's, if they differ, whether or not a line in its scope names that levy.
 
 A discount on the whole document is the caller's: spread it over the line amounts with `allocate`, or give it a negative line of its own with its own levies, as EN 16931 gives a document allowance its own category.
 
 ## What it uses and what those parts lack
 
-| Part                            | Used for                                                  | What it lacks                                         |
-| ------------------------------- | --------------------------------------------------------- | ----------------------------------------------------- |
-| `ExactMoney` (`/exact`)         | every exact amount; `roundWithResidual`                   | a JSON form, deliberately                             |
-| `roundingPolicy` (`/policy`)    | not called; its limits on `scale` and `increment` apply   | a policy rounds `Money`, and the engine rounds ratios |
-| `Rate` (`/convert`)             | its `from`, `to` and `ratio`; the class isn't loaded      | nothing                                               |
-| `Fixed` (`/fixed`)              | accepted for quantities                                   | nothing                                               |
-| `cashRule` (`/cash`)            | not called; the caller fills `payable` from it            | it can't know whether a sale is paid in cash          |
-| `addTax`, `extractTax` (`/tax`) | not called; one levy at level `line` must agree with them | one rate, one amount, no residual                     |
-| `allocate` (`/allocate`)        | the caller's document discounts                           | mixed signs, see above                                |
+| Part                            | Used for                                                            | What it lacks                                         |
+| ------------------------------- | ------------------------------------------------------------------- | ----------------------------------------------------- |
+| `ExactMoney` (`/exact`)         | every exact amount; `roundWithResidual`                             | a JSON form, deliberately                             |
+| `roundingPolicy` (`/policy`)    | not called; its limits on `scale` and `increment` apply             | a policy rounds `Money`, and the engine rounds ratios |
+| `Rate` (`/convert`)             | its `from`, `to` and `ratio`; the class isn't loaded                | nothing                                               |
+| `Fixed` (`/fixed`)              | accepted for quantities                                             | nothing                                               |
+| `cashRule` (`/cash`)            | not called; the caller fills `payable` from it                      | it can't know whether a sale is paid in cash          |
+| `addTax`, `extractTax` (`/tax`) | not called; one `percent` levy at level `line` must agree with them | one rate, one amount, no residual                     |
+| `allocate` (`/allocate`)        | the caller's document discounts                                     | mixed signs, see above                                |
 
 `payable` takes `cashRule`'s step, `{ increment: rule.increment, mode: rule.rounding ?? 'halfExpand' }`, as `cashPolicy` does; the engine accepts both tie rules in the table (`halfExpand`, and `halfTrunc` for RSD). It doesn't look the rule up: only the caller knows that the sale is paid in cash, in which country, and whether an unverified rule will do.
 
@@ -408,9 +414,11 @@ const vat = exact(cif.add(duty)).percentage('20').round(); // → 231.55 EUR
 cif.add(duty).add(vat); // → 1389.31 EUR
 ```
 
-<!-- doctest: skip (not built) -->
-
 ```ts
+import { money } from '@ducatjs/money';
+import { exchangeRate } from '@ducatjs/money/convert';
+import { assess, levyRule } from '@ducatjs/money/levies';
+
 const rule = levyRule({
   currency: 'EUR',
   prices: 'exclusive',
@@ -425,7 +433,28 @@ const rule = levyRule({
   ],
   rounding: { level: 'line' },
 });
-// duty 120.00 (decided.picks [1], quantities { kg: '60' }), vat 231.55, gross 1389.31; three conversions
+const result = assess(rule, {
+  lines: [
+    {
+      id: '1',
+      amounts: {
+        goods: money('1000', 'USD'),
+        freight: money('120', 'USD'),
+        insurance: money('8', 'USD'),
+      },
+      quantity: { kg: '60' },
+      levies: ['duty', 'vat'],
+    },
+  ],
+  rates: [exchangeRate('USD', 'EUR', '0.92', { asOf: '2026-12-01' })],
+});
+const [duty, vat] = result.lines[0]!.levies;
+duty!.amount; // → 120.00 EUR
+duty!.decided.picks; // → [1]
+duty!.quantities; // → { kg: '60' }
+vat!.amount; // → 231.55 EUR
+result.gross; // → 1389.31 EUR
+result.conversions.length; // → 3
 ```
 
 | Item                                | Covered                                                                                      |
@@ -491,24 +520,13 @@ A partial refund must negate lines of the original result. Re-assessing the retu
 
 ### ducat-eg3.6: breakdown and posting (#153)
 
-The result and its JSON are above; the ledger example is the CHF one. In sketch:
-
-<!-- doctest: skip (not built) -->
-
-```ts
-const result = assess(rule, document);
-const json = JSON.stringify(assessmentToJSON(result));
-assessmentFromJSON(JSON.parse(json)); // equal to result
-console.log(formatAssessment(result));
-```
+**Deferred**: saving a result as JSON and `formatAssessment`. What the rest of the bead asked for is already in the result:
 
 | Item                                                          | Covered                                                                                     |
 | ------------------------------------------------------------- | ------------------------------------------------------------------------------------------- |
 | per line and component: basis, rate, exact, rounded, residual | `LevyCell`; the basis of a `perUnit` rate is `quantities`                                   |
 | totals per component and per rate                             | `totals`: one id is one rate, each total carries it; merging equal percents is the caller's |
-| JSON round-trips exactly                                      | yes                                                                                         |
 | balanced ledger transaction on #79 and #88                    | **left out** until ducat-523.11; the result holds what it needs                             |
-| human-readable summary                                        | `formatAssessment`                                                                          |
 
 ### ducat-eg3.7: EN 16931 (#159)
 
@@ -606,17 +624,17 @@ Read from the npm packages named; nothing else is claimed about these products.
 ## Proofs, tests, size and Rust
 
 - **Lean**, on integers over a common denominator: the spread sums to `T`, stays within one step, has enough candidates and mirrors; for each level, `net + Σ = gross`.
-- **Property tests**: the identities for any valid rule and mode; mirroring of a whole `assess`; JSON round-trip; residuals adding up; bounds holding after rounding; agreement with `addTax` and `extractTax`; step multiples.
+- **Property tests**: the identities for any valid rule and mode; mirroring of a whole `assess`; residuals adding up; bounds holding after rounding; agreement of one `percent` levy with `addTax` and `extractTax`; step multiples.
 - **Fixtures**: the examples above, then authorities' worked examples and the CEN files once checked. CEN's artefacts are under the EUPL 1.2 (see the last section).
-- **Size**, gzipped over the core today: tax 0.31 kB, fixed 1.28, allocate 1.54, exact 1.63, pricing 2.89, excel 7.11, finance 7.93. Budget: `/levies` at most 11 kB for the whole entry by the end of ducat-eg3.6 (a ceiling, not a target), `/levies/en16931` 2.5 kB more. The 6 kB first written here was an estimate made before anything was built, and ducat-eg3.2 alone took 4.35; the 8 kB that followed was set before conditions, bounds and foreign amounts were built: correctness and clear errors aren't traded for bytes, only programs that import `/levies` pay them and the core doesn't grow. Each bead gives a breakdown of what it adds.
-- **Rust**: after ducat-eg3.2 to .6, once the format and figures have settled, with shared vectors in `spec/vectors`. The rule and result are JSON so both ports read the same files. EN 16931 follows on demand.
+- **Size**, gzipped over the core today: tax 0.31 kB, fixed 1.28, allocate 1.54, exact 1.63, pricing 2.89, excel 7.11, finance 7.93. Budget: `/levies` at most 11 kB for the whole entry (a ceiling, not a target), `/levies/en16931` 2.5 kB more. The 6 kB first written here was an estimate made before anything was built, and ducat-eg3.2 alone took 4.35; the 8 kB that followed was set before conditions, bounds and foreign amounts were built, and with every rate kind the entry is 9.73 kB: correctness and clear errors aren't traded for bytes, only programs that import `/levies` pay them and the core doesn't grow. Each bead gives a breakdown of what it adds.
+- **Rust**: after ducat-eg3.2 to .5, once the format and figures have settled, with shared vectors in `spec/vectors`. The rule is JSON so both ports read the same files. EN 16931 follows on demand.
 
 ## Build order and changes to the beads
 
-eg3.2, eg3.3, eg3.5, eg3.4, eg3.6, eg3.7, eg3.8. Duties need conditions and bounds, so .5 comes before .4.
+eg3.2, eg3.3, eg3.5, eg3.4, eg3.7, eg3.8; eg3.6 is deferred. Duties need conditions and bounds, so .5 comes before .4.
 
 - **eg3.2**: "every rounding mode" becomes the six mirrored modes. Lines name their levies. A discount is a line amount, and each levy's `base` states the order of discount and tax.
-- **eg3.6**: totals are per levy id (merging equal percents is the caller's), and the ledger posting is ducat-523.11, which comes after it.
+- **eg3.6** (deferred): totals are per levy id (merging equal percents is the caller's), and the ledger posting is ducat-523.11.
 - **eg3.7**: a separate entry.
 - **eg3.8**: example rules instead of presets; the China tolerance stays with the caller.
 

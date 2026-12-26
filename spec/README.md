@@ -54,8 +54,8 @@ spec/
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
 | `ledger`     | `journal.json`          |   200 | Python `fractions` | a journal: what it stores and refuses, keys and reversals, balances and the trial balance       |
 | `ledger`     | `commit.json`           |    46 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
-| `levies`     | `rule.json`             |   152 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
-| `levies`     | `assess.json`           |   391 | Python `fractions` | percent levies on documents, both price kinds, every level of rounding, cash                    |
+| `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
+| `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
 The General Decimal Arithmetic test cases (decTest), which `test/dectest.test.ts` runs, aren't in
 the suite: they are IBM's copyright, so `scripts/fetch-dectest.mjs` downloads them at test time
@@ -883,7 +883,7 @@ Two table operations, defined by [the design of `/levies`](../docs/explanation/t
 
 A row of `levies.levyRule` is a `rule` (any JSON value) and its `result`: `"ok"`, or `{ "error": kind }` with `type` (an unknown field, `null` or a wrong type, a missing field) or `range` (a bad value). A scale or increment is a JSON number. Which error comes is not promised when a rule or a document breaks several rules, so no row of either table breaks two with different kinds.
 
-A row of `levies.assess` is a `rule`, a `document` and the `result`. In the `document`, each amount of a line is `{ "amount", "currency" }`: a port builds Money from it at the decimals written, or the currency's exponent if that is more. The result is `{ "error": kind }`, with `type`, `range` or `rounding`, or the assessment: `rule` (if the rule has an id), `lines` (`id`, `net`, `netResidual`, `levies`, `gross`), `totals`, `net`, `gross`, `adjustment` and `payable`, lists in order. A cell of `levies` or `totals` is `id`, `base`, `rate`, `exact`, `amount` and `residual`. Money is `{ "amount", "currency" }` with as many decimals as the rule's scale (`adjustment` and `payable`: the larger of that and `payable`'s), and an exact value a reduced `"numerator/denominator"` string of major units (`"0/1"` for zero).
+A row of `levies.assess` is a `rule`, a `document` and the `result`. In the `document`, each amount of a line is `{ "amount", "currency" }`: a port builds Money from it at the decimals written, or the currency's exponent if that is more. The result is `{ "error": kind }`, with `type`, `range` or `rounding`, or the assessment: `rule` (if the rule has an id), `lines` (`id`, `net`, `netResidual`, `levies`, `gross`), `totals`, `conversions` (a `rate` as its `from` and `to`), `net`, `gross`, `adjustment` and `payable`, lists in order. A total is `id`, `base`, `rate`, `exact`, `amount` and `residual`; a cell of `levies` has those, `decided` and, for a rate per unit, `quantities`. A line of the `document` may have `quantity`, decimal strings only (a `Fixed` has no form here). Money is `{ "amount", "currency" }` with as many decimals as the rule's scale (`adjustment` and `payable`: the larger of that and `payable`'s), and an exact value a reduced `"numerator/denominator"` string of major units (`"0/1"` for zero).
 
 ## Provenance
 

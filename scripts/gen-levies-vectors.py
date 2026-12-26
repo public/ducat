@@ -40,7 +40,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 from spec_vectors import ISO4217_PUBLISHED, file_text, vector_path, write_or_check  # noqa: E402
 
 SEED = 20261226
-GENERATOR_VERSION = "3"
+GENERATOR_VERSION = "4"
 EXPONENT = {"CHF": 2, "EUR": 2, "GBP": 2, "USD": 2, "JPY": 0, "KWD": 3, "CLF": 4}
 DECIMAL = re.compile(r"([+-]?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?")
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
@@ -172,6 +172,97 @@ def read_bound(data, currency):
     return {"value": value, "scale": max(scale, EXPONENT[own]), "currency": own, "per": per}
 
 
+KINDS = ("percent", "perUnit", "sum", "greatest", "least")
+DEPTH = 10
+
+
+def read_rate(data, currency, depth=1):
+    """A rate as a tree: (kind, what it holds). The levy's own rate is at depth 1."""
+    obj(data, KINDS)
+    if len(data) > 1:
+        raise wrong()
+    if not data or depth > DEPTH:
+        raise bad()
+    ((kind, held),) = data.items()
+    if kind == "percent":
+        return kind, percent_value(held) / 100
+    if kind == "perUnit":
+        obj(held, ("amount", "unit", "currency"))
+        if "amount" not in held or "unit" not in held:
+            raise wrong()
+        amount = decimal(text(held["amount"]))
+        unit = name_of(held["unit"])
+        own = currency_of(held["currency"]) if "currency" in held else currency
+        return kind, (amount, unit, own)
+    if not array(held):
+        raise bad()
+    return kind, [read_rate(one, currency, depth + 1) for one in held]
+
+
+def leaves(rate):
+    """The percent and perUnit rates of a tree, in the order written."""
+    kind, held = rate
+    if kind in ("percent", "perUnit"):
+        yield rate
+    else:
+        for one in held:
+            yield from leaves(one)
+
+
+def kinds_of(rate):
+    yield rate[0]
+    if rate[0] not in ("percent", "perUnit"):
+        for one in rate[1]:
+            yield from kinds_of(one)
+
+
+def units_of(rate):
+    """Each unit the rate names, once, in the order of the rate."""
+    return list(dict.fromkeys(held[1] for kind, held in leaves(rate) if kind == "perUnit"))
+
+
+def currencies_of(rate, currency):
+    """The other currencies of a rate's specific parts, sorted."""
+    return sorted({held[2] for kind, held in leaves(rate) if kind == "perUnit"} - {currency})
+
+
+def specific(held, quantities, rates, currency):
+    """A perUnit rate on a line: its amount, in the rule's currency, times the quantity."""
+    amount, unit, own = held
+    if own != currency:
+        amount *= rate_of(rates, own, currency)
+    return amount * quantities[unit]
+
+
+def evaluate_rate(rate, base, quantities, rates, currency, picks):
+    """The exact value of a rate tree on one line; picks gets an entry per greatest and least."""
+    kind, held = rate
+    if kind == "percent":
+        return base * held
+    if kind == "perUnit":
+        return specific(held, quantities, rates, currency)
+    place = len(picks)
+    if kind != "sum":
+        picks.append(None)
+    values = [evaluate_rate(one, base, quantities, rates, currency, picks) for one in held]
+    if kind == "sum":
+        return total_of(values)
+    if any(value > 0 for value in values) and any(value < 0 for value in values):
+        raise bad()
+    wanted = (max if kind == "greatest" else min)(abs(value) for value in values)
+    chosen = next(i for i, value in enumerate(values) if abs(value) == wanted)
+    picks[place] = chosen
+    return values[chosen]
+
+
+def shortest(value):
+    """A terminating decimal as its shortest string."""
+    scale = 0
+    while (value * 10**scale).denominator != 1:
+        scale += 1
+    return money_in(value, "", scale)["amount"]
+
+
 def read_rule(data):
     obj(data, ("id", "currency", "prices", "amounts", "levies", "rounding", "payable"))
     if "id" in data:
@@ -200,10 +291,9 @@ def read_rule(data):
             raise bad()
         if "rate" not in entry:
             raise bad()
-        rate = obj(entry["rate"], ("percent",))
-        if "percent" not in rate:
+        rate = read_rate(entry["rate"], currency)
+        if prices == "inclusive" and {"greatest", "least"} & set(kinds_of(rate)):
             raise bad()
-        factor = percent_value(rate["percent"]) / 100
         base = amounts
         if "base" in entry:
             base = [name_of(name) for name in array(entry["base"])]
@@ -226,8 +316,8 @@ def read_rule(data):
         levies.append(
             {
                 "id": identifier,
-                "rate": {"percent": rate["percent"]},
-                "factor": factor,
+                "rate": entry["rate"],
+                "tree": rate,
                 "base": base,
                 "when": when,
                 "bounds": bounds,
@@ -326,7 +416,7 @@ def read_document(data, rule):
     ids = [levy["id"] for levy in rule["levies"]]
     lines, seen = [], set()
     for entry in array(data.get("lines")):
-        obj(entry, ("id", "amounts", "levies", "consignment"))
+        obj(entry, ("id", "amounts", "levies", "consignment", "quantity"))
         identifier = name_of(entry.get("id"))
         if identifier in seen:
             raise bad()
@@ -352,7 +442,21 @@ def read_document(data, rule):
             per = [c["on"] for c in one["when"]] + [b["per"] for b in one["bounds"].values()]
             if consignment is None and one["id"] in named and "consignment" in per:
                 raise bad()
-        lines.append({"id": identifier, "given": written, "named": set(named), "consignment": consignment})
+        quantities = {}
+        if "quantity" in entry:
+            if not isinstance(entry["quantity"], dict):
+                raise wrong()
+            for unit, value in entry["quantity"].items():
+                if unit == "":
+                    raise bad()
+                quantities[unit] = decimal(text(value))
+        for one in rule["levies"]:
+            if one["id"] in named and any(unit not in quantities for unit in units_of(one["tree"])):
+                raise bad()
+        lines.append(
+            {"id": identifier, "given": written, "named": set(named), "consignment": consignment,
+             "quantities": quantities}
+        )
     return lines, rates
 
 
@@ -379,7 +483,22 @@ def convert_amounts(lines, rates, rule):
                 )
                 value = rounded
             one["amounts"][name] = value
+        total = total_of(one["amounts"].values())
+        for levy_read in rule["levies"]:
+            if levy_read["id"] in one["named"]:
+                if any(one["quantities"][unit] * total < 0 for unit in units_of(levy_read["tree"])):
+                    raise bad()
     return converted
+
+
+def specific_rates(one, rates, rule):
+    """The conversions of a levy's foreign perUnit rates, each of which needs its rate."""
+    for source in currencies_of(one["tree"], rule["currency"]):
+        rate_of(rates, source, rule["currency"])
+    return [
+        {"what": "perUnit", "levy": one["id"], "rate": {"from": source, "to": rule["currency"]}}
+        for source in currencies_of(one["tree"], rule["currency"])
+    ]
 
 
 # --- rounding -----------------------------------------------------------------------------------
@@ -537,6 +656,7 @@ def assess_exclusive(lines, rule, rates):
         if not naming:
             return []
         thresholds = set()
+        per_unit = specific_rates(one, rates, rule)
         bounds, entries = convert_bounds(one)
         figures = []
         for index in naming:
@@ -547,9 +667,14 @@ def assess_exclusive(lines, rule, rates):
             )
             when = evaluate(index, one, thresholds)
             met = all(holds for holds, _, _ in when)
+            exact, picks, quantities = ZERO, [], {}
+            if met:
+                own = lines[index]["quantities"]
+                exact = evaluate_rate(one["tree"], base, own, rates, rule["currency"], picks)
+                quantities = {unit: shortest(own[unit]) for unit in units_of(one["tree"])}
             figures.append(
-                {"index": index, "id": one["id"], "base": base, "exact": base * one["factor"] if met else ZERO,
-                 "value": ZERO, "met": met, "when": when, "bound": None}
+                {"index": index, "id": one["id"], "base": base, "exact": exact, "picks": picks,
+                 "quantities": quantities, "value": ZERO, "met": met, "when": when, "bound": None}
             )
         compared = any(figure["met"] and figure["exact"] != 0 for figure in figures)
         if one["bounds"] and compared:
@@ -572,7 +697,7 @@ def assess_exclusive(lines, rule, rates):
         used[one["id"]] = [
             {"what": "threshold", "levy": one["id"], "rate": {"from": source, "to": target}}
             for source, target in sorted(thresholds)
-        ] + [entries[name] for name in ("min", "max") if compared and name in entries]
+        ] + per_unit + [entries[name] for name in ("min", "max") if compared and name in entries]
         return figures
 
     def partitions(one, figures):
@@ -626,23 +751,31 @@ def assess_exclusive(lines, rule, rates):
     return results, [entry for one in rule["levies"] for entry in used.get(one["id"], [])]
 
 
-def multiples(line, rule):
-    """Each levy of the line as a multiple of the net, and the gross as one."""
+def multiples(line, rule, rates):
+    """Each levy of the line as a multiple of the net plus a specific part."""
     price = rule["amounts"][0]
-    multiple = {}
+    multiple, fixed = {}, {}
     for one in rule["levies"]:
         if one["id"] in line["named"]:
-            on = total_of(Fraction(1) if n == price else multiple.get(n, ZERO) for n in one["base"])
-            multiple[one["id"]] = on * one["factor"]
+            parts = list(leaves(one["tree"]))
+            percent = total_of(held for kind, held in parts if kind == "percent")
+            own = total_of(
+                specific(held, line["quantities"], rates, rule["currency"]) for kind, held in parts if kind == "perUnit"
+            )
+            multiple[one["id"]] = percent * total_of(Fraction(1) if n == price else multiple.get(n, ZERO) for n in one["base"])
+            fixed[one["id"]] = percent * total_of(fixed.get(n, ZERO) for n in one["base"]) + own
     divisor = 1 + total_of(multiple.values())
     if divisor <= 0:
         raise bad()
-    return multiple, divisor
+    return multiple, fixed, divisor
 
 
-def assess_inclusive(lines, rule):
+def assess_inclusive(lines, rule, rates):
     rounding = rule["rounding"]
-    figured = [multiples(line, rule) for line in lines]  # every divisor before any rounding
+    # every rate needed and every divisor before any rounding
+    used = [entry for one in rule["levies"] if any(one["id"] in line["named"] for line in lines)
+            for entry in specific_rates(one, rates, rule)]
+    figured = [multiples(line, rule, rates) for line in lines]
     groups = {}
     for index, line in enumerate(lines):
         key = frozenset(line["named"])
@@ -655,23 +788,29 @@ def assess_inclusive(lines, rule):
             for index, gross in zip(indices, grosses):
                 results[index] = (gross, ZERO, {}, gross)
             continue
-        multiple, divisor = figured[indices[0]]
-        nets = [gross / divisor for gross in grosses]
+        nets, exacts = [], []
+        for index, gross in zip(indices, grosses):
+            multiple, fixed, divisor = figured[index]
+            net = (gross - total_of(fixed.values())) / divisor
+            nets.append(net)
+            exacts += [factor * net + fixed[name] for name, factor in multiple.items()]
         rounded_net = round_steps(total_of(nets), rule["step"], rounding["mode"])
-        exacts = [net * factor for net in nets for factor in multiple.values()]
         values = spread(exacts, total_of(grosses) - rounded_net, rule["step"])
-        width = len(multiple)
+        names = list(figured[indices[0]][0])
+        width = len(names)
         for position, (index, gross, exact_net) in enumerate(zip(indices, grosses, nets)):
             own = slice(position * width, (position + 1) * width)
-            rounded = dict(zip(multiple, values[own]))
+            rounded = dict(zip(names, values[own]))
             net = gross - total_of(rounded.values())
             cells = {}
             for one, exact in zip((one for one in rule["levies"] if one["id"] in key), exacts[own]):
                 base = total_of(net if n == price else rounded.get(n, ZERO) for n in one["base"])
-                cells[one["id"]] = {"base": base, "exact": exact, "value": rounded[one["id"]], "met": True, "when": [], "bound": None}
+                quantities = {unit: shortest(lines[index]["quantities"][unit]) for unit in units_of(one["tree"])}
+                cells[one["id"]] = {"base": base, "exact": exact, "value": rounded[one["id"]], "met": True,
+                                    "when": [], "picks": [], "quantities": quantities, "bound": None}
             results[index] = (net, exact_net - net, cells, gross)
         assert total_of(results[index][0] for index in indices) == rounded_net
-    return results
+    return results, used
 
 
 def decided_of(figure):
@@ -681,6 +820,8 @@ def decided_of(figure):
             {"met": met, "compared": {"amount": ratio_text(total), "currency": currency}}
             for met, total, currency in figure["when"]
         ]
+    if figure["picks"]:
+        out["picks"] = figure["picks"]
     if figure["bound"] is not None:
         out["bound"] = figure["bound"]
     return out
@@ -692,9 +833,9 @@ def assess(rule_data, document):
     conversions = convert_amounts(lines, rates, rule)
     if rule["prices"] == "exclusive":
         results, used = assess_exclusive(lines, rule, rates)
-        conversions += used
     else:
-        results = assess_inclusive(lines, rule)
+        results, used = assess_inclusive(lines, rule, rates)
+    conversions += used
     result_lines, sums = [], {}
     net_total = gross_total = ZERO
     for line, (net, net_residual, cells, gross) in zip(lines, results):
@@ -718,6 +859,7 @@ def assess(rule_data, document):
                     "exact": ratio_text(exact),
                     "amount": money(value, rule),
                     "residual": ratio_text(exact - value),
+                    **({"quantities": figure["quantities"]} if figure["quantities"] else {}),
                     "decided": decided_of(figure),
                 }
             )
@@ -929,8 +1071,8 @@ def assess_rows():
         ("an unknown levy", doc(dict(one, levies=["z"]))),
         ("a levy named twice", doc(dict(one, levies=["a", "a"]))),
         ("a levy that is no string", doc(dict(one, levies=[1]))),
-        ("quantity is not built", doc(dict(one, quantity={"kg": "1"}))),
-        ("consignment is not built", doc(dict(one, consignment="c"))),
+        ("a quantity no levy uses", doc(dict(one, quantity={"kg": "1"}))),
+        ("a consignment no levy asks for", doc(dict(one, consignment="c"))),
     ):
         rows.append((description, rule(ab), document))
     for mode in MODES:
@@ -1311,10 +1453,7 @@ def rule_rows():
     ]
     rows += [(f"the mode {mode}", rounding(mode=mode)) for mode in ("ceil", "floor", "halfCeil", "halfFloor")]
     rows += condition_rule_rows(good)
-    rows += [
-        (f"a rate of {name} is not built", levies({"id": "a", "rate": {name: value}}))
-        for name, value in (("perUnit", {}), ("sum", []), ("greatest", []), ("least", []))
-    ]
+    rows += rate_rule_rows()
     percents = (
         "0", "-0", "+5", "007", "7.70", "1e3", "1E-3", "2e+2", "1e1000", "1e-1000", "1/3", "-1/-3", "+1.5/2e1",
         "0/5", "", " 5", "5 ", "5\n", "5%", ".5", "5.", "0x10", "1_000", "1,5", "NaN", "Infinity", "--5",
@@ -1980,6 +2119,354 @@ def random_full_row(generator, number):
     )
 
 
+def per_unit(amount, unit="kg", currency=None):
+    return {"perUnit": {"amount": amount, "unit": unit, **({} if currency is None else {"currency": currency})}}
+
+
+def pc(percent):
+    return {"percent": percent}
+
+
+def rated(identifier, rate, base=None, **rest):
+    out = {"id": identifier, "rate": rate, **rest}
+    if base is not None:
+        out["base"] = base
+    return out
+
+
+def nested(depth, leaf=None):
+    """A rate `depth` rates deep."""
+    rate = leaf or pc("1")
+    for level in range(depth - 1):
+        rate = {("sum", "greatest", "least")[level % 3]: [rate]}
+    return rate
+
+
+def rate_rule_rows():
+    def one(rate, prices="exclusive", **rest):
+        return rule([rated("a", rate, **rest)], prices)
+
+    pu = per_unit("2")
+    rows = [
+        ("a specific rate", one(pu)),
+        ("a specific rate in another currency", one(per_unit("2", currency="USD"))),
+        ("a specific rate in the rule's currency, written", one(per_unit("2", currency="EUR"))),
+        ("a specific amount below zero", one(per_unit("-2"))),
+        ("a specific amount finer than the currency", one(per_unit("0.000012345"))),
+        ("a specific amount with an exponent", one(per_unit("2e3"))),
+        ("a unit with a space", one(per_unit("2", " kg net "))),
+        ("a sum", one({"sum": [pc("5"), pu]})),
+        ("a greatest", one({"greatest": [pc("10"), pu]})),
+        ("a least", one({"least": [pc("10"), pu]})),
+        ("lists of one rate", one({"sum": [{"greatest": [{"least": [pu]}]}]})),
+        ("ten rates deep", one(nested(10))),
+        ("eleven rates deep", one(nested(11))),
+        ("a specific rate ten deep", one(nested(10, per_unit("1")))),
+        ("forty rates deep", one(nested(40))),
+        ("an empty rate", one({})),
+        ("an empty rate in a sum", one({"sum": [pu, {}]})),
+        ("two kinds in one rate", one({**pu, **pc("1")})),
+        ("two kinds, both lists", one({"sum": [pu], "least": [pu]})),
+        ("an unknown kind", one({"perUnits": pu["perUnit"]})),
+        ("a rate that is a string", one("10")),
+        ("a rate that is null", one(None)),
+        ("a rate in a list that is a string", one({"sum": ["10"]})),
+        ("a rate in a list that is null", one({"greatest": [None]})),
+        ("an empty sum", one({"sum": []})),
+        ("an empty greatest", one({"greatest": []})),
+        ("an empty least", one({"least": []})),
+        ("a sum that is no list", one({"sum": pu})),
+        ("a least that is null", one({"least": None})),
+        ("perUnit that is a string", one({"perUnit": "2"})),
+        ("perUnit that is null", one({"perUnit": None})),
+        ("perUnit without an amount", one({"perUnit": {"unit": "kg"}})),
+        ("perUnit without a unit", one({"perUnit": {"amount": "2"}})),
+        ("perUnit with an unknown field", one({"perUnit": {**pu["perUnit"], "per": "1"}})),
+        ("an amount that is a number", one({"perUnit": {"amount": 2, "unit": "kg"}})),
+        ("an amount that is a ratio", one(per_unit("1/3"))),
+        ("an amount that is no decimal", one(per_unit("2,5"))),
+        ("an empty unit", one(per_unit("2", ""))),
+        ("a unit that is a number", one({"perUnit": {"amount": "2", "unit": 1}})),
+        ("an unknown specific currency", one(per_unit("2", currency="XXZ"))),
+        ("a specific currency that is no string", one({"perUnit": {"amount": "2", "unit": "kg", "currency": 1}})),
+        ("a specific currency that is null", one({"perUnit": {"amount": "2", "unit": "kg", "currency": None}})),
+        ("a specific rate, inclusive", one(pu, "inclusive")),
+        ("a sum, inclusive", one({"sum": [pc("5"), {"sum": [pu]}]}, "inclusive")),
+        ("a greatest, inclusive", one({"greatest": [pu]}, "inclusive")),
+        ("a least, inclusive", one({"least": [pu]}, "inclusive")),
+        ("a greatest inside a sum, inclusive", one({"sum": [{"greatest": [pu]}]}, "inclusive")),
+        ("a specific rate without the price in base, inclusive",
+         rule([rated("a", pu), rated("b", pu, ["a"])], "inclusive")),
+        ("a specific rate with conditions and bounds", one(
+            pu, when=[cond("line", ["price"], "over", "1")], min=bound("1"), max=bound("9"))),
+        ("a compound rate with its own rounding", one({"greatest": [pc("1"), pu]}, rounding={"level": "rate"})),
+    ]
+    return rows
+
+
+def goods(identifier, levies, price, quantity=None, currency="EUR", consignment=None, **others):
+    out = line(identifier, levies, currency, price=price, **others)
+    if quantity is not None:
+        out["quantity"] = quantity
+    if consignment is not None:
+        out["consignment"] = consignment
+    return out
+
+
+def kind_rows():
+    pu = per_unit("2")
+    rows = []
+
+    def add(description, levies, *lines, rates=None, prices="exclusive", **rest):
+        document = doc(*lines) if rates is None else with_rates(rates, *lines)
+        rows.append((description, rule(levies, prices, **rest), document))
+
+    cif = ["goods", "freight", "insurance"]
+    usd = fx("USD", "EUR", "0.92")
+    sale = {
+        "id": "1",
+        "amounts": {n: {"amount": v, "currency": "USD"} for n, v in (("goods", "1000"), ("freight", "120"), ("insurance", "8"))},
+        "levies": ["duty", "vat"],
+    }
+    for quantity, label in (("60", "the design's example"), ("50", "the specific part below the value of CIF")):
+        for base, on in ((cif, "CIF"), (["goods"], "FOB")):
+            add(f"{label}, duty on {on}",
+                [rated("duty", {"greatest": [pc("10"), per_unit("2")]}, base), rated("vat", pc("20"), cif + ["duty"])],
+                {**sale, "quantity": {"kg": quantity}}, rates=[usd], amounts=cif)
+
+    a = [rated("a", pu)]
+    for quantity in ("12.50", "0012.5", "+12.5", "125e-1", "1e2", "0", "-0", "0.000001"):
+        add(f"a quantity written {quantity}", a, goods("1", ["a"], "100", {"kg": quantity}))
+    add("a credit note's quantity", a, goods("1", ["a"], "-100", {"kg": "-12.5"}))
+    add("a negative specific amount", [rated("a", per_unit("-0.35"))], goods("1", ["a"], "100", {"kg": "3"}))
+    add("a specific amount of many decimals", [rated("a", per_unit("0.0000045"))], goods("1", ["a"], "1", {"kg": "1234567"}))
+    add("a unit with a space is another unit", [rated("a", per_unit("1", "kg "))], goods("1", ["a"], "1", {"kg": "1"}))
+    add("a unit compared with its spaces", [rated("a", per_unit("1", "kg "))], goods("1", ["a"], "1", {"kg ": "2", "kg": "9"}))
+    add("units no levy uses", a, goods("1", ["a"], "1", {"l": "4", "kg": "3"}), goods("2", [], "1", {"m": "-1"}))
+    add("a missing unit", a, goods("1", ["a"], "1", {"l": "4"}))
+    add("no quantity at all", a, goods("1", ["a"], "1"))
+    add("a missing unit although the condition fails",
+        [rated("a", pu, when=[cond("line", ["price"], "over", "100")])], goods("1", ["a"], "1"))
+    add("a missing unit in a branch not picked",
+        [rated("a", {"greatest": [pc("100"), per_unit("0", "l")]})], goods("1", ["a"], "1", {"kg": "1"}))
+    two_units = [rated("a", {"sum": [per_unit("1"), per_unit("0", "l")]})]
+    add("a missing second unit of a rate", two_units, goods("1", ["a"], "1", {"kg": "1"}))
+    for label, value in (("a number", 1), ("null", None)):
+        add(f"a quantity that is {label}", a, goods("1", ["a"], "1", {"kg": "1", "l": value}))
+    for label, value in (("a ratio", "1/2"), ("no decimal", "1,5"), ("empty", "")):
+        add(f"a quantity that is {label}", a, goods("1", ["a"], "1", {"kg": "1", "l": value}))
+    add("an empty unit", a, goods("1", ["a"], "1", {"kg": "1", "": "1"}))
+    add("quantities that are no object", a, goods("1", [], "1", ["1"]))
+    add("quantities of a line without levies", [], goods("1", [], "1", {"kg": "5"}))
+
+    both = [rated("a", {"sum": [pc("0"), pu]})]
+    add("a quantity left positive on a credit", both, goods("1", ["a"], "-10", {"kg": "1"}))
+    add("a quantity negative on a sale", both, goods("1", ["a"], "10", {"kg": "-1"}))
+    add("opposite signs although the condition fails",
+        [rated("a", pu, when=[cond("line", ["price"], "over", "100")])], goods("1", ["a"], "-10", {"kg": "1"}))
+    add("opposite signs in a unit of a branch not picked",
+        [rated("a", {"greatest": [pc("100"), per_unit("0", "l")]})], goods("1", ["a"], "10", {"kg": "1", "l": "-1"}))
+    add("opposite signs in the second unit of a rate only", two_units, goods("1", ["a"], "10", {"kg": "1", "l": "-1"}))
+    add("opposite signs in a unit no levy of the line uses", a, goods("1", ["a"], "10", {"kg": "1", "l": "-1"}))
+    add("opposite signs on a line that names no specific levy",
+        [rated("a", pu), rated("b", pc("1"))], goods("1", ["b"], "-10", {"kg": "1"}))
+    for sign in ("", "-"):
+        add(f"free goods with a quantity {sign or '+'}3", a, goods("1", ["a"], "0", {"kg": f"{sign}3"}))
+        add(f"no quantity of goods priced {sign or '+'}10", a, goods("1", ["a"], f"{sign}10", {"kg": "0"}))
+    ad = ["price", "discount"]
+    add("the sum of all amounts gives the sign, not the price",
+        [rated("a", pu, ["price"])], line("1", ["a"], price="10", discount="-20") | {"quantity": {"kg": "-1"}}, amounts=ad)
+    add("the price alone doesn't give the sign",
+        [rated("a", pu, ["price"])], line("1", ["a"], price="10", discount="-20") | {"quantity": {"kg": "1"}}, amounts=ad)
+    add("an amount that converts to zero passes either sign", a,
+        goods("1", ["a"], "0.001", {"kg": "-1"}, currency="USD"), rates=[usd])
+
+    def two(kind, first, second):
+        return [rated("a", {kind: [first, second]})]
+
+    one_kg = goods("1", ["a"], "100", {"kg": "1"})
+    for kind in ("greatest", "least"):
+        add(f"{kind}, a tie takes the first", two(kind, pc("10"), per_unit("10")), one_kg)
+        add(f"{kind}, a tie the other way round", two(kind, per_unit("10"), pc("10")), one_kg)
+        add(f"{kind} of two below zero", two(kind, pc("-10"), per_unit("-12")), one_kg)
+        add(f"{kind} on a credit note", two(kind, pc("10"), per_unit("12")), goods("1", ["a"], "-100", {"kg": "-1"}))
+        add(f"{kind} of candidates of opposite signs", two(kind, pc("10"), per_unit("-1")), one_kg)
+        add(f"{kind} with a candidate of zero below", two(kind, pc("0"), per_unit("-3")), one_kg)
+        add(f"{kind} with a candidate of zero above", two(kind, pc("0"), per_unit("3")), one_kg)
+        add(f"{kind} of a ratio and a decimal", two(kind, pc("1/3"), per_unit("0.333333")), goods("1", ["a"], "100", {"kg": "100"}))
+    add("opposite signs in a branch not picked",
+        two("greatest", pc("100"), {"least": [pc("1"), per_unit("-1")]}), one_kg)
+    add("a sum of opposite signs is allowed", two("sum", pc("10"), per_unit("-1")), one_kg)
+    add("picks of every greatest and least, unpicked too", [rated("a", {"greatest": [
+        {"least": [pc("1"), per_unit("2")]},
+        {"sum": [{"greatest": [pc("3"), per_unit("9")]}, {"least": [per_unit("5"), pc("4")]}]},
+        {"greatest": [pc("2"), per_unit("1")]},
+    ]})], one_kg)
+    add("quantities in the order of the rate, unpicked too", [rated("a", {"greatest": [
+        per_unit("1", "l"), {"sum": [per_unit("1", "kg"), per_unit("2", "l"), per_unit("0", "m")]}]})],
+        goods("1", ["a"], "1", {"m": "7.0", "kg": "3", "l": "2.50", "x": "1"}))
+
+    duty = per_unit("0.335", "kg", "USD")
+    add("a specific rate in another currency isn't rounded", [rated("a", duty)],
+        goods("1", ["a"], "10", {"kg": "3"}), rates=[usd])
+    add("a specific rate in another currency without its rate", [rated("a", duty)],
+        goods("1", ["a"], "10", {"kg": "3"}), rates=[fx("EUR", "USD", "1.1")])
+    add("the same of a quantity of zero", [rated("a", duty)], goods("1", ["a"], "10", {"kg": "0"}))
+    add("the same although the condition fails", [rated("a", duty, when=[cond("line", ["price"], "over", "100")])],
+        goods("1", ["a"], "10", {"kg": "3"}))
+    add("listed although the condition fails", [rated("a", duty, when=[cond("line", ["price"], "over", "100")])],
+        goods("1", ["a"], "10", {"kg": "3"}), rates=[usd])
+    add("a levy no line names needs no specific rate", [rated("a", duty), rated("b", pc("1"))],
+        goods("1", ["b"], "10"))
+    add("a levy no line names needs no rate for its threshold or bound",
+        [rated("a", pc("1"), when=[cond("line", ["price"], "over", "1", "GBP")], min=bound("1", currency="USD")),
+         rated("b", pc("1"))], goods("1", ["b"], "10"))
+    add("a levy no line names has no min above its max found",
+        [rated("a", pc("1"), min=bound("5", currency="USD"), max=bound("1")), rated("b", pc("1"))],
+        goods("1", ["b"], "10"), rates=[usd])
+    gbp = fx("GBP", "EUR", "1.2")
+    add("specific rates listed once per levy and pair, by currency codes",
+        [rated("a", {"sum": [per_unit("1", "kg", "USD"), per_unit("2", "kg", "GBP"), per_unit("3", "l", "USD"), per_unit("1", "l", "EUR")]},
+               when=[cond("line", ["price"], "atLeast", "1", "USD")], min=bound("1", currency="GBP")),
+         rated("b", per_unit("1", "kg", "USD"))],
+        goods("1", ["a", "b"], "10", {"kg": "1", "l": "1"}), goods("2", ["a", "b"], "20", {"kg": "1", "l": "2"}),
+        rates=[usd, gbp, fx("EUR", "USD", "1.1")])
+
+    add("a failed condition has no quantities and no picks",
+        [rated("a", {"greatest": [pc("10"), pu]}, when=[cond("line", ["price"], "over", "100")])],
+        goods("1", ["a"], "10", {"kg": "3"}), goods("2", ["a"], "200", {"kg": "3"}))
+    add("no opposite signs looked for where the condition fails",
+        [rated("a", {"greatest": [pc("10"), per_unit("-1")]}, when=[cond("line", ["price"], "over", "100")])],
+        goods("1", ["a"], "10", {"kg": "3"}))
+    add("import tax on the rounded specific duty", [rated("duty", per_unit("0.105")), rated("vat", pc("20"), ["price", "duty"])],
+        goods("1", ["duty", "vat"], "10.02", {"kg": "1"}))
+    add("a condition on a specific levy as rounded",
+        [rated("duty", per_unit("0.104")), rated("b", pc("10"), when=[cond("line", ["duty"], "atLeast", "0.104")])],
+        goods("1", ["duty", "b"], "10", {"kg": "1"}))
+
+    heavy = lambda *kg: [goods(str(i), ["a"], "1", {"kg": k}, consignment="p" if i % 2 else "q") for i, k in enumerate(kg)]
+    for level in ("line", "rate", "document"):
+        add(f"specific amounts of unlike quantities, per {level}", [rated("a", per_unit("0.01"))],
+            *heavy("0.5", "0.25", "1.125", "3.1415926", "0.7"), level=level)
+    add("a min and a max per line", [rated("a", pu, min=bound("5"), max=bound("9"))], *heavy("1", "3.5", "6", "0"))
+    add("a min per line of a zero value", [rated("a", pu, min=bound("5"))], *heavy("0"))
+    add("a min of a greatest, not of its candidates", [rated("a", {"greatest": [pc("10"), pu]}, min=bound("5"))],
+        goods("1", ["a"], "10", {"kg": "2"}))
+    add("a max of a sum, not of its parts", [rated("a", {"sum": [pc("40"), pu]}, max=bound("5"))],
+        goods("1", ["a"], "10", {"kg": "1"}))
+    for per in ("consignment", "document"):
+        for label, limit in (("min", bound("10", per)), ("max", bound("2", per))):
+            add(f"a {label} per {per} over unlike quantities", [rated("a", per_unit("1.5"), **{label: limit})],
+                *heavy("0.5", "0.25", "1.125", "0.3333", "2", "0"), level="rate")
+    add("a bound per consignment over amounts of both signs", [rated("a", {"sum": [pc("-100"), pu]}, min=bound("1", "consignment"))],
+        *heavy("0.1", "5", "5", "9"), level="rate")
+    add("a specific rate with its own rounding", [rated("a", per_unit("0.55"), rounding={"level": "rate", "scale": 0, "mode": "expand"})],
+        *heavy("1", "1", "1"))
+    add("a specific rate under unnecessary, exact", [rated("a", per_unit("0.25"))], *heavy("2", "4"), mode="unnecessary")
+    add("a specific rate under unnecessary, not exact", [rated("a", per_unit("0.25"))], *heavy("2", "0.1"), mode="unnecessary")
+
+    inc = [rated("duty", per_unit("0.50")), rated("vat", pc("20"), ["price", "duty"])]
+    both_levies = ["duty", "vat"]
+    add("inclusive, a specific duty and tax on it", inc, goods("1", both_levies, "12", {"kg": "3"}), prices="inclusive")
+    add("inclusive, free goods with a duty", inc, goods("1", both_levies, "0", {"kg": "3"}), prices="inclusive")
+    add("inclusive, a price below the duty", inc, goods("1", both_levies, "1", {"kg": "3"}), prices="inclusive")
+    add("inclusive, a credit note", inc, goods("1", both_levies, "-12", {"kg": "-3"}), prices="inclusive")
+    add("inclusive, opposite signs", inc, goods("1", both_levies, "-12", {"kg": "3"}), prices="inclusive")
+    add("inclusive, a missing unit", inc, goods("1", both_levies, "12"), prices="inclusive")
+    add("inclusive, tax on tax over a specific duty",
+        [rated("a", per_unit("10")), rated("b", pc("10"), ["price", "a"]), rated("c", pc("10"), ["price", "b"])],
+        goods("1", ["a", "b", "c"], "100.00", {"kg": "1"}), prices="inclusive")
+    for level in ("line", "rate", "document"):
+        add(f"inclusive, unlike quantities in one group, per {level}", inc,
+            goods("1", both_levies, "1.00", {"kg": "0.333"}), goods("2", both_levies, "2.00", {"kg": "0.1"}),
+            goods("3", ["vat"], "3.00"), goods("4", both_levies, "0.05", {"kg": "1.00001"}),
+            prices="inclusive", level=level)
+    add("inclusive, a sum of percent and specific parts",
+        [rated("a", {"sum": [pc("10"), per_unit("1", "kg", "USD"), {"sum": [pc("5"), per_unit("0.2", "l")]}]})],
+        goods("1", ["a"], "10", {"kg": "2", "l": "1.5"}), rates=[usd], prices="inclusive")
+    add("inclusive, a specific rate without its rate", [rated("a", per_unit("1", "kg", "USD"))],
+        goods("1", ["a"], "10", {"kg": "2"}), prices="inclusive")
+    add("inclusive, under unnecessary", [rated("a", per_unit("0.25"))],
+        goods("1", ["a"], "10", {"kg": "4"}), prices="inclusive", mode="unnecessary")
+    return rows
+
+
+def random_rate(generator, currencies, depth, inclusive):
+    """Percent and specific parts, nested."""
+    kinds = ["percent", "percent", "perUnit", "perUnit"]
+    if depth < 3:
+        kinds += ["sum"] + ([] if inclusive else ["greatest", "least"]) * 1
+    kind = generator.choice(kinds)
+    if kind == "percent":
+        return pc(generator.choice(("0", "5", "7.7", "10", "20", "1/3", "100", "-5")))
+    if kind == "perUnit":
+        amount = generator.choice(("0", "0.01", "0.105", "0.5", "1", "2", "12.345", "-0.2"))
+        return per_unit(amount, generator.choice(("kg", "l")), generator.choice(currencies))
+    return {kind: [random_rate(generator, currencies, depth + 1, inclusive) for _ in range(generator.randint(1, 3))]}
+
+
+def random_kind_row(generator, number):
+    """Rates of every kind, with quantities, conditions, bounds, levels and both price kinds."""
+    inclusive = generator.random() < 0.3
+    foreign = generator.random() < 0.4
+    currencies = (None, None, "USD", "JPY") if foreign else (None,)
+    level = generator.choice(("line", "line", "rate", "document"))
+    levies, names = [], ["price"]
+    for index in range(generator.randint(1, 3)):
+        identifier = f"l{index}"
+        base = None
+        if generator.random() < 0.5:
+            base = generator.sample(names, generator.randint(1, len(names)))
+            if inclusive and "price" not in base:
+                base.append("price")
+        extra = {}
+        if not inclusive:
+            own = generator.choice(("line", "rate")) if generator.random() < 0.25 else None
+            if own:
+                extra["rounding"] = {"level": own}
+            if generator.random() < 0.35:
+                extra["when"] = [cond(generator.choice(("line", "consignment", "document")), ["price"],
+                                      generator.choice(("atLeast", "over", "upTo", "below")),
+                                      generator.choice(("0", "10", "100")))]
+            if generator.random() < 0.4:
+                per = generator.choice(("line", "consignment", "document")) if (own or level) == "rate" else "line"
+                low, high = sorted(generator.sample((0, 1, 2, 5, 10, 25), 2))
+                which = generator.choice(("min", "max", "both"))
+                if which != "max":
+                    extra["min"] = bound(str(low), per)
+                if which != "min":
+                    extra["max"] = bound(str(high), per)
+        levies.append(rated(identifier, random_rate(generator, currencies, 1, inclusive), base, **extra))
+        names.append(identifier)
+    together = {one["id"] for one in levies if one.get("rounding", {"level": level})["level"] == "document"}
+    for one in levies:
+        if "base" in one:
+            one["base"] = [n for n in one["base"] if n not in together] or ["price"]
+    sign = generator.choice((1, -1))
+    lines = []
+    for index in range(generator.randint(1, 5)):
+        currency = generator.choice(("USD", "JPY", "EUR")) if foreign and generator.random() < 0.2 else "EUR"
+        scale = EXPONENT[currency]
+        units = generator.choice((0, 1, 10, 100, 1000)) * 10**scale + generator.choice((0, 1, generator.randint(0, 5000)))
+        digits = str(units).rjust(scale + 1, "0")
+        if scale:
+            digits = f"{digits[:-scale]}.{digits[-scale:]}"
+        quantity = {
+            unit: ("-" if sign < 0 else "") + generator.choice(("0", "1", "2.5", "0.333", "10", "1234.5678"))
+            for unit in ("kg", "l")
+        }
+        named = [one["id"] for one in levies if generator.random() < 0.85]
+        lines.append(goods(str(index), named, ("-" if sign < 0 and units else "") + digits, quantity, currency,
+                           generator.choice(("p", "q"))))
+    rates = [fx("USD", "EUR", "0.92"), fx("JPY", "EUR", "0.0063")]
+    document = with_rates(rates, *lines) if foreign else doc(*lines)
+    return (
+        f"random rates {number}",
+        rule(levies, "inclusive" if inclusive else "exclusive", level=level, mode=generator.choice(MODES[:5])),
+        document,
+    )
+
+
 def main():
     rules = [
         {"description": description, "rule": data, "result": attempt(lambda d: (read_rule(d), "ok")[1], data)}
@@ -1989,6 +2476,7 @@ def main():
     cases = assess_rows() + [random_row(generator, number) for number in range(250)]
     cases += condition_rows() + bound_rows() + foreign_rows()
     cases += [random_full_row(generator, number) for number in range(400)]
+    cases += kind_rows() + [random_kind_row(generator, number) for number in range(400)]
     assessed = [
         {"description": description, "rule": data, "document": document, "result": attempt(assess, data, document)}
         for description, data, document in cases
@@ -1996,7 +2484,7 @@ def main():
     texts = {}
     for name, description, operation, rows in (
         ("rule", "What levyRule accepts and refuses.", "levies.levyRule", rules),
-        ("assess", "Percent levies on documents: levels of rounding, conditions, bounds and foreign amounts.", "levies.assess", assessed),
+        ("assess", "Levies on documents: every rate kind, levels of rounding, conditions, bounds and foreign amounts.", "levies.assess", assessed),
     ):
         texts[vector_path("levies", name)] = file_text(
             "levies",

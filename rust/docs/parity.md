@@ -262,7 +262,7 @@ Not ported yet: Rust follows once the TypeScript API is used.
 
 ### `./levies`
 
-Not ported yet: Rust follows once the format has settled (ducat-eg3.2 to .6), over the same vectors.
+Not ported yet: Rust follows once the format has settled (ducat-eg3.2 to .5), over the same vectors.
 
 | TS | Rust | status | note |
 |---|---|---|---|
