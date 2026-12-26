@@ -199,6 +199,28 @@ describe('derived rates', () => {
     expect(last.inverse().andThen(day.inverse()).validUntil).toBe('2026-11-06T23:59:59.999Z');
   });
 
+  // A lookup reads a missing date as no limit, so a composite must keep the dates one leg has.
+  it.each([
+    ['asOf', { asOf: '2026-11-10' }, '2026-11-09'],
+    ['availableAt', { availableAt: '2026-11-10T15:00:00Z' }, '2026-11-10T14:59:59Z'],
+  ])(
+    'a composite with an undated leg is not answered before the dated leg’s %s',
+    (_field, info, before) => {
+      const dated = exchangeRate('EUR', 'USD', '1.10', info);
+      const undated = exchangeRate('USD', 'JPY', '150');
+      // dated leg first (EUR → JPY), then second (JPY → EUR)
+      for (const composite of [
+        dated.andThen(undated),
+        undated.inverse().andThen(dated.inverse()),
+      ]) {
+        const table = rateTable([composite]);
+        const { from, to } = composite;
+        expect(table.rate(from, to, { asOf: before })).toBeUndefined();
+        expect(table.rate(from, to, { asOf: '2026-11-10T15:00:00Z' })).toBe(composite);
+      }
+    },
+  );
+
   it('asOf and availableAt still read a date as the start of its day', () => {
     const dated = exchangeRate('EUR', 'USD', '1.10', {
       asOf: '2026-11-06',

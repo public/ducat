@@ -806,7 +806,9 @@ impl AnyRate {
     /// The exact composite of this rate and `next`. Nothing is rounded. It is known once both
     /// are and valid while both are: the oldest `as_of`, the latest `available_at` and the
     /// `valid_until` that ends first, compared as times (a date `valid_until` covers its whole
-    /// UTC day; an instant wins a tie). It keeps a type only when both have the same one.
+    /// UTC day; an instant wins a tie). Only the rates that have a time count: composed with one
+    /// that has no `as_of`, it carries the other's, and the age of that input is unknown (see
+    /// [`derived_from`](Self::derived_from)). It keeps a type only when both have the same one.
     ///
     /// # Errors
     ///

@@ -76,6 +76,45 @@ fn a_chain_keeps_the_valid_until_that_ends_first() {
     );
 }
 
+// A lookup reads a missing time as no limit, so a composite must keep the ones one leg has.
+#[test]
+fn a_chain_with_an_undated_leg_is_not_answered_before_the_dated_legs_times() -> Result {
+    let cases = [
+        (
+            RateInfo {
+                as_of: Some(time("2026-11-10")),
+                ..RateInfo::default()
+            },
+            "2026-11-09",
+        ),
+        (
+            RateInfo {
+                available_at: Some(time("2026-11-10T15:00:00Z")),
+                ..RateInfo::default()
+            },
+            "2026-11-10T14:59:59Z",
+        ),
+    ];
+    let undated = rate("USD", "JPY", "150");
+    for (info, before) in cases {
+        let dated = rate("EUR", "USD", "1.10").with_info(info)?;
+        // dated leg first (EUR → JPY), then second (JPY → EUR)
+        for composite in [
+            dated.and_then(&undated)?,
+            undated.inverse().and_then(&dated.inverse())?,
+        ] {
+            let (from, to) = (composite.from(), composite.to());
+            let table = RateTable::from_rates([composite.clone()]);
+            assert!(table.rate(from, to, &at(before)).is_none(), "{before}");
+            assert_eq!(
+                table.rate(from, to, &at("2026-11-10T15:00:00Z")),
+                Some(composite)
+            );
+        }
+    }
+    Ok(())
+}
+
 #[test]
 fn derived_rates_keep_only_the_metadata_that_still_describes_them() -> Result {
     let bid = rate("USD", "CAD", "200/273").with_info(RateInfo {

@@ -57,7 +57,7 @@ If a loader throws, the lookup fails instead of falling back to an older day, so
 
 ## Check that a rate is still valid
 
-A rate's `validUntil` is checked only when you pass `{ strictValidity: true }`, because ducat reads the clock only when asked to. A derived rate takes the oldest `asOf`, the latest `availableAt` and the earliest `validUntil` of its inputs, compared as times (a date `validUntil` covers its whole UTC day).
+A rate's `validUntil` is checked only when you pass `{ strictValidity: true }`, because ducat reads the clock only when asked to. A derived rate takes the oldest `asOf`, the latest `availableAt` and the earliest `validUntil` of its inputs, compared as times (a date `validUntil` covers its whole UTC day). An input without one of them doesn't count, so a dated `asOf` doesn't mean every input is dated: [find the undated ones in `derivedFrom`](../reference/convert.md#rate).
 
 ## Book the rounding residual
 

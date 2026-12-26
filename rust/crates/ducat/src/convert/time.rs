@@ -317,8 +317,9 @@ impl fmt::Display for Time {
     }
 }
 
-/// The earlier start of two optional times (no limit for `None`); a date wins a tie, as ducat's
-/// string comparison has it.
+/// The earlier start of two optional times; a date wins a tie, as ducat's string comparison has
+/// it. A `None` doesn't count: the other is returned, since a lookup reads a missing time as no
+/// limit, and keeping the known one is what stops a composite being used before that input existed.
 pub(super) fn oldest(first: Option<Time>, second: Option<Time>) -> Option<Time> {
     match (first, second) {
         (Some(a), Some(b)) => Some(match a.start().cmp(&b.start()) {

@@ -259,8 +259,10 @@ function earliestValidUntil(
 
 /**
  * The earlier of two ISO-8601 strings (one format compares lexicographically), or the later one
- * with `later`; undefined = no limit. A date compares as the start of its day, which is right for
- * `asOf` and `availableAt`; `validUntil` uses `earliestValidUntil`.
+ * with `later`. An undefined one doesn't count: the other is returned, since a lookup reads a
+ * missing date as no limit, and keeping the known one is what stops a composite being used before
+ * that input existed. A date compares as the start of its day, which is right for `asOf` and
+ * `availableAt`; `validUntil` uses `earliestValidUntil`.
  */
 function earlier(
   first: string | undefined,
@@ -324,8 +326,9 @@ export function multiplyByRatioAtScale(
 /**
  * An exact exchange rate: one unit of `from` is worth `ratio` units of `to`. Build it with
  * `exchangeRate()`. Derived rates (`inverse`, `andThen`, `withMargin`, `round`) keep their inputs
- * in `derivedFrom`, the audit chain. Their `asOf` is the oldest input's, so staleness can't hide,
- * and their `validUntil` is the earliest.
+ * in `derivedFrom`, the audit chain. Their `asOf` is the oldest of their inputs' and their
+ * `validUntil` the earliest, counting only the inputs that have one: an undated input leaves the
+ * `asOf` to the others, and its age is unknown.
  */
 export class Rate<From extends string = string, To extends string = string> {
   readonly from: From;
