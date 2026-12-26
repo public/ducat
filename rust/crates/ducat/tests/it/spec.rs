@@ -49,7 +49,7 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
     ("fixed", 28),
     ("format", 8388),
     ("math", 750),
-    ("parse", 3478),
+    ("parse", 3499),
     ("pricing", 300),
     ("processors", 2383),
     ("rounding", 1800),

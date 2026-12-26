@@ -77,6 +77,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Fixed
 
+- `parse` and `parseMoney` no longer read the Swiss mark for no centimes as a minus sign. A minus
+  directly after a dot that directly follows the number adds no sign, nor do further minuses
+  directly after it: `CHF 12.-`, `12.- CHF`, `12.--` and `1’200.-` now read as positive, and so
+  does `12.50.-`, where all read as negative before. `-12.-`, `(12.-)`, `12-` and `12. -` are
+  negative as before. The Rust port does the same.
 - `parse` and `parseMoney` no longer make an amount negative for a remark or a hyphenated word
   beside it. Parentheses now count only when they enclose the number, and a hyphen or minus
   directly between two letters counts as part of a word. These now read as positive, where they

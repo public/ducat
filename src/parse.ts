@@ -319,7 +319,8 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
 /**
  * Whether the signs around the number make it negative: a minus that isn't inside a word, or
  * parentheses that enclose the number. A pair on one side is a remark; throws for a parenthesis
- * without its partner. `prefix` and `suffix` have the currency's own texts blanked out; `before`
+ * without its partner. A dot right after the number and the minuses right after it are the mark for
+ * no cents (`CHF 12.-`), not a sign. `prefix` and `suffix` have the currency's own texts blanked out; `before`
  * and `after` are the same as typed, position for position.
  */
 function isNegativeAffix(
@@ -333,10 +334,17 @@ function isNegativeAffix(
   let open = 0;
   /** how many of the parentheses opened before the number are still open */
   let around = 0;
+  // where the suffix starts after the mark for no cents: ".-", ".--"
+  let mark = 0;
+  if (after[0] === '.') {
+    do {
+      mark++;
+    } while (after[mark] === '-' || after[mark] === '−');
+  }
   // two indexed passes, over the prefix and the suffix: every negative amount takes this path
   for (let at = 0; at < 2 && open >= 0; at++) {
     const side = at === 0 ? prefix : suffix;
-    for (let i = 0; i < side.length && open >= 0; i++) {
+    for (let i = at === 0 ? 0 : mark; i < side.length && open >= 0; i++) {
       const ch = side[i];
       if (ch === '(') {
         open++;
@@ -368,10 +376,10 @@ function isNegativeAffix(
  * symbol and code, spaces and bidi marks around the number are skipped, another currency's throws
  * (the currency is the `currency` argument, never guessed from the text). Parentheses around the
  * number (accounting style) make it negative, and so does a minus sign (ASCII or U+2212) before or
- * after it, unless it stands directly between two letters (`pre-tax`). A pair of parentheses on
- * one side of the number is a remark and adds no sign (`12.50 (incl. VAT)`); one without its
- * partner throws. Inside the number
- * only digits, the locale's group separator (before the decimal separator) and one decimal
+ * after it, unless it stands directly between two letters (`pre-tax`), or after a dot that
+ * directly follows the number, where it means no cents (`CHF 12.-`, `12.--`). A pair of parentheses
+ * on one side of the number is a remark and adds no sign (`12.50 (incl. VAT)`); one without its
+ * partner throws. Inside the number only digits, the locale's group separator (before the decimal separator) and one decimal
  * separator are allowed.
  *
  * Group separators must be where the locale puts them (`1.234,50` in de-DE, `1,23,456.78` in

@@ -117,6 +117,62 @@ fn parse_money_judges_signs_as_parse_does() {
     }
 }
 
+// Swiss prices write "no centimes" after the dot: `CHF 12.-` is twelve francs, not minus twelve.
+#[test]
+fn the_dash_that_stands_for_no_centimes_adds_no_sign() {
+    for (text, amount) in [
+        ("CHF 12.-", "12.00"),
+        ("Fr. 12.-", "12.00"),
+        ("12.- CHF", "12.00"),
+        ("CHF 12.−", "12.00"),
+        ("CHF 12.--", "12.00"),
+        ("CHF 12.-−", "12.00"),
+        ("CHF 12.−-", "12.00"),
+        ("1’200.-", "1200.00"),
+        ("1'200.-", "1200.00"),
+        ("CHF 12.50.-", "12.50"),
+        ("-12.-", "-12.00"),
+        ("CHF −12.--", "-12.00"),
+        ("(12.-)", "-12.00"),
+        ("(CHF 12.--)", "-12.00"),
+        ("12.- -", "-12.00"),
+        ("12-", "-12.00"),
+        ("12 -", "-12.00"),
+        ("12. -", "-12.00"),
+        ("12--", "-12.00"),
+    ] {
+        assert_eq!(read(text, "CHF", "de-CH").unwrap(), amount, "{text}");
+    }
+    assert_eq!(read("12.-", "USD", "en").unwrap(), "12.00");
+    assert_eq!(read("$12.-", "USD", "en").unwrap(), "12.00");
+    assert_eq!(read("12.- €", "EUR", "de-DE").unwrap(), "12.00");
+    // the dot is de-DE's group separator too: the one after the last digit is still the mark's
+    assert_eq!(read("1.200.-", "EUR", "de-DE").unwrap(), "1200.00");
+    for (text, code, tag) in [
+        ("12.–", "CHF", "de-CH"),
+        ("12.—", "CHF", "de-CH"),
+        ("12,-", "CHF", "de-CH"),
+        ("12:-", "CHF", "de-CH"),
+        ("12,-", "EUR", "de-DE"),
+        ("12,- €", "EUR", "nl-NL"),
+    ] {
+        assert!(
+            matches!(read(text, code, tag), Err(Error::Syntax(_))),
+            "{text}"
+        );
+    }
+    let locale = Locale::new("de-CH").unwrap();
+    for (text, amount) in [
+        ("CHF 12.-", "12.00"),
+        ("1’200.- CHF", "1200.00"),
+        ("CHF 12.--", "12.00"),
+        ("-12.- CHF", "-12.00"),
+    ] {
+        let money = parse_money(text, &locale, &ParseMoneyOptions::default()).unwrap();
+        assert_eq!(money.to_decimal().to_string(), amount, "{text}");
+    }
+}
+
 proptest! {
     #![proptest_config(ProptestConfig::with_cases(512))]
 

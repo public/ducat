@@ -229,7 +229,8 @@ fn without_own_texts(side: &str, texts: &[String]) -> String {
 
 /// Whether the signs around the number make it negative: a minus that isn't inside a word, or
 /// parentheses that enclose the number. A pair on one side is a remark; a parenthesis without its
-/// partner is an error. `sides` are the prefix and suffix with the currency's own texts blanked
+/// partner is an error. A dot right after the number and the minuses right after it are the mark
+/// for no cents (`CHF 12.-`), not a sign. `sides` are the prefix and suffix with the currency's own texts blanked
 /// out, `written` the same as they stand in the text, byte for byte.
 fn is_negative(sides: [&str; 2], written: [&str; 2]) -> Result<bool, Error> {
     const UNMATCHED: Error = Error::Syntax(SyntaxError::UnmatchedParenthesis);
@@ -237,8 +238,13 @@ fn is_negative(sides: [&str; 2], written: [&str; 2]) -> Result<bool, Error> {
     let mut open = 0_usize;
     // how many of the parentheses opened before the number are still open
     let mut around = 0;
+    // where the suffix starts after the mark for no cents: ".-", ".--"
+    let mark = written[1].strip_prefix('.').map_or(0, |dashes| {
+        written[1].len() - dashes.trim_start_matches(['-', '−']).len()
+    });
     for (index, (side, written)) in sides.into_iter().zip(written).enumerate() {
-        for (at, ch) in side.char_indices() {
+        let from = if index == 0 { 0 } else { mark };
+        for (at, ch) in side.char_indices().skip_while(|&(at, _)| at < from) {
             match ch {
                 '(' => open += 1,
                 ')' => {
@@ -516,7 +522,8 @@ impl<'a> OtherCurrencies<'a> {
 /// spaces and bidi marks around the number are ignored (the currency is the argument, never guessed
 /// from the text). Parentheses around the number (accounting style) make it negative, and so does a
 /// minus sign (ASCII or U+2212) before or after it, unless it stands directly between two letters
-/// (`pre-tax`). A pair of parentheses on one side of the number is a remark and adds no sign
+/// (`pre-tax`), or after a dot that directly follows the number, where it means no cents
+/// (`CHF 12.-`, `12.--`). A pair of parentheses on one side of the number is a remark and adds no sign
 /// (`12.50 (incl. VAT)`); one without its partner is an error. The currency's own code, symbol,
 /// narrow symbol or long name, as the locale writes it, counts as a whole and adds no sign,
 /// whatever its characters (`S/` in es-PE, CLF's `Chilean units of account (UF)` in en). Inside the

@@ -156,3 +156,57 @@ describe('parse: a remark never changes the sign', () => {
 function abs(value: bigint): bigint {
   return value < 0n ? -value : value;
 }
+
+// Swiss prices write "no centimes" after the dot: `CHF 12.-` is twelve francs, not minus twelve.
+describe('parse: the dash that stands for no centimes', () => {
+  it.each([
+    ['CHF 12.-', '12.00'],
+    ['Fr. 12.-', '12.00'],
+    ['12.- CHF', '12.00'],
+    ['CHF 12.−', '12.00'],
+    ['CHF 12.--', '12.00'],
+    ['CHF 12.-−', '12.00'],
+    ['CHF 12.−-', '12.00'],
+    ['1’200.-', '1200.00'],
+    ["1'200.-", '1200.00'],
+    ['CHF 12.50.-', '12.50'],
+    ['-12.-', '-12.00'],
+    ['CHF −12.--', '-12.00'],
+    ['(12.-)', '-12.00'],
+    ['(CHF 12.--)', '-12.00'],
+    ['12.- -', '-12.00'],
+    ['12-', '-12.00'],
+    ['12 -', '-12.00'],
+    ['12. -', '-12.00'],
+    ['12--', '-12.00'],
+  ])('%s is %s', (text, amount) => {
+    expect(read(text, 'CHF', 'de-CH')).toBe(amount);
+  });
+
+  it('is read so in any locale', () => {
+    expect(read('12.-')).toBe('12.00');
+    expect(read('$12.-')).toBe('12.00');
+    expect(read('12.- €', 'EUR', 'de-DE')).toBe('12.00');
+    // the dot is de-DE's group separator too: the one after the last digit is still the mark's
+    expect(read('1.200.-', 'EUR', 'de-DE')).toBe('1200.00');
+  });
+
+  it('is read so by parseMoney', () => {
+    const detect = (text: string) => toDecimal(parseMoney(text, 'de-CH'));
+    expect(detect('CHF 12.-')).toBe('12.00');
+    expect(detect('1’200.- CHF')).toBe('1200.00');
+    expect(detect('CHF 12.--')).toBe('12.00');
+    expect(detect('-12.- CHF')).toBe('-12.00');
+  });
+
+  it.each([
+    ['12.–', 'CHF', 'de-CH'],
+    ['12.—', 'CHF', 'de-CH'],
+    ['12,-', 'CHF', 'de-CH'],
+    ['12:-', 'CHF', 'de-CH'],
+    ['12,-', 'EUR', 'de-DE'],
+    ['12,- €', 'EUR', 'nl-NL'],
+  ])('%s as %s in %s is still refused', (text, currency, locale) => {
+    expect(() => parse(text, currency, locale)).toThrow(SyntaxError);
+  });
+});

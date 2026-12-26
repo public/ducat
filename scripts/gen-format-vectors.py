@@ -938,12 +938,16 @@ def is_plain_affix(side: str, currency: str, tag: str) -> bool:
 def is_negative(sides: tuple, written: tuple) -> bool:
     """Whether the signs around the number make it negative (docs/reference/parse.md): parentheses
     that enclose the number, or a minus that doesn't stand directly between two letters of the text
-    as written. A pair on one side is a remark; one without its partner is refused. `sides` are the
+    as written. A dot right after the number and the minuses right after it are the mark for no
+    cents, not a sign. A pair on one side is a remark; one without its partner is refused. `sides` are the
     prefix and suffix with the currency's own texts blanked out."""
     negative = False
     opened = []  # for each open parenthesis, whether it stands before the number
+    mark = re.match(r"\.[-−]*", written[1])
     for index, (side, before_blanking) in enumerate(zip(sides, written)):
         for at, ch in enumerate(side):
+            if index == 1 and mark is not None and at < mark.end():
+                continue
             if ch == "(":
                 opened.append(index == 0)
             elif ch == ")":
@@ -1761,10 +1765,32 @@ def parse_rows(tags: list, general: bool):
         ("US$-12,50", "USD", "nl", None),
         ("Total - 12.50", "USD", "en", None),
         ("12.50 (-)", "USD", "en", None),
+        # the mark for no cents after a dot, and the minuses that still count beside it
+        ("CHF 12.-", "CHF", "de-CH", None),
+        ("Fr. 12.-", "CHF", "de-CH", None),
+        ("12.- CHF", "CHF", "de-CH", None),
+        ("1’200.-", "CHF", "de-CH", None),
+        ("CHF 12.−", "CHF", "de-CH", None),
+        ("CHF 12.--", "CHF", "de-CH", None),
+        ("CHF 12.-−", "CHF", "de-CH", None),
+        ("1.200.-", "EUR", "de-DE", None),
+        ("CHF 12.50.-", "CHF", "de-CH", None),
+        ("-12.-", "CHF", "de-CH", None),
+        ("(12.-)", "CHF", "de-CH", None),
+        ("12.- -", "CHF", "de-CH", None),
+        ("12. -", "CHF", "de-CH", None),
+        ("12.-", "USD", "en", None),
+        ("12.- €", "EUR", "de-DE", None),
+        ("12.–", "CHF", "de-CH", None),
+        ("12,-", "EUR", "de-DE", None),
     ]:
         parse.append(parse_row(text, currency, tag, options))
     for text, tag, options in [
         ("CHF 1’234.50", "de-CH", None),
+        ("CHF 12.-", "de-CH", None),
+        ("1’200.- CHF", "de-CH", None),
+        ("CHF 12.--", "de-CH", None),
+        ("-12.- CHF", "de-CH", None),
         ("1.234,50 €", "de-DE", None),
         ("$5.00", "en-CA", None),
         ("$5.00", "en-CA", {"hint": "CAD"}),
