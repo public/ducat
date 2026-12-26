@@ -16,6 +16,7 @@ import {
   transactionToJSON,
   type Journal,
   type LedgerStore,
+  type Leg,
   type Transaction,
   type TransactionFields,
 } from '../src/entries/ledger.js';
@@ -133,6 +134,31 @@ describe('reversal', () => {
     // the JSON is the caller's to change
     expect(Object.isFrozen(transactionToJSON(back).follows)).toBe(false);
     expect(transactionFromJSON(transactionToJSON(back))).toEqual(back);
+  });
+
+  it('takes the key, so a reversal sent again under a new id is a retry, not a second one', () => {
+    const books = journal();
+    const sale = books.post(move('a')).transaction;
+    const first = books.post(undo(sale, 'r1', { key: 'refund-1' })).transaction;
+    expect(first.key).toBe('refund-1');
+    expect(books.post(undo(sale, 'r2', { key: 'refund-1' }))).toEqual({
+      transaction: first,
+      duplicate: true,
+    });
+  });
+
+  it('takes the description', () => {
+    expect(reversal(paid, { id: 'r', effective: '2026-03-03', description: 'why' })).toHaveProperty(
+      'description',
+      'why',
+    );
+  });
+
+  it('takes the metadata', () => {
+    const metadata = { ticket: '7' };
+    expect(reversal(paid, { id: 'r', effective: '2026-03-03', metadata }).metadata).toEqual(
+      metadata,
+    );
   });
 
   it('refuses follows among its fields (TypeError), and unknown ones', () => {
@@ -279,6 +305,13 @@ describe('checkCommit', () => {
     expect(checkCommit(sale, { supports: undefined } as object)).toBe('write');
   });
 
+  it('refuses a targetFollowedBy recorded after lastRecorded, as any one found (RangeError)', () => {
+    const target = move('a');
+    const first = undo(target, 'b', { recorded: instant(1) });
+    const found = { target, targetFollowedBy: first, lastRecorded: at };
+    expect(refusal(() => checkCommit(undo(target, 'c'), found))).toBe(RangeError);
+  });
+
   it('types accounts by the chart, or by the five default prefixes', () => {
     const till = move('t', {}, 'till');
     expect(refusal(() => checkCommit(till, {}))).toBe('account');
@@ -357,6 +390,10 @@ function mapStore() {
           return { transaction: found.byKey!, duplicate: true };
         }
         await pause();
+        // the three unique constraints: a database refuses the row, it doesn't overwrite one
+        if (byId.has(given.id) || byKey.has(key) || byFollowed.has(followed ?? '')) {
+          throw new Error('unique constraint');
+        }
         byId.set(given.id, row);
         byKey.set(key, row);
         if (followed !== undefined) {
@@ -432,6 +469,40 @@ function view(books: Journal, bounds?: { effective?: string; recorded?: string }
       .rows.map((row) => `${row.account} ${row.currency} ${row.debit} ${row.credit}`),
   };
 }
+
+describe('the books', () => {
+  it('have no function that edits or deletes, and nothing returned changes them', () => {
+    const books = journal();
+    expect(Object.keys(books).sort()).toEqual([
+      'balance',
+      'byId',
+      'get',
+      'lastRecorded',
+      'post',
+      'transactions',
+      'trialBalance',
+    ]);
+    const { transaction: stored } = books.post(move('a'));
+    const before = view(books);
+    const writes = [
+      () => (books.transactions() as Transaction[]).pop(),
+      () => Object.assign(stored, { effective: '2026-01-01' }),
+      () => (stored.legs as Leg[]).pop(),
+      () => Object.assign(stored.legs[0]!, { account: 'assets:cash' }),
+      () => Object.assign(stored.legs[0]!.amount, { currency: 'USD' }),
+      () => Object.assign(books.byId('a')!, { id: 'b' }),
+      () => Object.assign(books.get('a')!, { key: 'b' }),
+      () => Object.assign(books.transactions()[0]!, { effective: '2026-01-01' }),
+    ];
+    for (const write of writes) {
+      expect(write).toThrow(TypeError);
+    }
+    // the reports are fresh ones
+    (books.trialBalance().rows as unknown[]).length = 0;
+    expect(view(books)).toEqual(before);
+    expect(books.transactions()).toEqual([stored]);
+  });
+});
 
 describe('a store written as the page says', () => {
   it('gives what journal() gives, for commits that interleave', async () => {

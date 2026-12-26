@@ -1,6 +1,6 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form) the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`) and, completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`) and, completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
@@ -18,7 +18,7 @@ All are free functions and plain data: no `Money` methods, no global state, no c
 
 **A transaction is a list of legs, and in each currency the legs' amounts sum to zero.** Nothing but those amounts enters the sum.
 
-<!-- doctest: skip (not built) -->
+<!-- doctest: skip (declarations) -->
 
 ```ts
 interface Leg {
@@ -33,7 +33,7 @@ A leg's `amount` is `Money`, not `ExactMoney`. No account can pay or receive a t
 
 ## Transactions (beads .2 and .8)
 
-<!-- doctest: skip (not built) -->
+<!-- doctest: skip (declarations) -->
 
 ```ts
 transaction(legs: readonly Leg[], fields: TransactionFields): Transaction;
@@ -110,7 +110,7 @@ A retry must **send the same transaction again**, not compute it again: a settle
 
 ### Reversals
 
-<!-- doctest: skip (not built) -->
+<!-- doctest: skip (declarations) -->
 
 ```ts
 reversal(t: Transaction, fields: Omit<TransactionFields, 'follows'>): Transaction;
@@ -169,7 +169,7 @@ interface TrialBalance {
 
 **Cost.** `post` takes time in proportion to the transaction alone, however many are stored: the journal indexes them by id, by key and by the id followed. `balance` and `trialBalance` read every stored leg each time (the trial balance also sorts its accounts), and `transactions()` copies the list. A journal that holds running totals would not answer for past dates.
 
-**Replay.** `journal({ chart, history: j.transactions() })` posts stored transactions in their order, applying every rule to them (but floors, from bead .7), and gives the same balances and reports. A repeated id in `history` is a retry like any other.
+**Replay.** `journal({ chart, history: j.transactions() })` posts stored transactions in their order, applying every rule to them (but floors, from bead .7), and gives the same balances and reports. A repeat within `history` is treated as `post` treats it: the same key and content is a retry, the same key with other content is refused (`key`), and a stored id with another key is refused (`id`).
 
 A sale, its payment and the payment's reversal:
 
