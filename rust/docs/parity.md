@@ -223,6 +223,25 @@ No split in Rust: unused methods cost nothing ([mapping](design.md#mapping-ducat
 | `extractTax` | `Money::extract_tax` | divergent: [no default rounding](design.md#decisions-made-while-building-milestone-1) | |
 | `percentage` | `Money::percentage` | divergent: [no default rounding](design.md#decisions-made-while-building-milestone-1) | |
 
+### `./ledger`
+
+Not ported yet: Rust follows once the TypeScript API is used.
+
+| TS | Rust | status | note |
+|---|---|---|---|
+| `Leg` | | missing | |
+| `Transaction` | | missing | |
+| `TransactionFields` | | missing | |
+| `TransactionJSON` | | missing | |
+| `UnbalancedTransactionError` | | missing | |
+| `UnbalancedTransactionError#imbalances` | | missing | |
+| `UnbalancedTransactionError#name` | | missing | |
+| `credit` | | missing | |
+| `debit` | | missing | |
+| `transaction` | | missing | |
+| `transactionFromJSON` | | missing | |
+| `transactionToJSON` | | missing | |
+
 ### `./math`
 
 [`ducat::math`](../crates/ducat/src/math.rs) (feature `math`); the ratio arithmetic is `Ratio`'s own.
@@ -1338,7 +1357,7 @@ Re-exports every plugin entry and `./fn`'s functions, and installs every plugin'
 Every `missing` row, grouped into pull requests in the order users would hit them. None is decided yet; they are
 proposals.
 
-None: every row above is ported or decided. What remains is below, outside parity.
+1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `Leg`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`.
 
 ### Follow-ups, not parity
 

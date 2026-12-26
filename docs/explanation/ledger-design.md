@@ -1,6 +1,6 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1). **Nothing described here is built.** No ledger entry, function or type named below exists yet. The blocks that run use only what ducat has today, and CI checks their figures; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built (ducat-523.2): transactions alone**, in [`@ducatjs/money/ledger`](../reference/ledger.md): `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form, without `key` and `follows`. Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It does not store anything, check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
@@ -27,7 +27,7 @@ interface Leg {
 }
 ```
 
-`debit(account, amount)` and `credit(account, amount)` each take a positive amount (otherwise `RangeError`), so calling code reads as bookkeeping and no sign is chosen by hand. The stored leg has one signed amount. Refused: a `side` field with unsigned amounts, which every sum would have to branch on; and one record of `from`, `to` and `amount`, which can't say that three legs belong together or hold two currencies. A double-entry posting and a UTXO input or output are both legs ([below](#utxo-beads-4-and-9)).
+`debit(account, amount)` and `credit(account, amount)` each take a valid account and a positive amount (otherwise `RangeError`, or `TypeError` for a wrong type), so calling code reads as bookkeeping and no sign is chosen by hand. The stored leg has one signed amount. Refused: a `side` field with unsigned amounts, which every sum would have to branch on; and one record of `from`, `to` and `amount`, which can't say that three legs belong together or hold two currencies. A double-entry posting and a UTXO input or output are both legs ([below](#utxo-beads-4-and-9)).
 
 A leg's `amount` is `Money`, not `ExactMoney`. No account can pay or receive a third of a cent, and exact fractions would put a denominator in every balance. A leg keeps the scale its `Money` has, so one the caller made finer than the currency's exponent stays finer. What rounding leaves out is noted beside the legs ([residuals](#rounding-residuals-bead-6)), never posted as one.
 
@@ -54,15 +54,18 @@ interface Transaction extends Readonly<TransactionFields> {
 }
 ```
 
-- `transaction()` throws `UnbalancedTransactionError` (a `RangeError`) when a currency doesn't sum to zero. Its `imbalances: Money[]` holds each non-zero sum, in the order the currencies first appear, and its message names them: `Unbalanced transaction: EUR 1.00, USD -0.50`.
-- It throws `RangeError` for no legs, a zero amount, an account name that isn't valid, an empty `id` or `key`, or a date that isn't one of the two forms above and a real day and time. The result is frozen all the way down: the transaction, its legs array, each leg, `follows` and `metadata`, all copies of the caller's (`Money` is already immutable).
+- `transaction()` throws `UnbalancedTransactionError` (a `RangeError`) when a currency doesn't sum to zero. Its `imbalances: Money[]` holds each non-zero sum, at the largest scale of that currency's legs, in the order the currencies first appear among the legs, and its message names them: `Unbalanced transaction: EUR 1.00, USD -0.50`.
+- It throws `RangeError` for no legs, a zero amount, an account name that isn't valid, an empty `id` or `key`, or a date that isn't one of the two forms above and a real day and time. A wrong type, `null` included, is a `TypeError`, a missing `id` or `effective` among them. When several rules are broken, which error is thrown isn't promised; the sums are checked last.
+- The result is frozen all the way down: the transaction, its legs array, each leg, its `Money`, `follows` and `metadata`, all copies of the caller's. `Money` instances are otherwise unfrozen, because freezing costs construction time (`src/money.ts`), so JavaScript could change one the caller still holds; a ledger leg can afford the cost. The caller's own `Money` stays unfrozen.
 - `transaction()` and `checkCommit` refuse an unknown field of the fields, a leg or `follows` (`TypeError`; one set to `undefined` counts as absent) and an unknown `follows.kind` (`RangeError`), so a JavaScript caller's `pending` is not dropped without a word.
+- An **unknown field** is an enumerable name that isn't listed, own or inherited, whose value isn't `undefined`. A name only inherited from `Object.prototype` (of any realm) is not one, or a library that extends it would make every transaction throw. Listed fields are read once each, so getters and inherited ones work. Symbol and non-enumerable keys are ignored.
+- `metadata` must be a plain object: its prototype is `null`, or has a `null` prototype, so objects of another realm count. A `Map`, a `Date`, an array or a class instance is a `TypeError`, since it would be emptied without a word. Its own enumerable string keys are copied, `__proto__` as an ordinary one, and their values are strings.
 - `id` is the caller's. A generated one would make every retry a new transaction, and the second argument is required for that reason. `effective` is a date string only: a `Date` would need a time zone to say which day it is.
 - An absent `description` or `metadata`, `''` and `{}` are the same, and are left out.
 
 **Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows'`; later beads add reasons.
 
-**JSON.** `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader refuses another version, any unknown field at every level, and an unknown `follows.kind`. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
+**JSON.** `transactionToJSON` applies every rule to what it is given, so it never writes in part a value built by hand. `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader takes an object or a string. A value that is no object is a `TypeError`; then the version is looked at, before any other field (a missing or non-number one is a `TypeError`, another number a `RangeError`, so a newer file is refused for its version). Then it refuses any unknown field at every level and an unknown `follows.kind`. The decimals written count as `money()` counts them, after any exponent. A leg coarser than its currency's exponent reads back at the exponent, equal in value. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
 
 ```json
 {
@@ -125,7 +128,7 @@ It returns `t`'s legs negated, in order (an output and a spend also [swap](#utxo
 
 ## Accounts, balances and the journal (bead .3)
 
-An account is a name: non-empty segments joined by `:`, with no white space at a segment's ends, case-sensitive (`assets:bank:eur`). There is no list of accounts to open first. A **chart** gives types to prefixes:
+An account is a name: non-empty segments joined by `:`, with no white space at a segment's ends, case-sensitive (`assets:bank:eur`). White space is what `String.prototype.trim` removes, ECMAScript's WhiteSpace and LineTerminator: U+FEFF is among them and U+0085 is not. Rust's `char::is_whitespace` has it the other way round, so the port follows this set and not that function, or a stored ledger would load in one language only. There is no list of accounts to open first. A **chart** gives types to prefixes:
 
 <!-- doctest: skip (not built) -->
 
@@ -564,11 +567,9 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 | .12  | needs book values, which .9 adds                                                                                                                                         |
 | .14  | parsers return statement entries, not transactions                                                                                                                       |
 
-## Open questions for Alex
+## Decided
 
-Public promises, with a suggestion for each; none is decided.
-
-1. **The names** `@ducatjs/money/ledger` and `/ledger/utxo`. Suggested as written.
-2. **The JSON format** (`version: 1`) as a stable form. Suggested: promise that 1 stays readable.
-3. **Refusing an earlier `recorded`.** Suggested: keep it; relaxing later is compatible, tightening is not.
-4. **Commodities through the global currency list.** Suggested: accept it, and document the code clash.
+- **The names are `@ducatjs/money/ledger` and `/ledger/utxo`** (Alex, 2026-12-26): one entry for the books and one for outputs, so that double entry doesn't pay for coin selection.
+- **Version 1 of the JSON form stays readable in later releases** (Alex, 2026-12-26). Stored books outlive the code that wrote them. A stored version 1 file is to be a fixture that every later release reads.
+- **A transaction recorded earlier than the last one will be refused** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule later is compatible where tightening it would not be.
+- **Shares, points and other commodities live in the one global currency list** (Alex, 2026-12-26). A second quantity type would need every rule twice. The price, which the reference must say when commodities arrive, is a code clash: a code is defined once for the whole program and can't redefine an ISO one, so two commodities, or a commodity and a currency, can't share a code.

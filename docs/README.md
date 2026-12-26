@@ -62,7 +62,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 [The entries](reference/README.md) lists every package entry: what it installs on `Money` and what it exports.
 
 - The core: [`@ducatjs/money`](reference/money.md), [`/fn` and `/iso`](reference/fn.md), [`/all`](reference/all.md), [`/dev`](reference/dev.md)
-- Arithmetic and rounding: [`/allocate`](reference/allocate.md), [`/tax`](reference/tax.md), [`/math`](reference/math.md), [`/exact`](reference/exact.md), [`/policy`](reference/policy.md), [`/cash`](reference/cash.md), [`/pricing`](reference/pricing.md), [`/context`](reference/context.md), [`/finance`](reference/finance.md)
+- Arithmetic and rounding: [`/allocate`](reference/allocate.md), [`/tax`](reference/tax.md), [`/ledger`](reference/ledger.md), [`/math`](reference/math.md), [`/exact`](reference/exact.md), [`/policy`](reference/policy.md), [`/cash`](reference/cash.md), [`/pricing`](reference/pricing.md), [`/context`](reference/context.md), [`/finance`](reference/finance.md)
 - Decimals: [`/fixed` and `/fixed/money`](reference/fixed.md)
 - Conversion: [`/convert`](reference/convert.md), [rate sources](reference/rate-sources.md) (`/convert/ecb`, `/history`, `/boc`, `/fed`, `/boe`, `/hmrc`, `/fetch`, `/stripe-fx`, `/adyen-fx`)
 - Text: [`/format`](reference/format.md), [`/parse`](reference/parse.md), [`/words`](reference/words.md)
@@ -86,4 +86,4 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [Where money arithmetic goes wrong](explanation/footguns.md): floats, double rounding, lost cents, overflow and lenient parsing in other libraries, with code
 - [The finance module's design](explanation/finance-design.md)
 - [The design for taxes and duties](explanation/tax-design.md): not built yet
-- [The design for a ledger](explanation/ledger-design.md): not built yet
+- [The design for a ledger](explanation/ledger-design.md): only transactions are built

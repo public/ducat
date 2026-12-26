@@ -22,6 +22,8 @@ Installed methods are global at run time, and that is the cost of this design. T
 
 ## The plain functions: `/fn`
 
+`/fn` and `/all` leave out [`@ducatjs/money/ledger`](../reference/ledger.md): names such as `transaction` and `debit` say too little outside it. The ledger is free functions only and installs nothing on `Money`.
+
 Code that must not change any prototype (a library built on ducat, for example) can use the plain functions from `@ducatjs/money/fn` instead. `/fn` offers the same functions without touching the prototype, for function-level tree-shaking: even the core methods are installed by the root entry rather than written into the class, so `/fn` programs carry only what they call. The core methods (`add`, `round`, `toDecimal`...) work the same way: the root entry `@ducatjs/money` installs them, so a program that imports only `/fn` has Money values without methods and keeps only the functions it calls.
 
 ## Currencies are registered by import, too

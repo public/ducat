@@ -9,6 +9,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- `@ducatjs/money/ledger`, the start of a ledger: `transaction()` builds a transaction from legs and
+  refuses one that doesn't sum to zero in every currency (`UnbalancedTransactionError`), with
+  `debit`, `credit` and a versioned JSON form (`transactionToJSON`, `transactionFromJSON`). Version 1
+  of the JSON stays readable in later releases. It is not part of `/fn` or `/all`, has no journal
+  yet, and adds 1.45 kB gzipped over the core.
 - `import '@ducatjs/money/dev'` (for development) makes a call to a method whose module isn't
   imported throw an error that names the import, such as `addTax comes from @ducatjs/money/tax:
   import '@ducatjs/money/tax'`, where JavaScript alone says `m.addTax is not a function`. With it,

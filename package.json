@@ -58,6 +58,9 @@
       "tax": [
         "./dist/plugins/tax.d.ts"
       ],
+      "ledger": [
+        "./dist/entries/ledger.d.ts"
+      ],
       "math": [
         "./dist/plugins/math.d.ts"
       ],
@@ -253,6 +256,10 @@
     "./tax": {
       "types": "./dist/plugins/tax.d.ts",
       "default": "./dist/plugins/tax.js"
+    },
+    "./ledger": {
+      "types": "./dist/entries/ledger.d.ts",
+      "default": "./dist/entries/ledger.js"
     },
     "./math": {
       "types": "./dist/plugins/math.d.ts",

@@ -233,7 +233,7 @@ A discount on the whole document is the caller's: spread it over the line amount
 
 ## Turning a result into a ledger transaction
 
-The ledger is designed in [its own document](ledger-design.md) (ducat-523.1) and not built; this design fixes only what the result holds: `payable − net − Σ totals − adjustment = 0`, all exact `Money`. For a sale that is one entry each for the customer (`payable`), revenue (`−net`), tax payable per levy (`−amount`) and the rounding account (`−adjustment`), summing to zero, leaving out zero amounts. An import maps the same figures differently, for example only the levies are owed to customs. `residual` values are not money and are never legs; a ledger may note them beside the legs ([the ledger design](ledger-design.md#rounding-residuals-bead-6)), and a billed tax is owed as billed.
+The ledger is designed in [its own document](ledger-design.md) (ducat-523.1), of which only transactions are built; this design fixes only what the result holds: `payable − net − Σ totals − adjustment = 0`, all exact `Money`. For a sale that is one entry each for the customer (`payable`), revenue (`−net`), tax payable per levy (`−amount`) and the rounding account (`−adjustment`), summing to zero, leaving out zero amounts. An import maps the same figures differently, for example only the levies are owed to customs. `residual` values are not money and are never legs; a ledger may note them beside the legs ([the ledger design](ledger-design.md#rounding-residuals-bead-6)), and a billed tax is owed as billed.
 
 A CHF 9.95 sale at 8.1%, paid in cash:
 
@@ -470,7 +470,7 @@ console.log(formatAssessment(result));
 | per line and component: basis, rate, exact, rounded, residual | `LevyCell`; the basis of a `perUnit` rate is `quantities`                                   |
 | totals per component and per rate                             | `totals`: one id is one rate, each total carries it; merging equal percents is the caller's |
 | JSON round-trips exactly                                      | yes                                                                                         |
-| balanced ledger transaction on #79 and #88                    | **left out** until ducat-523.1; the result holds what it needs                              |
+| balanced ledger transaction on #79 and #88                    | **left out** until ducat-523.11; the result holds what it needs                             |
 | human-readable summary                                        | `formatAssessment`                                                                          |
 
 ### ducat-eg3.7: EN 16931 (#159)
@@ -518,7 +518,7 @@ If it did not fit (categories other than standard-rated have not been read), the
 
 ### ducat-eg3.8: Japan and China (#169)
 
-**Proposed: documented, tested example rules, and no preset code.** `level` and `mode` say all of it, so a preset would add only ducat's claim about each country's law. The bead states the following; none of it has been checked against a publication. Japan: rounded once per rate per invoice, the direction left to the business. China: 2 decimals per line, with a tolerance between the line taxes and the computed total.
+**Decided: documented, tested example rules, and no preset code** (Alex, 2026-12-26). `level` and `mode` say all of it, so a preset would add only ducat's claim about each country's law. The bead states the following; none of it has been checked against a publication. Japan: rounded once per rate per invoice, the direction left to the business. China: 2 decimals per line, with a tolerance between the line taxes and the computed total.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -579,14 +579,14 @@ Read from the npm packages named; nothing else is claimed about these products.
 eg3.2, eg3.3, eg3.5, eg3.4, eg3.6, eg3.7, eg3.8. Duties need conditions and bounds, so .5 comes before .4.
 
 - **eg3.2**: "every rounding mode" becomes the six mirrored modes. Lines name their levies. A discount is a line amount, and each levy's `base` states the order of discount and tax.
-- **eg3.6**: totals are per levy id (merging equal percents is the caller's), and the ledger conversion waits for ducat-523.1.
+- **eg3.6**: totals are per levy id (merging equal percents is the caller's), and the ledger posting is ducat-523.11, which comes after it.
 - **eg3.7**: a separate entry.
-- **eg3.8**: example rules instead of presets, if Alex agrees; the China tolerance stays with the caller.
+- **eg3.8**: example rules instead of presets; the China tolerance stays with the caller.
 
-## Open questions for Alex
+## Decided
 
-1. **The name** `levies`. Suggested: take it.
-2. **Japan and China**: examples or preset code? Suggested: examples. A preset promises to follow a law we have not read; a cash-rounding rule is one step with a source to check.
-3. **EN 16931 preset**: the one named standard with code. Suggested: ship it, since it encodes calculation rules that CI can check against CEN's artefact, and no rates.
-4. **CEN's test files** (EUPL 1.2) as fixtures in the repository. Suggested: fetch them in CI at a pinned version, and copy none into the package.
-5. **Four rounding modes refused**, which users will notice. Suggested: keep the refusal; it can be relaxed later, while the reverse would break callers.
+- **The name is `@ducatjs/money/levies`** (Alex, 2026-12-26): it covers taxes, duties and fees set by law, and `charges` already means something else twice.
+- **Japan's and China's rounding are documented, tested examples, with no presets** (Alex, 2026-12-26). `level` and `mode` say all of it, and a preset would promise to follow a law we have not read.
+- **An EN 16931 preset and validator, in an entry of their own, without tax rates** (Alex, 2026-12-26): it is a standard whose calculation rules CI can check against CEN's artefact.
+- **CI will fetch CEN's test files at a pinned version, and the package will hold no copy** (Alex, 2026-12-26): they are under the EUPL 1.2.
+- **`ceil`, `floor`, `halfCeil` and `halfFloor` stay refused in this entry** (Alex, 2026-12-26). A credit note would not mirror its invoice; allowing them later is compatible, while the reverse would break callers.
