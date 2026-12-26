@@ -8855,7 +8855,15 @@
               },
               {
                 "type": "object",
-                "required": ["lines", "totals", "net", "gross", "adjustment", "payable"],
+                "required": [
+                  "lines",
+                  "totals",
+                  "conversions",
+                  "net",
+                  "gross",
+                  "adjustment",
+                  "payable"
+                ],
                 "additionalProperties": false,
                 "properties": {
                   "rule": {
@@ -8865,6 +8873,9 @@
                     "type": "array"
                   },
                   "totals": {
+                    "type": "array"
+                  },
+                  "conversions": {
                     "type": "array"
                   },
                   "net": {

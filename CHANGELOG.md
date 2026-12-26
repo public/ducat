@@ -27,8 +27,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   `levyRule` checks a rule given as plain data, and `assess` applies it to a document's lines, with
   percent levies, levies on earlier levies (`base`), tax-exclusive and tax-inclusive prices and
   rounding per line, per rate or per document, a levy's own rounding and cash rounding of the
-  total, returning each levy's rounded figure, exact value and residual. ducat ships no rates. It is
-  not part of `/fn` or `/all`, and adds 5.32 kB gzipped over the core.
+  total, returning each levy's rounded figure, exact value and residual. A levy may have conditions
+  (`when`: at least, over, up to or below a threshold, per line, consignment or document) and a
+  minimum and maximum (`min`, `max`), and line amounts, thresholds and bounds may be in other
+  currencies, converted with the document's `rates` and recorded in `conversions`. ducat ships no
+  rates. It is not part of `/fn` or `/all`, and adds 7.97 kB gzipped over the core.
 - `import '@ducatjs/money/dev'` (for development) makes a call to a method whose module isn't
   imported throw an error that names the import, such as `addTax comes from @ducatjs/money/tax:
   import '@ducatjs/money/tax'`, where JavaScript alone says `m.addTax is not a function`. With it,

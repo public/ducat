@@ -30,7 +30,14 @@ import {
   transactionFromJSON,
   type Journal,
 } from '../../src/ledger.js';
-import { assess, levyRule, type Assessment, type LevyCell } from '../../src/levies.js';
+import {
+  assess,
+  levyRule,
+  type Assessment,
+  type Conversion,
+  type LevyCell,
+  type LevyTotal,
+} from '../../src/levies.js';
 import { convertDetailed } from '../../src/convert.js';
 import {
   CASH_RULES,
@@ -1282,8 +1289,9 @@ function checkCommitRow(row: Row): string[] {
 // an exact value as the levies vectors write it: major units, reduced
 const levyExact = ({ num, den }: { num: bigint; den: bigint }) => `${num}/${den}`;
 
-function assessmentJSON({ rule, lines, totals, net, gross, adjustment, payable }: Assessment) {
-  const cell = ({ id, base, rate, exact: value, amount, residual }: LevyCell) => ({
+function assessmentJSON(assessment: Assessment) {
+  const { rule, lines, totals, conversions, net, gross, adjustment, payable } = assessment;
+  const total = ({ id, base, rate, exact: value, amount, residual }: LevyTotal) => ({
     id,
     base: base.toJSON(),
     rate,
@@ -1291,6 +1299,32 @@ function assessmentJSON({ rule, lines, totals, net, gross, adjustment, payable }
     amount: amount.toJSON(),
     residual: levyExact(residual),
   });
+  const cell = (one: LevyCell) => ({
+    ...total(one),
+    decided: {
+      ...(one.decided.when === undefined
+        ? {}
+        : {
+            when: one.decided.when.map(({ met, compared }) => ({
+              met,
+              compared: { amount: levyExact(compared), currency: compared.currency },
+            })),
+          }),
+      ...(one.decided.bound === undefined ? {} : { bound: one.decided.bound }),
+    },
+  });
+  const conversion = (one: Conversion) => {
+    const rate = { from: one.rate.from, to: one.rate.to };
+    return one.what === 'threshold'
+      ? { ...one, rate }
+      : {
+          ...one,
+          from: one.from.toJSON(),
+          rate,
+          amount: one.amount.toJSON(),
+          residual: levyExact(one.residual),
+        };
+  };
   return {
     ...(rule === undefined ? {} : { rule }),
     lines: lines.map((line) => ({
@@ -1300,7 +1334,8 @@ function assessmentJSON({ rule, lines, totals, net, gross, adjustment, payable }
       levies: line.levies.map(cell),
       gross: line.gross.toJSON(),
     })),
-    totals: totals.map(cell),
+    totals: totals.map(total),
+    conversions: conversions.map(conversion),
     net: net.toJSON(),
     gross: gross.toJSON(),
     adjustment: adjustment.toJSON(),
@@ -1329,8 +1364,19 @@ function levyDocument(document: Row): unknown {
           ),
         };
   };
-  const { lines } = document;
-  return Array.isArray(lines) ? { ...document, lines: lines.map(line) } : document;
+  // a vector writes each Rate as { from, to, rate }; anything else is handed over as it is
+  const rate = (value: unknown) =>
+    Object.keys((value ?? {}) as Row).join() === 'from,to,rate'
+      ? rateFromJSON(value as RateJSON)
+      : value;
+  const { lines, rates } = document;
+  return Array.isArray(lines)
+    ? {
+        ...document,
+        lines: lines.map(line),
+        ...(Array.isArray(rates) ? { rates: rates.map(rate) } : {}),
+      }
+    : document;
 }
 
 function checkLevyRuleRow(row: Row): string[] {
