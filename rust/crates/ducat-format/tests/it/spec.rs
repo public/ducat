@@ -17,10 +17,26 @@ use serde_json::{Value, json};
 
 /// The rows per operation, from the spec's README (as the core runner's `CASES_PER_AREA`).
 const ROWS: [(&str, usize); 3] = [
-    ("format.money", 8388),
-    ("parse.money", 1737),
+    ("format.money", 8390),
+    ("parse.money", 1752),
     ("parse.detect", 1773),
 ];
+
+/// The languages of vector rows that the default build leaves out, and whether this build has
+/// them: without one, its rows are skipped. CI also runs with every language (`--features full`).
+const BEYOND_DEFAULT: [(&str, bool); 3] = [
+    ("ml", cfg!(feature = "ml")),
+    ("my", cfg!(feature = "my")),
+    ("or", cfg!(feature = "or")),
+];
+
+fn left_out(row: &Value) -> bool {
+    let tag = row["locale"].as_str().unwrap_or_default();
+    let language = tag.split('-').next();
+    BEYOND_DEFAULT
+        .iter()
+        .any(|&(name, built)| !built && language == Some(name))
+}
 
 fn kind(error: &Error) -> &'static str {
     match error.kind() {
@@ -282,6 +298,7 @@ fn conformance() -> ExitCode {
     paths.sort();
     let mut counts: BTreeMap<String, (usize, usize)> = BTreeMap::new();
     let mut errors: Vec<String> = Vec::new();
+    let mut skipped: BTreeMap<String, usize> = BTreeMap::new();
     let mut mutation_checked: BTreeMap<String, bool> = BTreeMap::new();
     for path in &paths {
         let name = path.file_name().unwrap().to_string_lossy().into_owned();
@@ -294,6 +311,10 @@ fn conformance() -> ExitCode {
             }
             let rows = table["rows"].as_array().map_or(&[][..], Vec::as_slice);
             for row in rows {
+                if left_out(row) {
+                    *skipped.entry(op.clone()).or_default() += 1;
+                    continue;
+                }
                 let entry = counts.entry(op.clone()).or_default();
                 match check(&op, row) {
                     Ok(()) => entry.0 += 1,
@@ -322,14 +343,18 @@ fn conformance() -> ExitCode {
         }
     }
     println!("ducat-format conformance ({} files)", paths.len());
-    println!("{:<14} {:>7} {:>7}", "operation", "passed", "failed");
+    println!(
+        "{:<14} {:>7} {:>7} {:>7}",
+        "operation", "passed", "failed", "skipped"
+    );
     for (op, want) in ROWS {
         let (passed, failed) = counts.get(op).copied().unwrap_or_default();
-        println!("{op:<14} {passed:>7} {failed:>7}");
-        if passed + failed != want {
+        let left = skipped.get(op).copied().unwrap_or_default();
+        println!("{op:<14} {passed:>7} {failed:>7} {left:>7}");
+        if passed + failed + left != want {
             errors.push(format!(
                 "{op}: {} rows, the README lists {want}",
-                passed + failed
+                passed + failed + left
             ));
         }
         if !mutation_checked.get(op).copied().unwrap_or(false) {

@@ -49,6 +49,9 @@ export function covers(canary: Canary, row: Readonly<Record<string, unknown>>): 
 }
 
 export const CANARIES: readonly Canary[] = [
+  // Deno 2.9.x has no data for Burmese or Odia: it has neither's digits or grouping
+  { locale: 'my', amount: '1234567.50', currency: 'MMK' },
+  { locale: 'or', amount: '1234567.50', currency: 'INR', options: { currencyDisplay: 'name' } },
   // ICU 78.3 writes 1'234.50 (U+0027); Deno 2.9.8's data writes U+2019
   { locale: 'de-CH', amount: '1234.50', currency: 'CHF' },
   // ICU 78.3's unitPattern has U+00A0 before the name; Deno 2.9.8's a space

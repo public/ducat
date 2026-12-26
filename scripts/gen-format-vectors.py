@@ -867,8 +867,11 @@ def format_parts(amount: str, currency: str, tag: str, options: dict) -> list:
 
 # --- parsing (docs/reference/parse.md) -------------------------------------------------------------
 
-# the decimal digit blocks parse reads: ASCII, Arabic-Indic, Persian, Devanagari, Thai
-DIGIT_ZEROS = [0x30, 0x660, 0x6F0, 0x966, 0xE50]
+# the numbering systems whose digits parse reads (docs/reference/parse.md), by CLDR's names
+DIGIT_SYSTEMS = (
+    "latn arab arabext nkoo deva beng guru gujr orya tamldec telu knda mlym thai laoo tibt mymr khmr mong fullwide"
+).split()
+DIGIT_ZEROS = [ord(NUMBERING[name]["_digits"][0]) for name in DIGIT_SYSTEMS]
 
 
 def digit_value(ch: str) -> int:
@@ -905,13 +908,14 @@ def region_currency(tag: str):
 
 
 def format_source(tag: str, code: str):
-    """The locale, the tag's or one it inherits from, that gives the currency a format of its own,
-    or None."""
+    """The currency's format of its own: the locale it comes from and CLDR's entry there, or None.
+    The nearest locale that names the currency decides, whether its entry has a format or not."""
     name = folder(tag)
     while name is not None:
         body = load(f"main/{name}/currencies.json")["main"][name]
-        if any(key in body["numbers"]["currencies"].get(code, {}) for key in OWN_FORMAT):
-            return name
+        entry = body["numbers"]["currencies"].get(code, {})
+        if "symbol" in entry or "displayName" in entry or any(key in entry for key in OWN_FORMAT):
+            return (name, entry) if any(key in entry for key in OWN_FORMAT) else None
         name = body.get("inherits")
     return None
 
@@ -924,16 +928,18 @@ def separators(tag: str, currency: str):
         source = None if code is None else format_source(tag, code)
         if source is not None:
             # what CLDR doesn't name is as in the locale the format comes from
-            own, origin = loc.currencies[code], locale(source)
+            origin, own = locale(source[0]), source[1]
             return own.get("decimal", origin.currency_decimal()), own.get("group", origin.currency_group())
     return loc.currency_decimal(), loc.currency_group()
 
 
 def locale_group_sizes(tag: str) -> list:
+    """The group sizes of the symbol and accounting formats, and of the long-name format, which
+    writes the number in the decimal pattern (ml and mr group only that one in lakhs)."""
     loc = locale(tag)
     sizes = []
-    for sign in ("standard", "accounting"):
-        found = group_sizes(split_pattern(loc.formats[sign])[0][1]) or (3, 3)
+    for pattern in (loc.formats["standard"], loc.formats["accounting"], loc.decimal_formats["standard"]):
+        found = group_sizes(split_pattern(pattern)[0][1]) or (3, 3)
         if found not in sizes:
             sizes.append(found)
     return sizes
@@ -1447,6 +1453,10 @@ def option_rows() -> list:
         rows.append(format_row("1.00", "EUR", tag, {"minimumIntegerDigits": 6, "useGrouping": False}))
         rows.append(format_row("1.00", "EUR", tag, {"minimumIntegerDigits": 6, "useGrouping": "min2"}))
         rows.append(format_row("1.00", "EUR", tag, {"minimumIntegerDigits": 3, "currencyDisplay": "name"}))
+    # Burmese and Odia, which not every runtime has data for: the rows their canaries compare
+    # (test/spec/intl-data.ts)
+    rows.append(format_row("1234567.50", "MMK", "my"))
+    rows.append(format_row("1234567.50", "INR", "or", {"currencyDisplay": "name"}))
     # significant digits: a minimum, a maximum, both, over zero, fractions, carries and large values
     significant = [
         {"maximumSignificantDigits": 3}, {"minimumSignificantDigits": 3}, {"minimumSignificantDigits": 2, "maximumSignificantDigits": 4},
@@ -1829,6 +1839,22 @@ def parse_rows(tags: list, general: bool):
         ("12,50", "EUR", "en-SE", None),
         ("12.50", "USD", "en-SE", None),
         ("12,50", "USD", "en-SE", None),
+        # the other digit blocks, and the long name's lakh groups where the symbol format has none
+        ("১২.৫০", "BDT", "bn", None),
+        ("১২,৩৪,৫৬৭.৫০", "BDT", "bn", None),
+        ("১২৩,৪৫৬.৫০", "BDT", "bn", None),
+        ("၁၂.၅၀", "MMK", "my", None),
+        ("၁,၂၃၄,၅၆၇.၅၀", "MMK", "my", None),
+        ("၁၂,၃၄,၅၆၇.၅၀", "MMK", "my", None),
+        ("൧൨.൫൦", "INR", "ml", None),
+        ("1,23,456.78", "INR", "ml", None),
+        ("123,456.78", "INR", "ml", None),
+        ("1,234,56.78", "INR", "ml", None),
+        ("१,२३,४५६.७८", "INR", "mr", None),
+        ("1,23,456.78", "INR", "mr", None),
+        ("12,345,67.00", "INR", "mr", None),
+        ("1,23,456.78", "INR", "or", None),
+        ("12,345,67.00", "INR", "or", None),
         ("12.–", "CHF", "de-CH", None),
         ("12,-", "EUR", "de-DE", None),
     ]:

@@ -527,9 +527,10 @@ impl<'a> OtherCurrencies<'a> {
 /// sign (`12.50 (incl. VAT)`); one without its partner is an error. The currency's own code,
 /// symbol, narrow symbol or long name, as the locale writes it, counts as a whole and adds no sign,
 /// whatever its characters (`S/` in es-PE, CLF's `Chilean units of account (UF)` in en). Inside the
-/// number only digits (ASCII, Arabic-Indic, Persian, Devanagari, Thai and the other decimal digit
-/// blocks ducat reads), the group separator before the decimal separator, and one decimal separator
-/// are allowed. Group separators must be where the locale puts them, unless `lenient`.
+/// number only digits (ASCII, Arabic-Indic, Persian, N'Ko, Devanagari, Bengali, Gurmukhi, Gujarati,
+/// Oriya, Tamil, Telugu, Kannada, Malayalam, Thai, Lao, Tibetan, Myanmar, Khmer, Mongolian and
+/// fullwidth), the group separator before the decimal separator, and one decimal separator are
+/// allowed. Group separators must be where the locale puts them, unless `lenient`.
 ///
 /// A currency code or symbol in the text that means another currency than `currency` is an error
 /// (`£12.50` as EUR, `12.50 USD`, `$12,50` as TWD in de-DE); `lenient` doesn't relax that. A code

@@ -379,7 +379,9 @@ function isNegativeAffix(
  * after it, unless it stands directly between two letters (`pre-tax`), or after a dot that
  * directly follows the number, where it means no cents (`CHF 12.-`, `12.--`). A pair of parentheses
  * on one side of the number is a remark and adds no sign (`12.50 (incl. VAT)`); one without its
- * partner throws. Inside the number only digits, the locale's group separator (before the decimal
+ * partner throws. Inside the number only digits (ASCII, Arabic-Indic, Persian, N'Ko, Devanagari,
+ * Bengali, Gurmukhi, Gujarati, Oriya, Tamil, Telugu, Kannada, Malayalam, Thai, Lao, Tibetan,
+ * Myanmar, Khmer, Mongolian and fullwidth), the locale's group separator (before the decimal
  * separator) and one decimal separator are allowed.
  *
  * Group separators must be where the locale puts them (`1.234,50` in de-DE, `1,23,456.78` in
