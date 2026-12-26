@@ -233,7 +233,7 @@ A discount on the whole document is the caller's: spread it over the line amount
 
 ## Turning a result into a ledger transaction
 
-The ledger types (ducat issues #79 and #88, ducat-523.1) are not designed, so this design fixes only what the result holds: `payable − net − Σ totals − adjustment = 0`, all exact `Money`. For a sale that is one entry each for the customer (`payable`), revenue (`−net`), tax payable per levy (`−amount`) and the rounding account (`−adjustment`), summing to zero. An import maps the same figures differently, for example only the levies are owed to customs. `residual` values are not money and are never posted.
+The ledger is designed in [its own document](ledger-design.md) (ducat-523.1) and not built; this design fixes only what the result holds: `payable − net − Σ totals − adjustment = 0`, all exact `Money`. For a sale that is one entry each for the customer (`payable`), revenue (`−net`), tax payable per levy (`−amount`) and the rounding account (`−adjustment`), summing to zero, leaving out zero amounts. An import maps the same figures differently, for example only the levies are owed to customs. `residual` values are not money and are never legs; a ledger may note them beside the legs ([the ledger design](ledger-design.md#rounding-residuals-bead-6)), and a billed tax is owed as billed.
 
 A CHF 9.95 sale at 8.1%, paid in cash:
 
