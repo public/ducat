@@ -50,7 +50,7 @@ spec/
 | `words`      | `rbnf-data.json`        | 4,096 | ICU 74.2           | the same on the CLDR 49 rule text ducat ships, for the other public rule sets                   |
 | `format`     | `cldr.json`             | 8,325 | CLDR 48 (TR35)     | money as currency text and parts: every display and sign, digits and rounding, Intl's options   |
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
-| `parse`      | `cldr.json`             | 3,387 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
+| `parse`      | `cldr.json`             | 3,398 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
 
 The General Decimal Arithmetic test cases (decTest), which `test/dectest.test.ts` runs, aren't in

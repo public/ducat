@@ -320,8 +320,8 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
  * Whether the signs around the number make it negative: a minus that isn't inside a word, or
  * parentheses that enclose the number. A pair on one side is a remark; throws for a parenthesis
  * without its partner. A dot right after the number and the minuses right after it are the mark for
- * no cents (`CHF 12.-`), not a sign. `prefix` and `suffix` have the currency's own texts blanked out; `before`
- * and `after` are the same as typed, position for position.
+ * no cents (`CHF 12.-`), not a sign. `prefix` and `suffix` have the currency's own texts blanked
+ * out; `before` and `after` are the same as typed, position for position.
  */
 function isNegativeAffix(
   input: string,
@@ -379,8 +379,8 @@ function isNegativeAffix(
  * after it, unless it stands directly between two letters (`pre-tax`), or after a dot that
  * directly follows the number, where it means no cents (`CHF 12.-`, `12.--`). A pair of parentheses
  * on one side of the number is a remark and adds no sign (`12.50 (incl. VAT)`); one without its
- * partner throws. Inside the number only digits, the locale's group separator (before the decimal separator) and one decimal
- * separator are allowed.
+ * partner throws. Inside the number only digits, the locale's group separator (before the decimal
+ * separator) and one decimal separator are allowed.
  *
  * Group separators must be where the locale puts them (`1.234,50` in de-DE, `1,23,456.78` in
  * en-IN), because a misplaced one is usually a decimal separator from another locale: `78.00` in

@@ -888,8 +888,44 @@ def is_space(ch: str) -> bool:
     return ch.isspace() or unicodedata.category(ch)[0] == "Z"
 
 
-def separators(tag: str):
+# CLDR's currencies of each region, newest first (data/cldr-territories.json: CLDR 49's
+# <currencyData>, scripts/fetch-cldr-territories.mjs)
+TERRITORIES = json.loads((ROOT / "data" / "cldr-territories.json").read_text(encoding="utf-8"))["regions"]
+# what makes a currency's entry a format of its own in a locale
+OWN_FORMAT = ("pattern", "decimal", "group")
+
+
+def region_currency(tag: str):
+    """The currency in use in the region the tag names, or None."""
+    for subtag in tag.split("-u-")[0].split("-")[1:]:
+        for use in TERRITORIES.get(subtag, []):
+            if "to" not in use and use.get("tender", True):
+                return use["currency"]
+    return None
+
+
+def format_source(tag: str, code: str):
+    """The locale, the tag's or one it inherits from, that gives the currency a format of its own,
+    or None."""
+    name = folder(tag)
+    while name is not None:
+        body = load(f"main/{name}/currencies.json")["main"][name]
+        if any(key in body["numbers"]["currencies"].get(code, {}) for key in OWN_FORMAT):
+            return name
+        name = body.get("inherits")
+    return None
+
+
+def separators(tag: str, currency: str):
+    """The group and decimal separators format writes for `currency` (docs/reference/parse.md):
+    those of the currency's own format, else of the region currency's, else the locale's."""
     loc = locale(tag)
+    for code in (currency, region_currency(tag)):
+        source = None if code is None else format_source(tag, code)
+        if source is not None:
+            # what CLDR doesn't name is as in the locale the format comes from
+            own, origin = loc.currencies[code], locale(source)
+            return own.get("decimal", origin.currency_decimal()), own.get("group", origin.currency_group())
     return loc.currency_decimal(), loc.currency_group()
 
 
@@ -939,8 +975,8 @@ def is_negative(sides: tuple, written: tuple) -> bool:
     """Whether the signs around the number make it negative (docs/reference/parse.md): parentheses
     that enclose the number, or a minus that doesn't stand directly between two letters of the text
     as written. A dot right after the number and the minuses right after it are the mark for no
-    cents, not a sign. A pair on one side is a remark; one without its partner is refused. `sides` are the
-    prefix and suffix with the currency's own texts blanked out."""
+    cents, not a sign. A pair on one side is a remark; one without its partner is refused. `sides`
+    are the prefix and suffix with the currency's own texts blanked out."""
     negative = False
     opened = []  # for each open parenthesis, whether it stands before the number
     mark = re.match(r"\.[-−]*", written[1])
@@ -966,7 +1002,7 @@ def is_negative(sides: tuple, written: tuple) -> bool:
 def parse_number(text: str, currency: str, tag: str, options: dict, check_currency: bool = True) -> str:
     if not has_data(tag):
         raise Refused("range")
-    decimal, group = separators(tag)
+    decimal, group = separators(tag, currency)
     chars = list(text)
     digit_at = [i for i, ch in enumerate(chars) if digit_value(ch) >= 0]
     if not digit_at:
@@ -1781,6 +1817,18 @@ def parse_rows(tags: list, general: bool):
         ("12. -", "CHF", "de-CH", None),
         ("12.-", "USD", "en", None),
         ("12.- €", "EUR", "de-DE", None),
+        # a currency's own decimal separator, which the region's currency gives the others too
+        ("12,50 €", "EUR", "pt-CV", None),
+        ("12$50 €", "EUR", "pt-CV", None),
+        ("12$50", "CVE", "pt-CV", None),
+        ("12.50", "EUR", "en-NL", None),
+        ("12,50", "EUR", "en-NL", None),
+        ("12.50", "USD", "en-NL", None),
+        ("12,50", "USD", "en-NL", None),
+        ("12.50", "EUR", "en-SE", None),
+        ("12,50", "EUR", "en-SE", None),
+        ("12.50", "USD", "en-SE", None),
+        ("12,50", "USD", "en-SE", None),
         ("12.–", "CHF", "de-CH", None),
         ("12,-", "EUR", "de-DE", None),
     ]:

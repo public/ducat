@@ -230,8 +230,8 @@ fn without_own_texts(side: &str, texts: &[String]) -> String {
 /// Whether the signs around the number make it negative: a minus that isn't inside a word, or
 /// parentheses that enclose the number. A pair on one side is a remark; a parenthesis without its
 /// partner is an error. A dot right after the number and the minuses right after it are the mark
-/// for no cents (`CHF 12.-`), not a sign. `sides` are the prefix and suffix with the currency's own texts blanked
-/// out, `written` the same as they stand in the text, byte for byte.
+/// for no cents (`CHF 12.-`), not a sign. `sides` are the prefix and suffix with the currency's
+/// own texts blanked out, `written` the same as they stand in the text, byte for byte.
 fn is_negative(sides: [&str; 2], written: [&str; 2]) -> Result<bool, Error> {
     const UNMATCHED: Error = Error::Syntax(SyntaxError::UnmatchedParenthesis);
     let mut negative = false;
@@ -523,9 +523,9 @@ impl<'a> OtherCurrencies<'a> {
 /// from the text). Parentheses around the number (accounting style) make it negative, and so does a
 /// minus sign (ASCII or U+2212) before or after it, unless it stands directly between two letters
 /// (`pre-tax`), or after a dot that directly follows the number, where it means no cents
-/// (`CHF 12.-`, `12.--`). A pair of parentheses on one side of the number is a remark and adds no sign
-/// (`12.50 (incl. VAT)`); one without its partner is an error. The currency's own code, symbol,
-/// narrow symbol or long name, as the locale writes it, counts as a whole and adds no sign,
+/// (`CHF 12.-`, `12.--`). A pair of parentheses on one side of the number is a remark and adds no
+/// sign (`12.50 (incl. VAT)`); one without its partner is an error. The currency's own code,
+/// symbol, narrow symbol or long name, as the locale writes it, counts as a whole and adds no sign,
 /// whatever its characters (`S/` in es-PE, CLF's `Chilean units of account (UF)` in en). Inside the
 /// number only digits (ASCII, Arabic-Indic, Persian, Devanagari, Thai and the other decimal digit
 /// blocks ducat reads), the group separator before the decimal separator, and one decimal separator
