@@ -207,7 +207,7 @@ describe('documentation examples', () => {
       failures.length = 0;
       // A fresh module registry, so the example gets its own Money class and currency registry: a
       // method or ISO code another example's import installed doesn't leak into this one (#278).
-      // bun test has no resetModules: there one file's examples share a registry.
+      // bun test has no resetModules: there the examples of every page share one registry.
       if (typeof vi.resetModules === 'function') {
         vi.resetModules();
       }

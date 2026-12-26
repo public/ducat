@@ -262,8 +262,7 @@ describe('caller-supplied rules', () => {
 // number in its locale stays where it is.
 describe('amountInWords: currency names with their own pattern', () => {
   it('writes ITL in Italian without its code', () => {
-    // registered as the historic table has it (no minor unit), as other test files do: a runtime
-    // that runs every file with one currency registry refuses a second exponent
+    // registered as the historic table has it (no minor unit)
     defineHistoricCurrencies(['ITL']);
     // the name can only be the runtime's own: Node and Bun have the lira's, Deno only its code
     const names = new Intl.DisplayNames('it', { type: 'currency', fallback: 'none' });

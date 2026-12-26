@@ -313,12 +313,13 @@ function withoutOwnTexts(side: string, texts: readonly string[]): string {
 }
 
 /**
- * Parses a locale-formatted amount: parse('1.234,50 €', 'EUR', 'de-DE'), parse('CHF 1’234.50',
- * 'CHF', 'de-CH'), parse('١٢٣٫٤٥ US$', 'USD', 'ar-EG'). The currency's own symbol and code, spaces and
- * bidi marks around the number are skipped, another currency's throws (the currency is the `currency` argument, never guessed from
- * the text). A minus sign (ASCII or U+2212) or accounting parentheses anywhere in the affixes make
- * it negative. Inside the number only digits, the locale's group separator (before the decimal
- * separator) and one decimal separator are allowed.
+ * Parses a locale-formatted amount: parse('1.234,50 €', 'EUR', 'de-DE'),
+ * parse('CHF 1’234.50', 'CHF', 'de-CH'), parse('١٢٣٫٤٥ US$', 'USD', 'ar-EG'). The currency's own
+ * symbol and code, spaces and bidi marks around the number are skipped, another currency's throws
+ * (the currency is the `currency` argument, never guessed from the text). A minus sign (ASCII or
+ * U+2212) or accounting parentheses anywhere in the affixes make it negative. Inside the number
+ * only digits, the locale's group separator (before the decimal separator) and one decimal
+ * separator are allowed.
  *
  * Group separators must be where the locale puts them (`1.234,50` in de-DE, `1,23,456.78` in
  * en-IN), because a misplaced one is usually a decimal separator from another locale: `78.00` in
@@ -536,8 +537,10 @@ function requireLocaleData(locale: string): void {
 
 /**
  * symbol → every currency it can mean in one locale (symbol and narrow symbol), from Intl's own
- * data, so it follows the runtime's CLDR version. Built on first use, cached per locale (at most
- * 16), and narrowed by a `currencies` option rather than rebuilt.
+ * data, so it follows the runtime's CLDR version. Built on first use, and narrowed by a
+ * `currencies` option rather than rebuilt. At most 64 are cached (about 18 kB each on Node 26), a
+ * locale's two (`parse`'s and `parseMoney`'s) counting as two, and the oldest is dropped for a new
+ * one: a program that cycles through more than 64 builds each again every time.
  */
 function symbolTable(
   locale: string,
@@ -564,8 +567,8 @@ function symbolTable(
       }
     }
   }
-  if (symbolTables.size >= 16) {
-    symbolTables.clear();
+  if (symbolTables.size >= 64) {
+    symbolTables.delete(symbolTables.keys().next().value!);
   }
   symbolTables.set(key, table);
   return table;

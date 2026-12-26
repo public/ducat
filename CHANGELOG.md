@@ -39,6 +39,10 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Changed
 
+- `parse` and `parseMoney` keep up to 64 of the symbol tables they build from Intl, not 16, and
+  drop the oldest for a new one instead of all of them, so a program that reads many locales in
+  turn no longer builds the tables again and again. Their results don't change. The `/fn` ceiling
+  and the currency-context-with-parse budget rise by 0.01 kB.
 - **Visible change:** `parse` throws `SyntaxError` when a code or symbol in the text means another
   currency than the `currency` argument: `parse('£12.50', 'EUR', 'en-GB')`, `parse('USD 12.50',
   'EUR', 'en-GB')` and `parse('$12.50', 'EUR', 'en-US')` read 12.50 EUR before. A shared symbol
@@ -49,7 +53,8 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   `parseMoney` and `symbols: { Rs: 'INR' }` or `{ 'C$': 'CAD' }`. `lenient` does not relax this. The longest symbol
   wins: `12,50 $ US` (fr-CA's USD) as CAD throws, though `$` alone is CAD's. `parseMoney` is
   unchanged. `/parse` grows by 0.56 KiB gzipped and the `/fn` and `/all` ceilings by 0.6 and 0.5
-  KiB, for Intl's currency names and symbol tables (#326). Some runtimes' Intl has no name for some
+  KiB, and the currency-context-with-parse budget by 0.79 KiB (5.32 to 6.13 kB), for Intl's
+  currency names and symbol tables (#326). Some runtimes' Intl has no name for some
   codes (Deno: `XAU`, `SLE`, `XCG`, `ZWG` and others), so `parse` lists those in use and ISO's metals
   and test codes itself; `/parse` grows by another 0.1 KiB, and so do the `/fn` and `/all` ceilings
   and the currency-context-with-parse budget. Withdrawn codes (`DEM`) are still read past where

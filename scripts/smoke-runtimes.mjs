@@ -74,7 +74,7 @@ async function runBun(args) {
 // test files by name: the unit tests and the database tests (SQLite runs in memory; Postgres and
 // MySQL skip without a server URL). --parallel gives each file its own module registry, as vitest
 // does, so a currency one file registers is unknown to the next, and a file that kills its process
-// fails alone.
+// fails alone. Don't pass --parallel=1: with it Bun exits 0 when a test file calls process.exit(0).
 const testFilesIn = (directory) =>
   readdirSync(directory)
     .filter((name) => name.endsWith('.test.ts'))

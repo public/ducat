@@ -15,7 +15,7 @@ Vitest and fast-check are optional peer dependencies, used only by these entries
 
 ## Currencies
 
-Each of these entries registers every ISO 4217 currency, as [every entry except `/fn` does](../explanation/modules.md#currencies-are-registered-by-import-too). So in a program built on `@ducatjs/money/fn`, a test setup that imports one of them hides a missing `@ducatjs/money/iso` import in the code under test: the tests pass, and the program throws "Unknown currency" when it runs.
+Each of these entries registers every ISO 4217 currency, as [every entry except `/fn` does](../explanation/modules.md#currencies-are-registered-by-import-too). So in a program built on `@ducatjs/money/fn`, a test setup that imports one of them hides a missing `@ducatjs/money/iso` import in the code under test: the tests pass, and when the program runs, `money()` throws "Unknown currency" and [`tryMoney()`](money.md#trymoney) returns `undefined`.
 
 To notice it, also run the code that builds amounts where nothing but the program itself imports ducat: from a test in a Vitest project with no setup file, or from a plain Node script. Call that code, don't only load it: loading finds only the amounts built while modules load.
 
