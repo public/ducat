@@ -8855,7 +8855,7 @@
               },
               {
                 "type": "object",
-                "required": ["lines", "totals", "net", "gross"],
+                "required": ["lines", "totals", "net", "gross", "adjustment", "payable"],
                 "additionalProperties": false,
                 "properties": {
                   "rule": {
@@ -8872,7 +8872,9 @@
                   },
                   "gross": {
                     "type": "object"
-                  }
+                  },
+                  "adjustment": { "type": "object" },
+                  "payable": { "type": "object" }
                 }
               }
             ]

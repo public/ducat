@@ -1282,7 +1282,7 @@ function checkCommitRow(row: Row): string[] {
 // an exact value as the levies vectors write it: major units, reduced
 const levyExact = ({ num, den }: { num: bigint; den: bigint }) => `${num}/${den}`;
 
-function assessmentJSON({ rule, lines, totals, net, gross }: Assessment) {
+function assessmentJSON({ rule, lines, totals, net, gross, adjustment, payable }: Assessment) {
   const cell = ({ id, base, rate, exact: value, amount, residual }: LevyCell) => ({
     id,
     base: base.toJSON(),
@@ -1303,6 +1303,8 @@ function assessmentJSON({ rule, lines, totals, net, gross }: Assessment) {
     totals: totals.map(cell),
     net: net.toJSON(),
     gross: gross.toJSON(),
+    adjustment: adjustment.toJSON(),
+    payable: payable.toJSON(),
   };
 }
 

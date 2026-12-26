@@ -1,8 +1,10 @@
 // `@ducatjs/money/levies`: taxes, duties and fees by rules the caller supplies
 // (docs/explanation/tax-design.md). ducat ships no rates and doesn't decide which levy applies.
-// Built so far: percent rates, `base`, both price kinds and rounding per line.
+// Built so far: percent rates, `base`, both price kinds, rounding per line, rate and document, and
+// cash rounding of the total.
 //
-// Amounts are bigints in units of 10^-scale of the rule's rounding, percents are exact ratios, and
+// Amounts are bigints in units of 10^-scale of the rule's rounding (only the payable may need more
+// decimals), percents are exact ratios, and
 // every value of a caller's is read once.
 import { currencyExponent } from './currency.js';
 import { checkScale, parseDecimal, pow10n, ratio, type Ratio } from './decimal.js';
@@ -19,7 +21,8 @@ export interface LevyRate {
 }
 
 export interface Rounding {
-  readonly level: 'line';
+  /** Round each line's amount, each levy's sum over the lines, or one sum of all such levies. */
+  readonly level: 'line' | 'rate' | 'document';
   /** Decimal places (default: the currency's exponent). */
   readonly scale?: number;
   /** A count of 10^-scale units to round to (default 1). */
@@ -42,8 +45,12 @@ export interface LevyRule {
     readonly rate: LevyRate;
     /** Amount names and earlier levy ids (default: all amounts). */
     readonly base?: readonly string[];
+    /** Replaces the rule's `rounding` as a whole, for this levy (exclusive prices only). */
+    readonly rounding?: Rounding;
   }[];
   readonly rounding: Rounding;
+  /** Rounds the gross once more, as for cash. `scale` defaults to the currency's exponent. */
+  readonly payable?: Omit<Rounding, 'level'>;
 }
 
 export interface LevyDocument {
@@ -82,6 +89,9 @@ export interface Assessment {
   readonly net: Money;
   /** `net` plus every total. */
   readonly gross: Money;
+  /** `payable − gross`: zero without `payable` in the rule. */
+  readonly adjustment: Money;
+  readonly payable: Money;
 }
 
 // --- reading: the ledger's rules (src/ledger.ts), copied so that neither entry carries the other --
@@ -177,6 +187,13 @@ function factor(text: string): Ratio {
   return ratio(top!.digits * pow10n(bottom.scale), bottom.digits * pow10n(top!.scale) * 100n);
 }
 
+/** A rounding with its defaults filled in, its step in units of 10^-scale of the rule's. */
+interface Step {
+  readonly level: Rounding['level'];
+  readonly step: bigint;
+  readonly mode: Mode;
+}
+
 /** A checked rule, ready to calculate with. */
 interface Compiled {
   readonly rule: LevyRule;
@@ -189,54 +206,80 @@ interface Compiled {
     readonly rate: LevyRate;
     readonly factor: Ratio;
     readonly base: readonly number[];
+    readonly rounding: Step;
   }[];
   readonly scale: number;
-  readonly increment: bigint;
-  readonly mode: Mode;
+  readonly rounding: Step;
+  /** The cash step, in units of 10^-`scale`, the rule's or finer; a step of 1 without `payable`. */
+  readonly payable: { readonly scale: number; readonly step: bigint; readonly mode: Mode };
 }
 
-function compileRounding(value: unknown, currency: string) {
-  const source = fields(value, 'rounding', ['level', 'scale', 'increment', 'mode']);
-  const { level, scale, increment, mode } = source;
-  const rounding: { -readonly [K in keyof Rounding]: Rounding[K] } = { level: 'line' };
-  if (string(level, 'rounding.level') !== 'line') {
-    throw new RangeError(
-      `Unknown rounding.level ${JSON.stringify(level)}: only 'line' is built so far`,
-    );
+const LEVELS: readonly string[] = ['line', 'rate', 'document'];
+
+/** `rounding`, or without a `level` the rule's `payable`: a copy of it, and its defaults. */
+function readRounding(value: unknown, what: string, currency: string, hasLevel: boolean) {
+  const known = ['scale', 'increment', 'mode'];
+  const source = fields(value, what, hasLevel ? [...known, 'level'] : known);
+  const { level, mode } = source;
+  const copy: { -readonly [K in keyof Rounding]?: Rounding[K] } = {};
+  if (hasLevel) {
+    const given = string(level, `${what}.level`);
+    if (!LEVELS.includes(given)) {
+      throw new RangeError(`Unknown ${what}.level ${JSON.stringify(given)}`);
+    }
+    copy.level = given as Rounding['level'];
   }
-  if (scale !== undefined) {
-    if (typeof scale !== 'number') {
-      throw new TypeError('rounding.scale must be a number');
+  for (const name of ['scale', 'increment'] as const) {
+    const number = source[name];
+    if (number !== undefined) {
+      if (typeof number !== 'number') {
+        throw new TypeError(`${what}.${name} must be a number`);
+      }
+      // + 0 turns -0 into 0
+      copy[name] = number + 0;
     }
-    rounding.scale = checkScale(scale) + 0;
   }
-  if (increment !== undefined) {
-    if (typeof increment !== 'number') {
-      throw new TypeError('rounding.increment must be a number');
-    }
-    if (!(Number.isSafeInteger(increment) && increment >= 1)) {
-      throw new RangeError(`Invalid increment ${increment}; it must be a positive integer`);
-    }
-    rounding.increment = increment;
+  if (copy.scale !== undefined) {
+    checkScale(copy.scale);
+  }
+  const { increment = 1 } = copy;
+  if (!(Number.isSafeInteger(increment) && increment >= 1)) {
+    throw new RangeError(`Invalid ${what}.increment ${increment}; it must be a positive integer`);
   }
   if (mode !== undefined) {
-    const given = string(mode, 'rounding.mode');
+    const given = string(mode, `${what}.mode`);
     if (Object.hasOwn(UNMIRRORED, given)) {
       throw new RangeError(
-        `rounding.mode '${given}' would not mirror a credit note; use '${UNMIRRORED[given]}'`,
+        `${what}.mode '${given}' would not mirror a credit note; use '${UNMIRRORED[given]}'`,
       );
     }
     if (!MODES.includes(given)) {
       throw new RangeError(`Invalid rounding mode ${JSON.stringify(given)}`);
     }
-    rounding.mode = given as Mode;
+    copy.mode = given as Mode;
   }
   return {
-    rounding: Object.freeze(rounding),
-    scale: rounding.scale ?? currencyExponent(currency),
-    increment: BigInt(rounding.increment ?? 1),
-    mode: rounding.mode ?? 'halfExpand',
+    copy: Object.freeze(copy),
+    scale: copy.scale ?? currencyExponent(currency),
+    increment: BigInt(increment),
+    mode: copy.mode ?? 'halfExpand',
   };
+}
+
+/** A rounding's step in units of 10^-`scale`, which must be a multiple of `finest`. */
+function stepAt(
+  read: ReturnType<typeof readRounding>,
+  scale: number,
+  finest: bigint,
+  what: string,
+): Step {
+  const up = scale - read.scale;
+  const divisor = up < 0 ? pow10n(-up) : 1n;
+  const step = up < 0 ? read.increment / divisor : read.increment * pow10n(up);
+  if (read.increment % divisor !== 0n || step % finest !== 0n) {
+    throw new RangeError(`The step of ${what} is not a multiple of the rule's`);
+  }
+  return { level: (read.copy as Rounding).level, step, mode: read.mode };
 }
 
 function compile(value: unknown): Compiled {
@@ -247,8 +290,9 @@ function compile(value: unknown): Compiled {
     'amounts',
     'levies',
     'rounding',
+    'payable',
   ]);
-  const { id, currency: code, prices, amounts, levies, rounding } = source;
+  const { id, currency: code, prices, amounts, levies, rounding, payable } = source;
   const ruleId = id === undefined ? undefined : filled(id, 'id');
   const currency = string(code, 'currency');
   currencyExponent(currency);
@@ -271,10 +315,14 @@ function compile(value: unknown): Compiled {
     throw new RangeError('Inclusive prices take one amount');
   }
   const all = names.map((_, index) => index);
+  // the rule's step is the finest one: every levy's is a multiple of it
+  const main = readRounding(rounding, 'rounding', currency, true);
+  const { scale } = main;
+  const finest = stepAt(main, scale, 1n, 'rounding');
 
   const compiled = list(levies, 'levies').map((item) => {
-    const entry = fields(item, 'a levy', ['id', 'rate', 'base']);
-    const { id: levyId, rate, base } = entry;
+    const entry = fields(item, 'a levy', ['id', 'rate', 'base', 'rounding']);
+    const { id: levyId, rate, base, rounding: theirs } = entry;
     const own = filled(levyId, 'a levy id');
     if (positions.has(own)) {
       throw new RangeError(`Duplicate name ${JSON.stringify(own)}`);
@@ -308,6 +356,13 @@ function compile(value: unknown): Compiled {
     if (inclusive && !indexes.includes(0)) {
       throw new RangeError(`base of ${what} must include the amount, since prices are inclusive`);
     }
+    if (theirs !== undefined && inclusive) {
+      throw new RangeError(`${what} has its own rounding, which inclusive prices don't allow`);
+    }
+    const replaced =
+      theirs === undefined
+        ? undefined
+        : readRounding(theirs, `rounding of ${what}`, currency, true);
     positions.set(own, positions.size);
     return {
       id: own,
@@ -315,23 +370,73 @@ function compile(value: unknown): Compiled {
       factor: factor(text),
       base: indexes,
       written,
+      replaced: replaced?.copy as Rounding | undefined,
+      rounding:
+        replaced === undefined
+          ? finest
+          : stepAt(replaced, scale, finest.step, `rounding of ${what}`),
     };
   });
 
-  const { rounding: copy, ...step } = compileRounding(rounding, currency);
+  checkTogether(compiled, names.length);
+  const read =
+    payable === undefined ? undefined : readRounding(payable, 'payable', currency, false);
+  const finer = Math.max(scale, read?.scale ?? 0);
+  const cash = read ? stepAt(read, finer, 1n, 'payable') : { step: 1n, mode: finest.mode };
   const rule: LevyRule = Object.freeze({
     ...(ruleId === undefined ? {} : { id: ruleId }),
     currency,
     prices: kind,
     ...(given === undefined ? {} : { amounts: given }),
     levies: Object.freeze(
-      compiled.map(({ id: own, rate, written }) =>
-        Object.freeze({ id: own, rate, ...(written === undefined ? {} : { base: written }) }),
+      compiled.map(({ id: own, rate, written, replaced }) =>
+        Object.freeze({
+          id: own,
+          rate,
+          ...(written === undefined ? {} : { base: written }),
+          ...(replaced === undefined ? {} : { rounding: replaced }),
+        }),
       ),
     ),
-    rounding: copy,
+    rounding: main.copy as Rounding,
+    ...(read === undefined ? {} : { payable: read.copy }),
   });
-  return { rule, currency, inclusive, amounts: names, levies: compiled, ...step };
+  return {
+    rule,
+    currency,
+    inclusive,
+    amounts: names,
+    levies: compiled,
+    scale,
+    rounding: finest,
+    payable: { ...cash, scale: finer },
+  };
+}
+
+/**
+ * The levies at level document are rounded together: they need one step and mode, and none may be
+ * named in a `base`, since it has no rounded amount until all of them are computed.
+ */
+function checkTogether(levies: Compiled['levies'], amounts: number): void {
+  const first = levies.find(({ rounding }) => rounding.level === 'document')?.rounding;
+  for (const { id, base, rounding } of levies) {
+    if (
+      rounding.level === 'document' &&
+      (rounding.step !== first!.step || rounding.mode !== first!.mode)
+    ) {
+      throw new RangeError(
+        `Levy ${JSON.stringify(id)} needs the step and mode of the other levies rounded per document`,
+      );
+    }
+    for (const at of base) {
+      const named = levies[at - amounts];
+      if (named?.rounding.level === 'document') {
+        throw new RangeError(
+          `base of levy ${JSON.stringify(id)} names ${JSON.stringify(named.id)}, which is rounded per document`,
+        );
+      }
+    }
+  }
 }
 
 /**
@@ -367,7 +472,7 @@ function units(value: unknown, what: string, rule: Compiled): bigint {
   const up = rule.scale - scale;
   const divisor = up < 0 ? pow10n(-up) : 1n;
   const result = up < 0 ? amount / divisor : amount * pow10n(up);
-  if (amount % divisor !== 0n || result % rule.increment !== 0n) {
+  if (amount % divisor !== 0n || result % rule.rounding.step !== 0n) {
     throw new RangeError(`${what} is not a multiple of the rule's step`);
   }
   return result;
@@ -432,21 +537,46 @@ function frozen<T extends object>(value: T): T {
   return value;
 }
 
-/** `numerator / denominator` rounded to the rule's step, in units; the denominator is positive. */
-function toStep(numerator: bigint, denominator: bigint, rule: Compiled, mode: Mode): bigint {
-  return divideAndRoundBigint(numerator, denominator * rule.increment, mode) * rule.increment;
+/** `numerator / denominator` rounded to a multiple of `step`; the denominator is positive. */
+function toStep(numerator: bigint, denominator: bigint, step: bigint, mode: Mode): bigint {
+  return divideAndRoundBigint(numerator, denominator * step, mode) * step;
 }
 
 /** A levy on a line before it is written out: figures in units, `exact` is `top / bottom` units. */
 interface Figure {
   readonly levy: number;
-  readonly base: bigint;
-  readonly top: bigint;
-  readonly bottom: bigint;
-  readonly amount: bigint;
+  /** Of its line: a place per amount and levy, for later bases. */
+  readonly values: (bigint | undefined)[];
+  base: bigint;
+  top: bigint;
+  bottom: bigint;
+  amount: bigint;
 }
 
-/** The sum of the figures a base names; `values` has a place per amount and levy. */
+/** A line being calculated. */
+interface Working {
+  /** One for each levy the line names, in the rule's order. */
+  readonly figures: Figure[];
+  net: bigint;
+  /** The exact net less `net` is `netTop / netBottom` units. */
+  netTop: bigint;
+  netBottom: bigint;
+}
+
+function emptyWorking(line: Line, net: bigint): Working {
+  const values: (bigint | undefined)[] = [...line.amounts];
+  const figures = line.named.map((levy): Figure => ({
+    levy,
+    values,
+    base: 0n,
+    top: 0n,
+    bottom: 1n,
+    amount: 0n,
+  }));
+  return { figures, net, netTop: 0n, netBottom: 1n };
+}
+
+/** The sum of the figures a base names. */
 function sum(base: readonly number[], values: readonly (bigint | undefined)[]): bigint {
   let total = 0n;
   for (const at of base) {
@@ -455,18 +585,81 @@ function sum(base: readonly number[], values: readonly (bigint | undefined)[]): 
   return total;
 }
 
-function exclusiveLine(line: Line, rule: Compiled) {
-  const values: (bigint | undefined)[] = [...line.amounts];
-  const figures = line.named.map((levy): Figure => {
-    const { factor: rate, base } = rule.levies[levy]!;
-    const on = sum(base, values);
-    const top = on * rate.num;
-    const amount = toStep(top, rate.den, rule, rule.mode);
-    values[rule.amounts.length + levy] = amount;
-    return { levy, base: on, top, bottom: rate.den, amount };
-  });
-  const net = line.amounts.reduce((total, amount) => total + amount, 0n);
-  return { net, netTop: 0n, netBottom: 1n, figures };
+/**
+ * The spread. Rounds each figure's exact value half away from zero, then adds a step each to those
+ * with the largest error in the direction of what is missing from the total, ties in the order
+ * given. The total is `goal`, or the exact sum rounded once with `mode`.
+ */
+function roundTogether(figures: readonly Figure[], { step, mode }: Step, goal?: bigint): void {
+  // the least common denominator
+  let common = 1n;
+  for (const bottom of new Set(figures.map((figure) => figure.bottom))) {
+    common *= ratio(bottom, common).num;
+  }
+  const tops = figures.map(({ top, bottom }) => top * (common / bottom));
+  let missing =
+    goal ??
+    toStep(
+      tops.reduce((total, top) => total + top, 0n),
+      common,
+      step,
+      mode,
+    );
+  for (const figure of figures) {
+    // to the nearest step: `unnecessary` is about the sum, not these
+    figure.amount = toStep(figure.top, figure.bottom, step, 'halfExpand');
+    missing -= figure.amount;
+  }
+  if (missing === 0n) {
+    return;
+  }
+  const sign = missing > 0n ? 1n : -1n;
+  const errors = figures.map(({ amount }, index) => sign * (tops[index]! - amount * common));
+  const order = figures
+    .map((_, index) => index)
+    .toSorted((first, second) => Number(errors[second]! - errors[first]!));
+  for (const index of order.slice(0, Number((sign * missing) / step))) {
+    figures[index]!.amount += sign * step;
+  }
+}
+
+function exclusiveLines(lines: readonly Line[], rule: Compiled): Working[] {
+  const { amounts, levies } = rule;
+  const working = lines.map((line) =>
+    emptyWorking(
+      line,
+      line.amounts.reduce((total, amount) => total + amount, 0n),
+    ),
+  );
+  // for each levy, its figure on each line that names it
+  const naming = levies.map((): Figure[] => []);
+  // the figures rounded per document, in line order and then the rule's: the order of ties
+  const together: Figure[] = [];
+  for (const figure of working.flatMap(({ figures }) => figures)) {
+    const document = levies[figure.levy]!.rounding.level === 'document';
+    (document ? together : naming[figure.levy]!).push(figure);
+  }
+  // what is rounded together, in order: each levy is wholly rounded before the next, and those
+  // rounded per document last. A group of one is that figure rounded with the mode.
+  const groups = levies.flatMap(({ rounding }, levy) =>
+    rounding.level === 'line' ? naming[levy]!.map((figure) => [figure]) : [naming[levy]!],
+  );
+  for (const group of [...groups, together]) {
+    if (group.length === 0) {
+      continue;
+    }
+    for (const figure of group) {
+      const { factor: rate, base } = levies[figure.levy]!;
+      figure.base = sum(base, figure.values);
+      figure.top = figure.base * rate.num;
+      figure.bottom = rate.den;
+    }
+    roundTogether(group, levies[group[0]!.levy]!.rounding);
+    for (const figure of group) {
+      figure.values[amounts.length + figure.levy] = figure.amount;
+    }
+  }
+  return working;
 }
 
 /**
@@ -491,43 +684,87 @@ function multiples(named: readonly number[], rule: Compiled) {
 
 type Multiples = ReturnType<typeof multiples>;
 
-function compare(first: bigint, second: bigint): number {
-  if (first === second) {
-    return 0;
-  }
-  return first < second ? -1 : 1;
+/** Lines that name the same levies: their net is rounded once, and the tax spread over them. */
+interface Group {
+  readonly shared: Multiples;
+  readonly lines: [Line, Working][];
 }
 
-function inclusiveLine(line: Line, rule: Compiled, { whole, parts, divisor }: Multiples) {
-  const gross = line.amounts[0]!;
-  const net = toStep(gross * whole, divisor, rule, rule.mode);
-  // the spread: each exact value rounded half away from zero, then a step each to those with the
-  // largest error in the direction of what is missing from gross − net, ties in the rule's order
-  const tops = parts.map((part) => gross * part);
-  const amounts = tops.map((top) => toStep(top, divisor, rule, 'halfExpand'));
-  const missing = amounts.reduce((rest, amount) => rest - amount, gross - net);
-  if (missing !== 0n) {
-    const sign = missing > 0n ? 1n : -1n;
-    const errors = tops.map((top, index) => sign * (top - amounts[index]! * divisor));
-    const order = errors
-      .map((_, index) => index)
-      .toSorted((first, second) => compare(errors[second]!, errors[first]!));
-    for (const index of order.slice(0, Number((sign * missing) / rule.increment))) {
-      amounts[index] = amounts[index]! + sign * rule.increment;
-    }
-  }
-  const values: (bigint | undefined)[] = [net];
-  line.named.forEach((levy, index) => {
-    values[1 + levy] = amounts[index];
+function inclusiveGroup({ shared, lines }: Group, rule: Compiled): void {
+  const { whole, parts, divisor } = shared;
+  const { step, mode } = rule.rounding;
+  const gross = lines.reduce((total, [line]) => total + line.amounts[0]!, 0n);
+  // line by line, then the rule's order
+  const figures = lines.flatMap(([line, working]) => {
+    working.figures.forEach((figure, index) => {
+      figure.top = line.amounts[0]! * parts[index]!;
+      figure.bottom = divisor;
+    });
+    return working.figures;
   });
-  const figures = line.named.map((levy, index): Figure => ({
-    levy,
-    base: sum(rule.levies[levy]!.base, values),
-    top: tops[index]!,
-    bottom: divisor,
-    amount: amounts[index]!,
-  }));
-  return { net, netTop: gross * whole - net * divisor, netBottom: divisor, figures };
+  roundTogether(figures, rule.rounding, gross - toStep(gross * whole, divisor, step, mode));
+  for (const [line, working] of lines) {
+    for (const figure of working.figures) {
+      working.net -= figure.amount;
+      figure.values[1 + figure.levy] = figure.amount;
+    }
+    for (const figure of working.figures) {
+      figure.values[0] = working.net;
+      figure.base = sum(rule.levies[figure.levy]!.base, figure.values);
+    }
+    working.netTop = line.amounts[0]! * whole - working.net * divisor;
+    working.netBottom = divisor;
+  }
+}
+
+function inclusiveLines(lines: readonly Line[], rule: Compiled): Working[] {
+  // lines that name the same levies share their multiples, and unless rounded per line a group
+  const sets = new Map<string, Multiples>();
+  const groups = new Map<Multiples | Line, Group>();
+  // every divisor is checked before anything is rounded
+  const working = lines.map((line) => {
+    // by the levies' places in the rule: an id may hold any separator
+    const key = line.named.join();
+    let shared = sets.get(key);
+    if (shared === undefined) {
+      shared = multiples(line.named, rule);
+      sets.set(key, shared);
+    }
+    if (shared.divisor <= 0n) {
+      throw new RangeError(
+        `Line ${JSON.stringify(line.id)}: its levies add up to -100% or less, so no net has its price`,
+      );
+    }
+    // the price, less each levy once it is known
+    const own = emptyWorking(line, line.amounts[0]!);
+    // a line without levies is in a group too: its tax is zero and nothing is rounded
+    const at = rule.rounding.level === 'line' ? line : shared;
+    let group = groups.get(at);
+    if (group === undefined) {
+      group = { shared, lines: [] };
+      groups.set(at, group);
+    }
+    group.lines.push([line, own]);
+    return own;
+  });
+  for (const group of groups.values()) {
+    inclusiveGroup(group, rule);
+  }
+  return working;
+}
+
+/** The sum of at least one value, added in pairs so that large denominators meet as late as can be. */
+function addInPairs(values: ExactMoney[]): ExactMoney {
+  let rest = values;
+  while (rest.length > 1) {
+    const sums: ExactMoney[] = [];
+    for (let at = 0; at < rest.length; at += 2) {
+      const next = rest[at + 1];
+      sums.push(next === undefined ? rest[at]! : rest[at]!.add(next));
+    }
+    rest = sums;
+  }
+  return rest[0]!;
 }
 
 /**
@@ -537,7 +774,7 @@ function inclusiveLine(line: Line, rule: Compiled, { whole, parts, divisor }: Mu
  */
 export function assess(rule: LevyRule, document: LevyDocument): Assessment {
   const compiled = compile(rule);
-  const { currency, scale, inclusive } = compiled;
+  const { currency, scale } = compiled;
   const lines = readDocument(document, compiled);
   const unit = pow10n(scale);
   const money = (amount: bigint): Money => Object.freeze(fromMinor(amount, currency, scale));
@@ -562,56 +799,41 @@ export function assess(rule: LevyRule, document: LevyDocument): Assessment {
     });
   };
 
-  // Each levy's total. `residual` is that of the only cell so far: reducing an exact value can cost
-  // more than anything else here (long chains in inclusive prices), so none is worked out twice.
+  // Each levy's total. Exact values are added as numerators, one sum per denominator (a set of
+  // levies, in inclusive prices), and the sums only at the end: added line by line, the common
+  // denominator would be carried through every addition. Reducing an exact value can cost more than
+  // anything else here, so a total of one cell takes that cell's.
   interface Total {
     base: bigint;
     amount: bigint;
-    exact: ExactMoney;
-    residual: ExactMoney | undefined;
+    tops: Map<bigint, bigint>;
+    only: LevyCell | undefined;
   }
   const totals = compiled.levies.map((): Total | undefined => undefined);
-  // lines that name the same levies share their multiples
-  const sets = new Map<string, Multiples>();
+  const working = (compiled.inclusive ? inclusiveLines : exclusiveLines)(lines, compiled);
   let net = 0n;
   let gross = 0n;
-  const written = lines.map((line) => {
-    let figured;
-    if (inclusive) {
-      const key = line.named.join();
-      let shared = sets.get(key);
-      if (shared === undefined) {
-        shared = multiples(line.named, compiled);
-        sets.set(key, shared);
-      }
-      if (shared.divisor <= 0n) {
-        throw new RangeError(
-          `Line ${JSON.stringify(line.id)}: its levies add up to -100% or less, so no net has its price`,
-        );
-      }
-      figured = inclusiveLine(line, compiled, shared);
-    } else {
-      figured = exclusiveLine(line, compiled);
-    }
+  const written = working.map((figured, index) => {
     const cells = figured.figures.map(({ levy, base, top, bottom, amount }) => {
       const value = exact(top, bottom);
       const residual = exact(top - amount * bottom, bottom);
+      const figure = cell(levy, base, value, amount, residual);
       const total = totals[levy];
       if (total === undefined) {
-        totals[levy] = { base, amount, exact: value, residual };
+        totals[levy] = { base, amount, tops: new Map([[bottom, top]]), only: figure };
       } else {
         total.base += base;
         total.amount += amount;
-        total.exact = frozen(total.exact.add(value));
-        total.residual = undefined;
+        total.tops.set(bottom, (total.tops.get(bottom) ?? 0n) + top);
+        total.only = undefined;
       }
-      return cell(levy, base, value, amount, residual);
+      return figure;
     });
     const lineGross = figured.figures.reduce((total, { amount }) => total + amount, figured.net);
     net += figured.net;
     gross += lineGross;
     return Object.freeze({
-      id: line.id,
+      id: lines[index]!.id,
       net: money(figured.net),
       netResidual: exact(figured.netTop, figured.netBottom),
       levies: Object.freeze(cells),
@@ -619,25 +841,32 @@ export function assess(rule: LevyRule, document: LevyDocument): Assessment {
     });
   });
 
+  const cash = compiled.payable;
+  // the gross at the payable's scale, then the payable
+  const before = gross * pow10n(cash.scale - scale);
+  const payable = toStep(before, 1n, cash.step, cash.mode);
+  const due = (amount: bigint): Money => Object.freeze(fromMinor(amount, currency, cash.scale));
   return Object.freeze({
     ...(compiled.rule.id === undefined ? {} : { rule: compiled.rule.id }),
     lines: Object.freeze(written),
     totals: Object.freeze(
-      totals.flatMap((total, levy) =>
-        total === undefined
-          ? []
-          : [
-              cell(
-                levy,
-                total.base,
-                total.exact,
-                total.amount,
-                total.residual ?? frozen(total.exact.subtract(money(total.amount))),
-              ),
-            ],
-      ),
+      totals.flatMap((total, levy) => {
+        if (total === undefined) {
+          return [];
+        }
+        if (total.only !== undefined) {
+          return [total.only];
+        }
+        const value = frozen(
+          addInPairs([...total.tops].map(([bottom, top]) => exact(top, bottom))),
+        );
+        const residual = frozen(value.subtract(money(total.amount)));
+        return [cell(levy, total.base, value, total.amount, residual)];
+      }),
     ),
     net: money(net),
     gross: money(gross),
+    adjustment: due(payable - before),
+    payable: due(payable),
   });
 }

@@ -4,12 +4,16 @@ docs/explanation/tax-design.md ("The rule", "The document", "The result", "Calcu
 points", "The spread", "Tax-inclusive prices"), independently of ducat's TypeScript:
 
 - a rule is read strictly: unknown fields and wrong types are one error, bad values another;
-- for exclusive prices each levy, in the rule's order, is its base (the line's amounts and the
-  rounded earlier levies named) times the percent, rounded per line with the rule's mode;
+- for exclusive prices each levy, in the rule's order and those at level document last, is its
+  base (the line's amounts and the rounded earlier levies named) times the percent, rounded per
+  line, per levy over the lines, or once for all levies at level document;
 - for inclusive prices each levy is a multiple of the net, so the exact net is the gross over
-  1 + the sum of the multiples; the net is rounded once, and the tax (gross less net) is spread
-  over the line's levies: each exact value rounded half away from zero, then one step to each of
-  those with the largest error in the direction of the difference, ties in the rule's order;
+  1 + the sum of the multiples; lines with the same set of levies are a group (a line each at
+  level line), whose net is rounded once and whose tax is gross less net;
+- a sum rounded over several cells is spread: each exact value rounded half away from zero, then
+  one step to each of those with the largest error in the direction of the difference, ties by
+  line and then the rule's order;
+- the payable is the gross rounded once more, and the adjustment the difference;
 - a result's exact values are "numerator/denominator" strings of major units.
 
     spec/vectors/levies/rule.json
@@ -30,8 +34,8 @@ sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 from spec_vectors import ISO4217_PUBLISHED, file_text, vector_path, write_or_check  # noqa: E402
 
 SEED = 20261226
-GENERATOR_VERSION = "1"
-EXPONENT = {"EUR": 2, "USD": 2, "JPY": 0, "KWD": 3, "CLF": 4}
+GENERATOR_VERSION = "2"
+EXPONENT = {"CHF": 2, "EUR": 2, "USD": 2, "JPY": 0, "KWD": 3, "CLF": 4}
 DECIMAL = re.compile(r"([+-]?)([0-9]+)(?:\.([0-9]+))?(?:[eE]([+-]?[0-9]+))?")
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?")
 MODES = ("halfEven", "halfExpand", "halfTrunc", "expand", "trunc", "unnecessary")
@@ -116,7 +120,7 @@ def percent_value(source):
 
 
 def read_rule(data):
-    obj(data, ("id", "currency", "prices", "amounts", "levies", "rounding"))
+    obj(data, ("id", "currency", "prices", "amounts", "levies", "rounding", "payable"))
     if "id" in data:
         name_of(data["id"])
     currency = text(data.get("currency"))
@@ -137,7 +141,7 @@ def read_rule(data):
     names = list(amounts)
     levies = []
     for entry in array(data.get("levies")):
-        obj(entry, ("id", "rate", "base"))
+        obj(entry, ("id", "rate", "base", "rounding"))
         identifier = name_of(entry.get("id"))
         if identifier in names:
             raise bad()
@@ -156,25 +160,57 @@ def read_rule(data):
             raise bad()
         names.append(identifier)
         levies.append({"id": identifier, "rate": {"percent": rate["percent"]}, "factor": factor, "base": base})
-    rounding = obj(data.get("rounding"), ("level", "scale", "increment", "mode"))
-    if text(rounding.get("level")) != "line":
-        raise bad()
-    scale = whole(rounding["scale"], 0, MAX_SCALE) if "scale" in rounding else EXPONENT[currency]
-    increment = whole(rounding["increment"], 1, MAX_SAFE) if "increment" in rounding else 1
-    mode = text(rounding["mode"]) if "mode" in rounding else "halfExpand"
-    if mode not in MODES:
-        raise bad()
+    rounding = read_rounding(data.get("rounding"), currency)
+    for entry, one in zip(data["levies"], levies):
+        one["rounding"] = rounding
+        if "rounding" in entry:
+            own = read_rounding(entry["rounding"], currency)
+            if prices == "inclusive":
+                raise bad()
+            if (own["step"] / rounding["step"]).denominator != 1:
+                raise bad()
+            one["rounding"] = own
+    together = [one for one in levies if one["rounding"]["level"] == "document"]
+    if together:
+        first = together[0]["rounding"]
+        if any((one["rounding"]["step"], one["rounding"]["mode"]) != (first["step"], first["mode"]) for one in together):
+            raise bad()
+        late = {one["id"] for one in together}
+        if any(late.intersection(one["base"]) for one in levies):
+            raise bad()
+    payable = None
+    if "payable" in data:
+        payable = read_rounding(data["payable"], currency, level=False)
     return {
         "id": data.get("id"),
         "currency": currency,
         "prices": prices,
         "amounts": amounts,
         "levies": levies,
-        "scale": scale,
-        "increment": increment,
-        "step": Fraction(increment, 10**scale),
-        "mode": mode,
+        "rounding": rounding,
+        "scale": rounding["scale"],
+        "step": rounding["step"],
+        "mode": rounding["mode"],
+        "payable": payable,
     }
+
+
+def read_rounding(data, currency, level=True):
+    """A rounding with its defaults filled in; `payable` has no level."""
+    obj(data, ("level", "scale", "increment", "mode") if level else ("scale", "increment", "mode"))
+    kind = None
+    if level:
+        if "level" not in data:
+            raise wrong()
+        kind = text(data["level"])
+        if kind not in ("line", "rate", "document"):
+            raise bad()
+    scale = whole(data["scale"], 0, MAX_SCALE) if "scale" in data else EXPONENT[currency]
+    increment = whole(data["increment"], 1, MAX_SAFE) if "increment" in data else 1
+    mode = text(data["mode"]) if "mode" in data else "halfExpand"
+    if mode not in MODES:
+        raise bad()
+    return {"level": kind, "scale": scale, "step": Fraction(increment, 10**scale), "mode": mode}
 
 
 def read_amount(data):
@@ -262,8 +298,8 @@ def spread(exacts, total, step):
 # --- assessing ----------------------------------------------------------------------------------
 
 
-def money(value, rule):
-    scale = rule["scale"]
+def money(value, rule, scale=None):
+    scale = rule["scale"] if scale is None else scale
     units = value * 10**scale
     assert units.denominator == 1
     units = units.numerator
@@ -277,72 +313,128 @@ def ratio_text(value):
     return f"{value.numerator}/{value.denominator}"
 
 
-def assess_line(line, rule):
-    amounts, named = line["amounts"], line["named"]
-    levies = [levy for levy in rule["levies"] if levy["id"] in named]
-    zero = Fraction(0)
-    if rule["prices"] == "exclusive":
-        rounded, cells = {}, []
-        for levy in levies:
-            base = sum((amounts[n] if n in amounts else rounded.get(n, zero) for n in levy["base"]), zero)
-            exact = base * levy["factor"]
-            rounded[levy["id"]] = round_steps(exact, rule["step"], rule["mode"])
-            cells.append((levy, base, exact, rounded[levy["id"]]))
-        net = sum(amounts.values(), zero)
-        net_residual = zero
-        gross = net + sum((cell[3] for cell in cells), zero)
-    else:
-        (gross,) = amounts.values()
-        price = rule["amounts"][0]
-        multiple = {}
-        for levy in levies:
-            on = sum((Fraction(1) if n == price else multiple.get(n, zero) for n in levy["base"]), zero)
-            multiple[levy["id"]] = on * levy["factor"]
-        divisor = 1 + sum(multiple.values(), zero)
-        if divisor <= 0:
-            raise bad()
-        exact_net = gross / divisor
-        rounded_net = round_steps(exact_net, rule["step"], rule["mode"])
-        exacts = [exact_net * multiple[levy["id"]] for levy in levies]
-        values = spread(exacts, gross - rounded_net, rule["step"])
-        net = gross - sum(values, zero)
-        assert net == rounded_net
-        net_residual = exact_net - net
-        rounded = {levy["id"]: value for levy, value in zip(levies, values)}
-        cells = []
-        for levy, exact, value in zip(levies, exacts, values):
-            base = sum((net if n == price else rounded.get(n, zero) for n in levy["base"]), zero)
-            cells.append((levy, base, exact, value))
-    assert net + sum((cell[3] for cell in cells), zero) == gross
-    return net, net_residual, cells, gross
+ZERO = Fraction(0)
+
+
+def total_of(values):
+    return sum(values, ZERO)
+
+
+def assess_exclusive(lines, rule):
+    """Per line: its net, net residual, cells by levy id and gross."""
+    cells = [{} for _ in lines]
+
+    def figure(index, one):
+        amounts = lines[index]["amounts"]
+        base = total_of(
+            amounts[n] if n in amounts else cells[index][n][2] if n in cells[index] else ZERO for n in one["base"]
+        )
+        return base, base * one["factor"]
+
+    def group(members, rounding):
+        figures = [figure(index, one) for index, one in members]
+        exacts = [exact for _, exact in figures]
+        total = round_steps(total_of(exacts), rounding["step"], rounding["mode"])
+        values = spread(exacts, total, rounding["step"])
+        for (index, one), (base, exact), value in zip(members, figures, values):
+            cells[index][one["id"]] = (base, exact, value)
+
+    together = [one for one in rule["levies"] if one["rounding"]["level"] == "document"]
+    for one in rule["levies"]:
+        naming = [index for index, line in enumerate(lines) if one["id"] in line["named"]]
+        level = one["rounding"]["level"]
+        if level == "line":
+            for index in naming:
+                group([(index, one)], one["rounding"])
+        elif level == "rate" and naming:
+            group([(index, one) for index in naming], one["rounding"])
+    members = [(index, one) for index, line in enumerate(lines) for one in together if one["id"] in line["named"]]
+    if members:
+        group(members, together[0]["rounding"])
+    results = []
+    for line, own in zip(lines, cells):
+        net = total_of(line["amounts"].values())
+        results.append((net, ZERO, own, net + total_of(value for _, _, value in own.values())))
+    return results
+
+
+def multiples(line, rule):
+    """Each levy of the line as a multiple of the net, and the gross as one."""
+    price = rule["amounts"][0]
+    multiple = {}
+    for one in rule["levies"]:
+        if one["id"] in line["named"]:
+            on = total_of(Fraction(1) if n == price else multiple.get(n, ZERO) for n in one["base"])
+            multiple[one["id"]] = on * one["factor"]
+    divisor = 1 + total_of(multiple.values())
+    if divisor <= 0:
+        raise bad()
+    return multiple, divisor
+
+
+def assess_inclusive(lines, rule):
+    rounding = rule["rounding"]
+    figured = [multiples(line, rule) for line in lines]  # every divisor before any rounding
+    groups = {}
+    for index, line in enumerate(lines):
+        key = frozenset(line["named"])
+        groups.setdefault((key, index if rounding["level"] == "line" else None), []).append(index)
+    results = [None] * len(lines)
+    price = rule["amounts"][0]
+    for (key, _), indices in groups.items():
+        grosses = [lines[index]["amounts"][price] for index in indices]
+        if not key:
+            for index, gross in zip(indices, grosses):
+                results[index] = (gross, ZERO, {}, gross)
+            continue
+        multiple, divisor = figured[indices[0]]
+        nets = [gross / divisor for gross in grosses]
+        rounded_net = round_steps(total_of(nets), rule["step"], rounding["mode"])
+        exacts = [net * factor for net in nets for factor in multiple.values()]
+        values = spread(exacts, total_of(grosses) - rounded_net, rule["step"])
+        width = len(multiple)
+        for position, (index, gross, exact_net) in enumerate(zip(indices, grosses, nets)):
+            own = slice(position * width, (position + 1) * width)
+            rounded = dict(zip(multiple, values[own]))
+            net = gross - total_of(rounded.values())
+            cells = {}
+            for one, exact in zip((one for one in rule["levies"] if one["id"] in key), exacts[own]):
+                base = total_of(net if n == price else rounded.get(n, ZERO) for n in one["base"])
+                cells[one["id"]] = (base, exact, rounded[one["id"]])
+            results[index] = (net, exact_net - net, cells, gross)
+        assert total_of(results[index][0] for index in indices) == rounded_net
+    return results
 
 
 def assess(rule_data, document):
     rule = read_rule(rule_data)
     lines = read_document(document, rule)
-    zero = Fraction(0)
+    results = (assess_exclusive if rule["prices"] == "exclusive" else assess_inclusive)(lines, rule)
     result_lines, sums = [], {}
-    net_total = gross_total = zero
-    for line in lines:
-        net, net_residual, cells, gross = assess_line(line, rule)
+    net_total = gross_total = ZERO
+    for line, (net, net_residual, cells, gross) in zip(lines, results):
         net_total += net
         gross_total += gross
         written = []
-        for levy, base, exact, value in cells:
-            total = sums.setdefault(levy["id"], [zero, zero, zero])
+        for one in rule["levies"]:
+            if one["id"] not in cells:
+                continue
+            base, exact, value = cells[one["id"]]
+            total = sums.setdefault(one["id"], [ZERO, ZERO, ZERO])
             total[0] += base
             total[1] += exact
             total[2] += value
             written.append(
                 {
-                    "id": levy["id"],
+                    "id": one["id"],
                     "base": money(base, rule),
-                    "rate": levy["rate"],
+                    "rate": one["rate"],
                     "exact": ratio_text(exact),
                     "amount": money(value, rule),
                     "residual": ratio_text(exact - value),
                 }
             )
+        assert net + total_of(value for _, _, value in cells.values()) == gross
         result_lines.append(
             {
                 "id": line["id"],
@@ -354,19 +446,30 @@ def assess(rule_data, document):
         )
     totals = [
         {
-            "id": levy["id"],
-            "rate": levy["rate"],
-            "base": money(sums[levy["id"]][0], rule),
-            "exact": ratio_text(sums[levy["id"]][1]),
-            "amount": money(sums[levy["id"]][2], rule),
-            "residual": ratio_text(sums[levy["id"]][1] - sums[levy["id"]][2]),
+            "id": one["id"],
+            "rate": one["rate"],
+            "base": money(sums[one["id"]][0], rule),
+            "exact": ratio_text(sums[one["id"]][1]),
+            "amount": money(sums[one["id"]][2], rule),
+            "residual": ratio_text(sums[one["id"]][1] - sums[one["id"]][2]),
         }
-        for levy in rule["levies"]
-        if levy["id"] in sums
+        for one in rule["levies"]
+        if one["id"] in sums
     ]
-    assert net_total + sum((value[2] for value in sums.values()), zero) == gross_total
+    assert net_total + total_of(value[2] for value in sums.values()) == gross_total
+    payable, scale = gross_total, rule["scale"]
+    if rule["payable"] is not None:
+        payable = round_steps(gross_total, rule["payable"]["step"], rule["payable"]["mode"])
+        scale = max(scale, rule["payable"]["scale"])
     result = {} if rule["id"] is None else {"rule": rule["id"]}
-    result.update(lines=result_lines, totals=totals, net=money(net_total, rule), gross=money(gross_total, rule))
+    result.update(
+        lines=result_lines,
+        totals=totals,
+        net=money(net_total, rule),
+        gross=money(gross_total, rule),
+        adjustment=money(payable - gross_total, rule, scale),
+        payable=money(payable, rule, scale),
+    )
     return result
 
 
@@ -380,19 +483,23 @@ def attempt(function, *arguments):
 # --- the rows -----------------------------------------------------------------------------------
 
 
-def levy(identifier, percent, base=None):
+def levy(identifier, percent, base=None, **rounding):
     out = {"id": identifier, "rate": {"percent": percent}}
     if base is not None:
         out["base"] = base
+    if rounding:
+        out["rounding"] = rounding
     return out
 
 
-def rule(levies, prices="exclusive", currency="EUR", amounts=None, identifier=None, **rounding):
+def rule(levies, prices="exclusive", currency="EUR", amounts=None, identifier=None, payable=None, **rounding):
     out = {} if identifier is None else {"id": identifier}
     out.update(currency=currency, prices=prices)
     if amounts is not None:
         out["amounts"] = amounts
     out.update(levies=levies, rounding={"level": "line", **rounding})
+    if payable is not None:
+        out["payable"] = payable
     return out
 
 
@@ -570,6 +677,123 @@ def assess_rows():
             doc(line("1", ["a"], price="10"), line("2", ["a", "b"], price="10")),
         )
     )
+    return rows + level_rows()
+
+
+def lines_of(prices_by_line, levies=("vat",)):
+    return doc(*(line(str(index), list(levies), price=price) for index, price in enumerate(prices_by_line, 1)))
+
+
+def level_rows():
+    """Rounding per rate and per document, a levy's own rounding, groups and cash."""
+    vat = [levy("vat", "19")]
+    three = lines_of(("1.07", "1.07", "1.07"))
+    two = [levy("a", "10", ["price"]), levy("b", "10", ["price"])]
+    rows = []
+    for level in ("line", "rate", "document"):
+        rows += [
+            (f"three equal lines, {level}", rule(vat, level=level), three),
+            (f"a credit of three equal lines, {level}", rule(vat, level=level), lines_of(("-1.07",) * 3)),
+            (f"two levies at one percent, {level}", rule(two, level=level), lines_of(("1.07",) * 3, ("b", "a"))),
+            (
+                f"mixed signs and zero lines, {level}",
+                rule(vat, level=level),
+                lines_of(("0", "1.07", "-1.07", "0.03", "0", "-0.08", "1.07")),
+            ),
+            (
+                f"unnecessary, cells sharing an exact sum, {level}",
+                rule([levy("half", "50")], level=level, mode="unnecessary"),
+                lines_of(("0.01", "0.01"), ("half",)),
+            ),
+            (
+                f"unnecessary, a sum off the step, {level}",
+                rule([levy("half", "50")], level=level, mode="unnecessary"),
+                lines_of(("-0.01",), ("half",)),
+            ),
+            (
+                f"inclusive groups, {level}",
+                rule(two, "inclusive", level=level),
+                doc(
+                    line("1", ["a", "b"], price="1.00"),
+                    line("2", ["a"], price="1.00"),
+                    line("3", ["b", "a"], price="1.00"),
+                    line("4", [], price="0.07"),
+                    line("5", ["a", "b"], price="-0.03"),
+                    line("6", ["a", "b"], price="0"),
+                ),
+            ),
+            (
+                f"inclusive, one levy's total more than a step from exact, {level}",
+                rule([levy("a", "10.1", ["price"]), levy("b", "10", ["price"])], "inclusive", level=level),
+                lines_of(("0.07",) * 4, ("a", "b")),
+            ),
+            (
+                f"inclusive under unnecessary, cells rounded anyway, {level}",
+                rule(two, "inclusive", level=level, mode="unnecessary"),
+                lines_of(("0.06",), ("a", "b")),
+            ),
+        ]
+    for mode in MODES[:5]:
+        rows += [
+            (f"a tie at rate, {mode}", rule([levy("v", "25")], level="rate", mode=mode), lines_of(("0.06", "0.04"), ("v",))),
+            (
+                f"an inclusive group, {mode}",
+                rule([levy("v", "25")], "inclusive", level="rate", mode=mode),
+                lines_of(("0.02", "0.03", "0.02"), ("v",)),
+            ),
+        ]
+    duty = [levy("duty", "4", level="line", scale=0), levy("vat", "20", ["price", "duty"], level="rate")]
+    mixed = [
+        levy("first", "7", level="document"),
+        levy("own", "3.5", level="line"),
+        levy("second", "0.7", ["price", "own"], level="document"),
+        levy("last", "1.1", ["price", "own"], level="rate"),
+    ]
+    rows += [
+        ("duty per line to whole euros, VAT per rate", rule(duty), lines_of(("99.99", "10", "12.50"), ("duty", "vat"))),
+        ("levels mixed, document levies last", rule(mixed), lines_of(("1.07", "2.13", "-0.55"), ("second", "own", "first", "last"))),
+        (
+            "a levy's rounding replaces the rule's, not field by field",
+            rule([levy("own", "19", level="line"), levy("rules", "19")], scale=4, mode="trunc"),
+            lines_of(("1.07",), ("own", "rules")),
+        ),
+        (
+            "the rule's level is not a levy's own",
+            rule([levy("a", "19", level="line")], level="document"),
+            three | {"lines": [dict(one, levies=["a"]) for one in three["lines"]]},
+        ),
+        (
+            "document with identical rounding written two ways",
+            rule([levy("a", "7", level="document", scale=2, increment=10), levy("b", "7", level="document", scale=1)]),
+            lines_of(("1.07", "1.07"), ("a", "b")),
+        ),
+    ]
+    chf = {"currency": "CHF"}
+    for description, price in (("", "9.95"), (", a credit", "-9.95")):
+        rows.append(
+            (
+                f"cash rounding{description}",
+                rule([levy("vat", "8.1")], currency="CHF", payable={"increment": 5}),
+                doc(line("1", ["vat"], price=price, **chf)),
+            )
+        )
+    for mode in MODES:
+        for sign in ("", "-"):
+            rows.append(
+                (
+                    f"payable {mode}, a tie {sign}",
+                    rule([], payable={"increment": 10, "mode": mode}),
+                    lines_of((f"{sign}0.25",), ()),
+                )
+            )
+    rows += [
+        ("payable of nothing but defaults", rule(vat, payable={}), three),
+        ("payable finer than the rule", rule([levy("v", "19")], scale=0, payable={}), lines_of(("7",), ("v",))),
+        ("payable coarser than the rule", rule(vat, scale=4, payable={"increment": 5}), lines_of(("1.07",))),
+        ("payable scale above the rule's", rule(vat, payable={"scale": 4, "increment": 25}), lines_of(("1.07",))),
+        ("payable of no lines", rule(vat, payable={"increment": 5}), doc()),
+        ("payable step no multiple of the rule's", rule(vat, increment=2, payable={"increment": 5}), lines_of(("1.06",))),
+    ]
     return rows
 
 
@@ -586,6 +810,8 @@ def random_row(generator, number):
     if prices == "exclusive" and generator.random() < 0.4:
         amounts = ["price", "freight", "discount"][: generator.randint(2, 3)]
     levies, names = [], list(amounts)
+    level = generator.choice(("line", "rate", "document"))
+    drawn = []
     for index in range(generator.randint(1, 5)):
         base = None
         if generator.random() < 0.7:
@@ -593,9 +819,13 @@ def random_row(generator, number):
             if prices == "inclusive" and "price" not in base:
                 base.append("price")
         identifier = f"l{index}"
+        if base is not None:
+            base = [name for name in base if name in names] or [amounts[0]]
         levies.append(levy(identifier, generator.choice(PERCENTS), base))
+        drawn.append(identifier)
+        # a levy at level document has no amount a later base could name
         names.append(identifier)
-    rounding = {}
+    rounding = {"level": level}
     if generator.random() < 0.8:
         rounding["mode"] = generator.choice(MODES[:5])
     scale = EXPONENT[currency]
@@ -606,9 +836,22 @@ def random_row(generator, number):
     if generator.random() < 0.2:
         increment = generator.choice((5, 25, 50))
         rounding["increment"] = increment
+    if prices == "exclusive":
+        own_rounding(generator, levies, level, scale, increment, rounding.get("mode"))
+    together = {one["id"] for one in levies if one.get("rounding", {"level": level})["level"] == "document"}
+    for one in levies:
+        if "base" in one:
+            one["base"] = [name for name in one["base"] if name not in together] or [amounts[0]]
+    payable = None
+    if generator.random() < 0.3:
+        payable = {"increment": generator.choice((1, 5, 25, 100))}
+        if generator.random() < 0.3:
+            payable["scale"] = generator.choice((0, 2, 4))
+        if generator.random() < 0.5:
+            payable["mode"] = generator.choice(MODES[:5])
     size = generator.choice((10, 1000, 10**6, 10**20))
     lines = []
-    for index in range(generator.randint(1, 4)):
+    for index in range(generator.randint(1, 6)):
         values = {}
         for name in amounts:
             units = generator.randint(-size, size) * increment
@@ -620,9 +863,36 @@ def random_row(generator, number):
         lines.append(line(str(index), named, currency=currency, **values))
     return (
         f"random {number}",
-        rule(levies, prices, currency, None if amounts == ["price"] else amounts, **rounding),
+        rule(levies, prices, currency, None if amounts == ["price"] else amounts, payable=payable, **rounding),
         doc(*lines),
     )
+
+
+def own_rounding(generator, levies, level, scale, increment, mode):
+    """Gives some levies their own rounding; those that end up at level document get identical ones."""
+    shared = None
+    for one in levies:
+        if generator.random() < 0.6:
+            continue
+        units = increment * generator.choice((1, 1, 2, 5, 10, 100))
+        own = {"level": generator.choice(("line", "rate", "document"))}
+        places = scale
+        if places and units % 10 == 0 and generator.random() < 0.5:
+            units, places = units // 10, places - 1
+        own.update(scale=places, increment=units)
+        chosen = generator.choice(MODES[:5])
+        if generator.random() < 0.5:
+            own["mode"] = chosen
+        if own["level"] == "document":
+            if level == "document":
+                # beside the levies that take the rule's, only the rule's own will do
+                own = {"level": "document", "scale": scale, "increment": increment}
+                if mode is not None:
+                    own["mode"] = mode
+            elif shared is None:
+                shared = own
+            own = shared if level != "document" else own
+        one["rounding"] = dict(own)
 
 
 def rule_rows():
@@ -650,7 +920,7 @@ def rule_rows():
         ("null", None),
         ("a string", "{}"),
         ("an unknown field", change(other=1)),
-        ("payable is not built", change(payable={})),
+
         ("no currency", without("currency")),
         ("currency null", change(currency=None)),
         ("an unknown currency", change(currency="XXZ")),
@@ -659,10 +929,10 @@ def rule_rows():
         ("an empty id", change(id="")),
         ("an id that is no string", change(id=1)),
         ("amounts empty", change(amounts=[])),
-        ("amounts not a list", change(amounts="price")),
+        ("amounts not a list", change(amounts="price", levies=[])),
         ("an empty amount name", change(amounts=["price", ""])),
         ("an amount twice", change(amounts=["price", "price"])),
-        ("an amount that is no string", change(amounts=[1])),
+        ("an amount that is no string", change(amounts=[1], levies=[])),
         ("two amounts with inclusive prices", change(prices="inclusive", amounts=["price", "freight"])),
         # each with nothing else wrong: no levy to name a missing amount, and a scale of its own
         ("amounts empty, and no levies", change(amounts=[], levies=[])),
@@ -689,8 +959,9 @@ def rule_rows():
         ("no rounding", without("rounding")),
         ("rounding null", change(rounding=None)),
         ("no level", change(rounding={})),
-        ("level rate is not built", change(rounding={"level": "rate"})),
-        ("level document is not built", change(rounding={"level": "document"})),
+        ("level rate", change(rounding={"level": "rate"})),
+        ("level document, a base naming a levy", change(rounding={"level": "document"})),
+        ("an unknown level", change(rounding={"level": "invoice"})),
         ("a level that is no string", change(rounding={"level": 1})),
         ("a scale below zero", rounding(scale=-1)),
         ("a scale above 1000", rounding(scale=1001)),
@@ -703,7 +974,52 @@ def rule_rows():
         ("an unknown mode", rounding(mode="up")),
         ("a mode that is no string", rounding(mode=1)),
         ("an unknown rounding field", rounding(currency="EUR")),
-        ("a levy's rounding is not built", levies({**levy("a", "1"), "rounding": {"level": "line"}})),
+    ]
+    one = levy("a", "1")
+
+    def with_own(own, **others):
+        return {**levies({**one, "rounding": own}), **others}
+
+    line_level = {"level": "line"}
+    document = {"level": "document"}
+    rows += [
+        ("a levy's own rounding", with_own({"level": "rate", "scale": 0, "increment": 5, "mode": "trunc"})),
+        ("a levy's own rounding, inclusive", with_own(line_level, prices="inclusive")),
+        ("a levy's rounding null", with_own(None)),
+        ("a levy's rounding that is no object", with_own("line")),
+        ("a levy's rounding without a level", with_own({"scale": 2})),
+        ("a levy's rounding of an unknown level", with_own({"level": "invoice"})),
+        ("a levy's rounding with an unknown field", with_own({"level": "line", "payable": 1})),
+        ("a levy's rounding with a mode that doesn't mirror", with_own({"level": "line", "mode": "ceil"})),
+        ("a levy's rounding with a bad scale", with_own({"level": "line", "scale": -1})),
+        ("a levy's step finer than the rule's", with_own({"level": "line", "scale": 3})),
+        ("a levy's default scale finer than the rule's", with_own(line_level, rounding={"level": "line", "scale": 0})),
+        ("a levy's default increment off the rule's", with_own(line_level, rounding={"level": "line", "increment": 5})),
+        ("a levy's step no multiple of the rule's", with_own({"level": "line", "increment": 5}, rounding={"level": "line", "increment": 2})),
+        ("a levy's step the rule's at another scale", with_own({"level": "line", "scale": 4, "increment": 500}, rounding={"level": "line", "increment": 5})),
+        ("a levy's step a multiple of the rule's", with_own({"level": "line", "scale": 0}, rounding={"level": "line", "increment": 25})),
+        ("document levies, one rounding", change(levies=[levy("a", "1", **document), levy("b", "1", **document)])),
+        ("document, defaults written and left out", change(levies=[levy("a", "1", level="document", scale=2), levy("b", "1", **document)])),
+        ("document, one step written two ways", change(levies=[levy("a", "1", level="document", increment=10), levy("b", "1", level="document", scale=1)])),
+        ("document, two modes", change(levies=[levy("a", "1", level="document", mode="trunc"), levy("b", "1", **document)])),
+        ("document, two steps", change(levies=[levy("a", "1", level="document", increment=5), levy("b", "1", **document)])),
+        ("document, the rule's and a levy's own differing", change(levies=[levy("a", "1"), levy("b", "1", level="document", mode="trunc")], rounding=document)),
+        ("document named in a later base", change(levies=[levy("a", "1", **document), levy("b", "1", ["a"])])),
+        ("document named in a later base, both at document", change(levies=[levy("a", "1"), levy("b", "1", ["a"])], rounding=document)),
+        ("document named in a later base, inclusive", change(prices="inclusive", levies=[levy("a", "1"), levy("b", "1", ["price", "a"])], rounding=document)),
+        ("document naming an earlier line levy", change(levies=[levy("a", "1"), levy("b", "1", ["a"], **document)])),
+        ("payable", change(payable={"scale": 0, "increment": 5, "mode": "unnecessary"})),
+        ("payable empty", change(payable={})),
+        ("payable null", change(payable=None)),
+        ("payable not an object", change(payable=5)),
+        ("payable has no level", change(payable={"level": "line"})),
+        ("payable with an unknown field", change(payable={"currency": "EUR"})),
+        ("payable with a bad scale", change(payable={"scale": 1001})),
+        ("payable with a scale as a string", change(payable={"scale": "2"})),
+        ("payable with an increment of zero", change(payable={"increment": 0})),
+        ("payable with an unknown mode", change(payable={"mode": "up"})),
+        ("payable with a mode that doesn't mirror", change(payable={"mode": "floor"})),
+        ("payable's step no multiple of the rule's", change(rounding={"level": "line", "increment": 2}, payable={"increment": 5})),
     ]
     rows += [(f"the mode {mode}", rounding(mode=mode)) for mode in ("ceil", "floor", "halfCeil", "halfFloor")]
     rows += [
@@ -734,7 +1050,7 @@ def main():
         for description, data in rule_rows()
     ]
     generator = random.Random(SEED)
-    cases = assess_rows() + [random_row(generator, number) for number in range(150)]
+    cases = assess_rows() + [random_row(generator, number) for number in range(250)]
     assessed = [
         {"description": description, "rule": data, "document": document, "result": attempt(assess, data, document)}
         for description, data, document in cases
@@ -742,7 +1058,7 @@ def main():
     texts = {}
     for name, description, operation, rows in (
         ("rule", "What levyRule accepts and refuses.", "levies.levyRule", rules),
-        ("assess", "Percent levies on documents, rounded per line.", "levies.assess", assessed),
+        ("assess", "Percent levies on documents, at every level of rounding.", "levies.assess", assessed),
     ):
         texts[vector_path("levies", name)] = file_text(
             "levies",
