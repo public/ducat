@@ -22,6 +22,13 @@ import {
   type ExactMoney,
 } from '../../src/exact.js';
 import { readFileSync } from 'node:fs';
+import { isDeepStrictEqual } from 'node:util';
+import {
+  journal,
+  LedgerConflictError,
+  transactionFromJSON,
+  type Journal,
+} from '../../src/ledger.js';
 import { convertDetailed } from '../../src/convert.js';
 import {
   CASH_RULES,
@@ -1166,7 +1173,90 @@ function checkSpellOut(row: Row, _index: number, parameters: Row): string[] {
   return actual === row['words'] ? [] : [`${locale} ${ruleSet} ${number}: ${actual}`];
 }
 
+// --- the ledger's journal, from a model in Python ----------------------------------------------------
+
+/** What a call returns, or the error it throws as the spec names it. */
+function ledgerOutcome<T>(call: () => T): T | { error: string } {
+  try {
+    return call();
+  } catch (error) {
+    if (error instanceof LedgerConflictError) {
+      return { error: error.reason };
+    }
+    if (error instanceof TypeError || error instanceof RangeError) {
+      return { error: error instanceof TypeError ? 'type' : 'range' };
+    }
+    throw error;
+  }
+}
+
+const specMoney = (amount: Money) => ({ ...amount.toJSON(), scale: amount.scale });
+
+function journalResults(books: Journal, row: Row): Row {
+  const queries = row['balanceQueries'] as readonly Row[];
+  return {
+    stored: books.transactions().map((entry) => entry.id),
+    lastRecorded: books.lastRecorded() ?? null,
+    balances: queries.map(({ account, ...at }) =>
+      ledgerOutcome(() =>
+        books
+          .balance(account as string, at)
+          .values()
+          .map(specMoney),
+      ),
+    ),
+    trialBalances: (row['trialQueries'] as readonly Row[]).map((at) =>
+      ledgerOutcome(() => {
+        const { rows, totals } = books.trialBalance(at);
+        const columns = <T extends { debit: Money; credit: Money }>(line: T) => ({
+          ...line,
+          debit: specMoney(line.debit),
+          credit: specMoney(line.credit),
+        });
+        return { rows: rows.map(columns), totals: totals.map(columns) };
+      }),
+    ),
+  };
+}
+
+function checkJournal(row: Row): string[] {
+  const chart = row['chart'] as Parameters<typeof journal>[0] extends infer O
+    ? O extends { chart?: infer C }
+      ? C
+      : never
+    : never;
+  const books = journal({ chart });
+  const outcomes = (row['post'] as readonly unknown[]).map((json) => {
+    const posted = ledgerOutcome(() => books.post(transactionFromJSON(json)));
+    if ('error' in posted) {
+      return posted.error;
+    }
+    // what is returned is what is stored, for a duplicate too
+    if (books.byId(posted.transaction.id) !== posted.transaction) {
+      return 'not the stored transaction';
+    }
+    return posted.duplicate ? 'duplicate' : 'stored';
+  });
+  const replayed = journal({ chart, history: books.transactions() });
+  const results: [string, Row][] = [
+    ['', { outcomes, ...journalResults(books, row) }],
+    ['replayed: ', journalResults(replayed, row)],
+  ];
+  return results.flatMap(([prefix, result]) =>
+    Object.entries(result)
+      .filter(([field, value]) => !isDeepStrictEqual(value, row[field]))
+      .map(
+        ([field, value]) =>
+          `${prefix}${String(row['description'])}: ${field} ${JSON.stringify(value)}`,
+      ),
+  );
+}
+
 export const TABLE_OPERATIONS: Record<string, TableOperation> = {
+  'ledger.journal': {
+    expects: ['outcomes', 'stored', 'lastRecorded', 'balances', 'trialBalances'],
+    checkRow: checkJournal,
+  },
   ...RATE_OPERATIONS,
   ...SOURCE_OPERATIONS,
   ...WIRE_OPERATIONS,

@@ -56,7 +56,7 @@ money('1', 'EUR').add(money('1', 'USD')); // compile error, and throws
 
 - **The ledger is `@ducatjs/money/ledger`, and its outputs will be `/ledger/utxo`** (Alex, 2026-12-26), so double entry doesn't pay for coin selection.
 - **Version 1 of a transaction's JSON stays readable in later releases** (Alex, 2026-12-26): stored books outlive the code that wrote them, and a stored file is to be a fixture every release reads.
-- **The ledger's journal will refuse a transaction recorded earlier than the last one** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule is compatible where tightening it is not.
+- **The ledger's journal refuses a transaction recorded earlier than the last one** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule is compatible where tightening it is not.
 - **Commodities will be currencies, in the one global list** (Alex, 2026-12-26). A second quantity type would need every rule twice; the price is that a code can mean only one thing in a program.
 - **Taxes and duties will be `@ducatjs/money/levies`** (Alex, 2026-12-26), as "charges" already means a card payment, and a surcharge in EN 16931.
 - **Japan's and China's tax rounding will be tested examples, not presets** (Alex, 2026-12-26): a preset would promise to follow a law we have not read.

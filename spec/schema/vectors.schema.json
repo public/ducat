@@ -73,7 +73,8 @@
         "math",
         "currency",
         "processors",
-        "wire"
+        "wire",
+        "ledger"
       ]
     },
     "provenance": {
@@ -1207,7 +1208,8 @@
         "wire.fromMoneyJson",
         "format.money",
         "parse.money",
-        "parse.detect"
+        "parse.detect",
+        "ledger.journal"
       ]
     },
     "rowsByOp": {
@@ -3833,6 +3835,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/parse.detect"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.journal"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.journal"
                 }
               }
             }
@@ -8511,6 +8534,228 @@
                 "type": "null"
               }
             ]
+          }
+        }
+      },
+      "ledger.journal": {
+        "type": "object",
+        "required": [
+          "description",
+          "post",
+          "outcomes",
+          "stored",
+          "lastRecorded",
+          "balanceQueries",
+          "balances",
+          "trialQueries",
+          "trialBalances"
+        ],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "chart": {
+            "type": "object",
+            "additionalProperties": {
+              "type": "object",
+              "required": ["type"],
+              "additionalProperties": false,
+              "properties": {
+                "type": {
+                  "enum": ["asset", "liability", "equity", "income", "expense"]
+                }
+              }
+            }
+          },
+          "post": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["version", "id", "effective", "legs"],
+              "additionalProperties": false,
+              "properties": {
+                "version": {
+                  "const": 1
+                },
+                "id": {
+                  "type": "string"
+                },
+                "effective": {
+                  "type": "string"
+                },
+                "recorded": {
+                  "type": "string"
+                },
+                "description": {
+                  "type": "string"
+                },
+                "metadata": {
+                  "type": "object",
+                  "additionalProperties": {
+                    "type": "string"
+                  }
+                },
+                "legs": {
+                  "type": "array",
+                  "items": {
+                    "type": "object",
+                    "required": ["account", "amount"],
+                    "additionalProperties": false,
+                    "properties": {
+                      "account": {
+                        "type": "string"
+                      },
+                      "amount": {
+                        "type": "object",
+                        "required": ["amount", "currency"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "amount": {
+                            "$ref": "#/$defs/decimal"
+                          },
+                          "currency": {
+                            "$ref": "#/$defs/currency"
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+              }
+            }
+          },
+          "outcomes": {
+            "type": "array",
+            "items": {
+              "enum": ["stored", "duplicate", "type", "range", "key", "recorded", "account"]
+            }
+          },
+          "stored": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "lastRecorded": {
+            "type": ["string", "null"]
+          },
+          "balanceQueries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["account"],
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "effective": {},
+                "recorded": {},
+                "asOf": {}
+              }
+            }
+          },
+          "balances": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "array",
+                  "items": {
+                    "$ref": "#/$defs/money"
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["error"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "enum": ["type", "range"]
+                    }
+                  }
+                }
+              ]
+            }
+          },
+          "trialQueries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [],
+              "additionalProperties": false,
+              "properties": {
+                "effective": {},
+                "recorded": {},
+                "asOf": {}
+              }
+            }
+          },
+          "trialBalances": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "object",
+                  "required": ["rows", "totals"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "rows": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["account", "currency", "debit", "credit"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "account": {
+                            "type": "string"
+                          },
+                          "currency": {
+                            "$ref": "#/$defs/currency"
+                          },
+                          "debit": {
+                            "$ref": "#/$defs/money"
+                          },
+                          "credit": {
+                            "$ref": "#/$defs/money"
+                          }
+                        }
+                      }
+                    },
+                    "totals": {
+                      "type": "array",
+                      "items": {
+                        "type": "object",
+                        "required": ["currency", "debit", "credit"],
+                        "additionalProperties": false,
+                        "properties": {
+                          "currency": {
+                            "$ref": "#/$defs/currency"
+                          },
+                          "debit": {
+                            "$ref": "#/$defs/money"
+                          },
+                          "credit": {
+                            "$ref": "#/$defs/money"
+                          }
+                        }
+                      }
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["error"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "enum": ["type", "range"]
+                    }
+                  }
+                }
+              ]
+            }
           }
         }
       }

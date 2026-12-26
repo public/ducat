@@ -1,10 +1,21 @@
 // `@ducatjs/money/ledger`: transactions that balance in every currency
 // (docs/explanation/ledger-design.md). Free functions and plain data: no Money method, clock,
-// randomness or state. Every rule is applied to values as JavaScript can make them, since a journal
-// and a store apply the same rules again to transactions they didn't build.
+// randomness or global state. Every rule is applied to values as JavaScript can make them, since a
+// journal and a store apply the same rules again to transactions they didn't build.
+import { MoneyBag, sumByCurrency } from './bag.js';
 import { currencyExponent } from './currency.js';
 import { parseDecimal } from './decimal.js';
-import { fromMinor, isMoney, money, toScaledUnits, type Money, type MoneyJSON } from './money.js';
+import {
+  add,
+  equals,
+  fromMinor,
+  isMoney,
+  money,
+  negate,
+  toScaledUnits,
+  type Money,
+  type MoneyJSON,
+} from './money.js';
 
 /** One line of a transaction. A positive amount is a debit, a negative one a credit. */
 export interface Leg {
@@ -151,14 +162,40 @@ function isInstant(text: string): boolean {
   return text.length === 24 && !Number.isNaN(time) && new Date(time).toISOString() === text;
 }
 
-function metadataCopy(value: unknown): Readonly<Record<string, string>> | undefined {
-  const source = object(value, 'metadata');
-  // A Map or a class instance has no own keys to copy: refuse it rather than empty it. The
-  // prototype of the prototype is null for a plain object of any realm.
+/**
+ * An object whose own keys are all it holds. A Map or a class instance has none to copy: refuse it
+ * rather than empty it. The prototype of the prototype is null for a plain object of any realm.
+ */
+function plain(value: unknown, what: string): Values {
+  const source = object(value, what);
   const prototype = Object.getPrototypeOf(source) as object | null;
   if (prototype !== null && Object.getPrototypeOf(prototype) !== null) {
-    throw new TypeError('metadata must be a plain object');
+    throw new TypeError(`${what} must be a plain object`);
   }
+  return source;
+}
+
+/** 'YYYY-MM-DD', a real day. */
+function day(value: unknown, what: string): string {
+  const text = string(value, what);
+  // the first 24 characters of the appended text are the date itself only if it has 10
+  if (!isInstant(`${text}T00:00:00.000Z`)) {
+    throw new RangeError(`${what} must be a real date as 'YYYY-MM-DD'`);
+  }
+  return text;
+}
+
+/** 'YYYY-MM-DDTHH:mm:ss.sssZ', a real time. */
+function instant(value: unknown, what: string): string {
+  const text = string(value, what);
+  if (!isInstant(text)) {
+    throw new RangeError(`${what} must be a real time as 'YYYY-MM-DDTHH:mm:ss.sssZ'`);
+  }
+  return text;
+}
+
+function metadataCopy(value: unknown): Readonly<Record<string, string>> | undefined {
+  const source = plain(value, 'metadata');
   const entries: [string, string][] = [];
   for (const name of Object.keys(source)) {
     const text = source[name];
@@ -203,19 +240,12 @@ function check(value: unknown): Transaction {
   const { id, effective, recorded, description, metadata } = source;
   const result: {
     -readonly [K in keyof Transaction]: Transaction[K];
-  } = { id: string(id, 'id'), effective: string(effective, 'effective'), legs: [] };
+  } = { id: string(id, 'id'), effective: day(effective, 'effective'), legs: [] };
   if (result.id === '') {
     throw new RangeError('id is empty');
   }
-  // the first 24 characters of the appended text are the date itself only if it has 10
-  if (!isInstant(`${result.effective}T00:00:00.000Z`)) {
-    throw new RangeError(`effective must be a real date as 'YYYY-MM-DD'`);
-  }
   if (recorded !== undefined) {
-    result.recorded = string(recorded, 'recorded');
-    if (!isInstant(result.recorded)) {
-      throw new RangeError(`recorded must be a real time as 'YYYY-MM-DDTHH:mm:ss.sssZ'`);
-    }
+    result.recorded = instant(recorded, 'recorded');
   }
   if (description !== undefined && string(description, 'description') !== '') {
     result.description = description as string;
@@ -307,4 +337,298 @@ export function transactionFromJSON(json: unknown): Transaction {
       return { account, amount: readAmount(amount) };
     }),
   });
+}
+
+export type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense';
+
+/** Balances as the books stood: each bound given includes the transactions on or before it. */
+interface Bounds {
+  /** 'YYYY-MM-DD', compared with each transaction's `effective`. */
+  readonly effective?: string;
+  /** 'YYYY-MM-DDTHH:mm:ss.sssZ', compared with each transaction's `recorded`. */
+  readonly recorded?: string;
+}
+
+export interface TrialBalance {
+  /** One row per account that has legs and per currency, by account and then currency. */
+  readonly rows: readonly {
+    readonly account: string;
+    readonly currency: string;
+    readonly debit: Money;
+    readonly credit: Money;
+  }[];
+  /** Per currency; debit and credit are equal. */
+  readonly totals: readonly {
+    readonly currency: string;
+    readonly debit: Money;
+    readonly credit: Money;
+  }[];
+}
+
+/** Stored transactions and the reports derived from them, in memory. */
+export interface Journal {
+  /**
+   * Stores a copy of `entry`, or returns the stored transaction with its id and content, with
+   * `duplicate: true`. A refusal stores nothing.
+   */
+  post(entry: Transaction): { transaction: Transaction; duplicate: boolean };
+  /** By effective key, which is the id. */
+  get(key: string): Transaction | undefined;
+  byId(id: string): Transaction | undefined;
+  /** In the order stored. */
+  transactions(): readonly Transaction[];
+  lastRecorded(): string | undefined;
+  /** In the normal sign of `account`, with everything under it. */
+  balance(account: string, at?: Bounds): MoneyBag;
+  trialBalance(at?: Bounds): TrialBalance;
+}
+
+/** Thrown when a journal refuses a transaction because of what it already holds. */
+export class LedgerConflictError extends Error {
+  override name = 'LedgerConflictError';
+  readonly reason: 'key' | 'recorded' | 'account';
+  constructor(reason: 'key' | 'recorded' | 'account', message: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
+const DEFAULT_CHART: readonly (readonly [string, AccountType])[] = [
+  ['assets', 'asset'],
+  ['liabilities', 'liability'],
+  ['equity', 'equity'],
+  ['income', 'income'],
+  ['expenses', 'expense'],
+];
+const ACCOUNT_TYPES: readonly string[] = DEFAULT_CHART.map(([, type]) => type);
+
+/**
+ * The chart as a tree of segments, so that looking an account up takes time in proportion to its
+ * name: cutting and hashing each of its prefixes would be quadratic in the segments.
+ */
+interface ChartNode {
+  type?: AccountType;
+  readonly under: Map<string, ChartNode>;
+}
+
+/** Sets the type of the prefix `name`. */
+function setType(root: ChartNode, name: string, type: AccountType): void {
+  let node = root;
+  for (const segment of name.split(':')) {
+    let next = node.under.get(segment);
+    if (next === undefined) {
+      next = { under: new Map() };
+      node.under.set(segment, next);
+    }
+    node = next;
+  }
+  node.type = type;
+}
+
+/** The types by prefix: the default ones, with the caller's added or in their place. */
+function chartTypes(chart: unknown): ChartNode {
+  const root: ChartNode = { under: new Map() };
+  for (const [name, type] of DEFAULT_CHART) {
+    setType(root, name, type);
+  }
+  if (chart === undefined) {
+    return root;
+  }
+  const source = plain(chart, 'chart');
+  for (const name of Object.keys(source)) {
+    const entry = source[name];
+    if (entry === undefined) {
+      continue;
+    }
+    accountName(name);
+    const what = `chart entry ${JSON.stringify(name)}`;
+    const { type } = fields(entry, what, ['type']);
+    const given = string(type, `the type of ${what}`);
+    if (!ACCOUNT_TYPES.includes(given)) {
+      throw new RangeError(`Unknown account type ${JSON.stringify(given)} of ${what}`);
+    }
+    setType(root, name, given as AccountType);
+  }
+  return root;
+}
+
+/** The type of the longest prefix of whole segments that has one. */
+function typeOf(chart: ChartNode, account: string): AccountType | undefined {
+  let node = chart;
+  let type: AccountType | undefined;
+  for (const segment of account.split(':')) {
+    const next = node.under.get(segment);
+    if (next === undefined) {
+      break;
+    }
+    node = next;
+    type = node.type ?? type;
+  }
+  return type;
+}
+
+/** Whether two checked transactions agree in all but id and `recorded`. */
+function sameContent(stored: Transaction, given: Transaction): boolean {
+  const before = stored.metadata ?? {};
+  const after = given.metadata ?? {};
+  const names = Object.keys(before);
+  return (
+    stored.effective === given.effective &&
+    stored.description === given.description &&
+    names.length === Object.keys(after).length &&
+    names.every((name) => Object.hasOwn(after, name) && after[name] === before[name]) &&
+    stored.legs.length === given.legs.length &&
+    stored.legs.every((line, index) => {
+      const other = given.legs[index]!;
+      return line.account === other.account && equals(line.amount, other.amount);
+    })
+  );
+}
+
+/**
+ * A journal of `history`, stored as `post` stores it, typed by `chart` over the default prefixes
+ * assets, liabilities, equity, income and expenses.
+ */
+export function journal(options?: {
+  readonly chart?: Readonly<Record<string, { readonly type: AccountType }>>;
+  readonly history?: readonly Transaction[];
+}): Journal {
+  const { chart, history } =
+    options === undefined ? {} : fields(options, 'the options', ['chart', 'history']);
+  const types = chartTypes(chart);
+  const stored: Transaction[] = [];
+  const ids = new Map<string, Transaction>();
+
+  function find(id: string): Transaction | undefined {
+    return ids.get(string(id, 'id'));
+  }
+
+  function post(entry: Transaction): { transaction: Transaction; duplicate: boolean } {
+    const given = check(entry);
+    const before = ids.get(given.id);
+    if (before !== undefined) {
+      if (!sameContent(before, given)) {
+        throw new LedgerConflictError(
+          'key',
+          `Another transaction has the key ${JSON.stringify(given.id)}`,
+        );
+      }
+      return { transaction: before, duplicate: true };
+    }
+    const { recorded } = given;
+    if (recorded === undefined) {
+      throw new RangeError('A journal needs recorded');
+    }
+    const last = stored.at(-1)?.recorded;
+    // both are toISOString's form, which sorts as time does
+    if (last !== undefined && recorded < last) {
+      throw new LedgerConflictError('recorded', `recorded ${recorded} is before ${last}`);
+    }
+    for (const { account } of given.legs) {
+      if (typeOf(types, account) === undefined) {
+        throw new LedgerConflictError('account', `No prefix of the chart types ${account}`);
+      }
+    }
+    stored.push(given);
+    ids.set(given.id, given);
+    return { transaction: given, duplicate: false };
+  }
+
+  /** The legs of the transactions within the bounds, in the order stored. */
+  function legsAt(at: unknown): Leg[] {
+    const { effective, recorded } =
+      at === undefined ? {} : fields(at, 'at', ['effective', 'recorded']);
+    const upTo = effective === undefined ? undefined : day(effective, 'at.effective');
+    const known = recorded === undefined ? undefined : instant(recorded, 'at.recorded');
+    const legs: Leg[] = [];
+    for (const entry of stored) {
+      if (
+        (upTo === undefined || entry.effective <= upTo) &&
+        (known === undefined || entry.recorded! <= known)
+      ) {
+        for (const line of entry.legs) {
+          legs.push(line);
+        }
+      }
+    }
+    return legs;
+  }
+
+  function balance(account: string, at?: Bounds): MoneyBag {
+    const type = typeOf(types, accountName(account));
+    if (type === undefined) {
+      throw new RangeError(`No prefix of the chart types ${account}`);
+    }
+    const under = `${account}:`;
+    const sums = sumByCurrency(
+      legsAt(at)
+        .filter((line) => line.account === account || line.account.startsWith(under))
+        .map((line) => line.amount),
+    );
+    if (type !== 'asset' && type !== 'expense') {
+      for (const [currency, sum] of sums) {
+        sums.set(currency, negate(sum));
+      }
+    }
+    return new MoneyBag(sums);
+  }
+
+  function trialBalance(at?: Bounds): TrialBalance {
+    const accounts = new Map<string, Money[]>();
+    for (const { account, amount } of legsAt(at)) {
+      const amounts = accounts.get(account);
+      if (amounts === undefined) {
+        accounts.set(account, [amount]);
+      } else {
+        amounts.push(amount);
+      }
+    }
+    const rows: TrialBalance['rows'][number][] = [];
+    const totals = new Map<string, TrialBalance['totals'][number]>();
+    // sort() and < compare UTF-16 code units, whatever the locale
+    for (const account of [...accounts.keys()].sort()) {
+      const sums = sumByCurrency(accounts.get(account)!);
+      for (const currency of [...sums.keys()].sort()) {
+        const net = sums.get(currency)!;
+        const zero = fromMinor(0, net.currency, net.scale);
+        const dr = net.minor > 0 ? net : zero;
+        const cr = net.minor < 0 ? negate(net) : zero;
+        rows.push({ account, currency, debit: dr, credit: cr });
+        const total = totals.get(currency);
+        totals.set(currency, {
+          currency,
+          debit: total === undefined ? dr : add(total.debit, dr),
+          credit: total === undefined ? cr : add(total.credit, cr),
+        });
+      }
+    }
+    return {
+      rows,
+      totals: [...totals.keys()].sort().map((currency) => totals.get(currency)!),
+    };
+  }
+
+  const made: Journal = {
+    post,
+    get: find,
+    byId: find,
+    transactions: () => Object.freeze([...stored]),
+    lastRecorded: () => stored.at(-1)?.recorded,
+    balance,
+    trialBalance,
+  };
+  if (history !== undefined) {
+    if (!Array.isArray(history)) {
+      throw new TypeError('history must be an array');
+    }
+    // as list() reads legs: the length and each index once, not the iterator
+    const entries = Array.from(
+      { length: history.length },
+      (_, index) => (history as Transaction[])[index]!,
+    );
+    for (const entry of entries) {
+      post(entry);
+    }
+  }
+  return made;
 }

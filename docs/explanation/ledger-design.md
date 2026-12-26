@@ -1,8 +1,8 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built (ducat-523.2): transactions alone**, in [`@ducatjs/money/ledger`](../reference/ledger.md): `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form, without `key` and `follows`. Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form) and the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError` and idempotency by id). `key`, `follows` and reversals come with ducat-523.8. Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
-The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It does not store anything, check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
+The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
 ## Entries
 
@@ -63,7 +63,7 @@ interface Transaction extends Readonly<TransactionFields> {
 - `id` is the caller's. A generated one would make every retry a new transaction, and the second argument is required for that reason. `effective` is a date string only: a `Date` would need a time zone to say which day it is.
 - An absent `description` or `metadata`, `''` and `{}` are the same, and are left out.
 
-**Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows'`; later beads add reasons.
+**Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows'`; later beads add reasons. A release declares only those it can throw: ducat-523.3 brings `key`, `recorded` and `account`, and ducat-523.8 adds `id` and `follows` with `key` and `follows` themselves.
 
 **JSON.** `transactionToJSON` applies every rule to what it is given, so it never writes in part a value built by hand. `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader takes an object or a string. A value that is no object is a `TypeError`; then the version is looked at, before any other field (a missing or non-number one is a `TypeError`, another number a `RangeError`, so a newer file is refused for its version). Then it refuses any unknown field at every level and an unknown `follows.kind`. The decimals written count as `money()` counts them, after any exponent. A leg coarser than its currency's exponent reads back at the exponent, equal in value. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
 
@@ -96,13 +96,13 @@ bag(money('100', 'EUR'), money('-99', 'EUR')).get('EUR'); // → 1.00 EUR (unbal
 
 ### Idempotency
 
-No two stored transactions have the same id, or the same key. A transaction's key is `key`, or its `id` when it has none; `get(key)` and `byKey` mean that key, so `get('inv-7')` finds nothing when `inv-7` has the key `order-7`. An id may equal another transaction's key. `byId(id)` looks up by id, which is what `follows` names. Posting checks it **before anything else**, so that a retry is never refused for what its first attempt did:
+No two stored transactions have the same id, or the same key. A transaction's key is `key`, or its `id` when it has none; `get(key)` and `byKey` mean that key, so `get('inv-7')` finds nothing when `inv-7` has the key `order-7`. An id may equal another transaction's key. `byId(id)` looks up by id, which is what `follows` names. Posting checks it **before anything else the journal checks**, so that a retry is never refused for what its first attempt did. Only the rules of a transaction come earlier: a retry with a `recorded` that isn't an instant, or with a field this release doesn't know, is refused like any other. Until ducat-523.8 there is no `key` field, so every transaction's key is its id, and the only conflict is rule 2's.
 
 1. A stored transaction has the same id and another key: `LedgerConflictError`, `id`.
 2. A stored transaction has the same key and other content: `LedgerConflictError`, `key`.
 3. A stored transaction has the same key and content: nothing is written, and the **stored** one is returned, with `duplicate: true`. The caller must use it.
 
-Content is every field except `id`, `recorded` and `key`, since a retry often makes a new id and time. It includes every field of every leg, those later beads add too. Without a `key`, a new id is a new transaction. Legs are compared in order, by account and value (`1.5` and `1.50` EUR are equal); metadata as a set of pairs.
+Content is every field except `id`, `recorded` and `key`, since a retry often makes a new id and time. It includes every field of every leg, those later beads add too. Without a `key`, a new id is a new transaction. Legs are compared in order, by account, currency and value (`1.5` and `1.50` EUR are equal); metadata as a set of pairs.
 
 A retry must **send the same transaction again**, not compute it again: a settlement or revaluation computed after the first attempt landed has other figures, or nothing to post. `journal.get(key)` says what was stored. So `inv-7` with key `order-7`, sent again as `inv-8`, writes nothing and returns `inv-7`.
 
@@ -130,7 +130,7 @@ It returns `t`'s legs negated, in order (an output and a spend also [swap](#utxo
 
 An account is a name: non-empty segments joined by `:`, with no white space at a segment's ends, case-sensitive (`assets:bank:eur`). White space is what `String.prototype.trim` removes, ECMAScript's WhiteSpace and LineTerminator: U+FEFF is among them and U+0085 is not. Rust's `char::is_whitespace` has it the other way round, so the port follows this set and not that function, or a stored ledger would load in one language only. There is no list of accounts to open first. A **chart** gives types to prefixes:
 
-<!-- doctest: skip (not built) -->
+<!-- doctest: skip (declarations) -->
 
 ```ts
 type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense';
@@ -156,18 +156,23 @@ interface TrialBalance {
 ```
 
 - The chart starts with `assets` (asset), `liabilities` (liability), `equity` (equity), `income` (income) and `expenses` (expense). The caller's entries are added to these; one of the same name replaces that one only. The longest prefix that matches whole segments wins, for each property separately once later beads add more (`floor`, `outputs`): an entry without a `type` then takes it from a shorter one. `post` refuses a leg whose account no prefix types (`account`), so that `asset:bank` doesn't quietly open a second set of books. A type never changes the zero rule.
-- **A balance is in the account's normal sign**: debits less credits for assets and expenses, credits less debits for the rest. It includes the account and everything under it, summed as signed amounts first and then signed by the type of the account asked for. Asking for an account without a type is a `RangeError`; a typed one with no legs gives an empty bag. Currencies keep a `MoneyBag`'s first-seen order, and a zero total stays in.
+- **The options, a chart entry and `at`** are refused for an unknown field as a transaction is (`TypeError`), and each of their values is read once; one set to `undefined` is absent. `options` and `at` may be left out or `{}`; `null` or a non-object is a `TypeError`. The `chart` is a plain object, as `metadata` is, since a `Map` would be read as empty; its own enumerable string keys are the prefixes, each an account name (`RangeError`). An entry set to `undefined` is absent; otherwise it is an object (`TypeError`) with a `type` (`TypeError` if missing or not a string, `RangeError` for another string). The chart is copied. `history` is an array (`TypeError`), read by its length and indexes.
+- **A balance is in the account's normal sign**: debits less credits for assets and expenses, credits less debits for the rest. It includes the account and everything under it, summed as signed amounts first and then signed by the type of the account asked for. Asking for an account that isn't a valid name, or has no type, is a `RangeError`; the account, its form and then its type, is checked before `at`; a typed one with no legs gives an empty bag. The currencies are those of the legs summed, in the order they first appear among them in the order stored (not by effective date), and a zero total stays in. Each total has the largest scale among the legs summed.
 - `at` includes a transaction whose date is on or before the bound, for each bound given. `effective` takes a date only and `recorded` an instant only, in the forms above; anything else is a `RangeError` (`TypeError` for a non-string).
-- **The trial balance** has one row per account that has legs and per currency, not rolled up, sorted by account and then currency in code-unit order. The net is in `debit` or `credit`, the other being zero. `totals` are sorted by currency code; in each the two are equal.
-- `post` checks, in this order: idempotency; `recorded` is there (`RangeError`) and not too early (`recorded`); every account is typed; `follows`; and, when later beads add them, outputs and then floors. It writes all or nothing.
+- `get` and `byId` take a string (`TypeError`) and return `undefined` for one that names nothing. `transactions()` returns a new frozen array each time, and the stored, frozen transactions.
+- **The trial balance** has one row per account and currency among the legs `at` includes, not rolled up, sorted by account and then currency in UTF-16 code-unit order (the whole name, not segment by segment). The net is in `debit` or `credit`, never negative, the other being zero; a net of zero keeps its row. A row has the largest scale of its legs. `totals` are sorted by currency code; in each the two are equal, and have the largest scale of that currency's included legs.
+- `post` first applies every rule of `transaction()` to what it is given, since `Transaction` is a structural type, and keeps its own frozen copy. Then it checks, in this order: idempotency; `recorded` is there (`RangeError`) and not too early (`recorded`); every account is typed (`account`); and, when later beads add them, `follows`, outputs and then floors. It writes all or nothing.
 
-**Replay.** `journal({ chart, history: j.transactions() })` loads stored transactions in their order, applies every rule to them (but floors, from bead .7) and gives the same balances and reports.
+**Cost.** `post` takes time in proportion to the transaction alone, however many are stored. `balance` and `trialBalance` read every stored leg each time (the trial balance also sorts its accounts), and `transactions()` copies the list. A journal that holds running totals would not answer for past dates.
 
-A sale, its payment and the payment's reversal, as the API will read:
+**Replay.** `journal({ chart, history: j.transactions() })` posts stored transactions in their order, applying every rule to them (but floors, from bead .7), and gives the same balances and reports. A repeated id in `history` is a retry like any other.
 
-<!-- doctest: skip (not built) -->
+A sale, its payment and the payment's reversal:
 
 ```ts
+import { money } from '@ducatjs/money';
+import { credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+
 const j = journal();
 const at = '2026-03-01T09:00:00.000Z';
 const eur = (n: string) => money(n, 'EUR');
@@ -183,6 +188,16 @@ const paid = transaction(
   { id: 'pay-1', effective: '2026-03-02', recorded: at },
 );
 j.post(paid);
+j.balance('assets:bank').get('EUR'); // → 100.00 EUR
+j.balance('assets').get('EUR'); // → 100.00 EUR (all of it in the bank)
+j.balance('assets', { effective: '2026-03-01' }).get('EUR'); // → 100.00 EUR (the receivable)
+```
+
+The reversal (ducat-523.8) puts the receivable back and empties the bank:
+
+<!-- doctest: skip (not built) -->
+
+```ts
 j.post(reversal(paid, { id: 'rev-1', effective: '2026-03-03', recorded: at }));
 j.balance('assets').get('EUR'); // 100.00: the receivable again, the bank at zero
 j.balance('assets', { effective: '2026-03-02' }).get('EUR'); // 100.00: all of it in the bank
@@ -551,7 +566,7 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 - **Lean**, on a model with legs as (account, currency, integer): `post`, `capture` and `reversal` keep each currency's sum at zero; an output is spent at most once; inputs = outputs + fee. As for other [proved models](proofs.md), the TypeScript is checked against oracle fixtures in `spec/vectors`, not proved.
 - **Property tests**: random balanced legs build, and changing any one leg's amount or currency throws; the trial balance is zero after any sequence; replay; a reversed pair changes no balance; a repeat posts nothing; posted + carried = exact through settlements and reversals; available never goes below a floor through a hold or a payment; outputs unspent equal the balance.
 - **Fixtures**: the examples above, and the tables of the cycle and of the average-cost case.
-- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 5 kB, `/ledger/utxo` 3 more. These are estimates to hold the build to.
+- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the journal (ducat-523.3) `/ledger` is 4.95 kB: about 1.45 for transactions, 1.28 for the journal's own code and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted.
 - **Rust**: after the TypeScript API has been used and settled, with shared vectors. The JSON form is the common ground.
 
 ## Build order and changes to the beads
@@ -571,5 +586,5 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 
 - **The names are `@ducatjs/money/ledger` and `/ledger/utxo`** (Alex, 2026-12-26): one entry for the books and one for outputs, so that double entry doesn't pay for coin selection.
 - **Version 1 of the JSON form stays readable in later releases** (Alex, 2026-12-26). Stored books outlive the code that wrote them. A stored version 1 file is to be a fixture that every later release reads.
-- **A transaction recorded earlier than the last one will be refused** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule later is compatible where tightening it would not be.
+- **A transaction recorded earlier than the last one is refused** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule later is compatible where tightening it would not be.
 - **Shares, points and other commodities live in the one global currency list** (Alex, 2026-12-26). A second quantity type would need every rule twice. The price, which the reference must say when commodities arrive, is a code clash: a code is defined once for the whole program and can't redefine an ISO one, so two commodities, or a commodity and a currency, can't share a code.

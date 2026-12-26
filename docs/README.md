@@ -86,4 +86,4 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [Where money arithmetic goes wrong](explanation/footguns.md): floats, double rounding, lost cents, overflow and lenient parsing in other libraries, with code
 - [The finance module's design](explanation/finance-design.md)
 - [The design for taxes and duties](explanation/tax-design.md): not built yet
-- [The design for a ledger](explanation/ledger-design.md): only transactions are built
+- [The design for a ledger](explanation/ledger-design.md): transactions and the journal are built

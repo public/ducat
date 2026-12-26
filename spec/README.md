@@ -52,6 +52,7 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
+| `ledger`     | `journal.json`          |   122 | Python `fractions` | a journal: what it stores and refuses, balances at both dates, the trial balance                |
 
 The General Decimal Arithmetic test cases (decTest), which `test/dectest.test.ts` runs, aren't in
 the suite: they are IBM's copyright, so `scripts/fetch-dectest.mjs` downloads them at test time
@@ -841,6 +842,25 @@ What the strategies mean:
   guaranteed interval, at most 10^−digits wide (`exact` when it is the rational value itself).
   `rounded` is the value rounded to the currency's scale in each mode.
 - **XIRR** is the rate at which XNPV is zero, floored on the grid of `digits`-place decimals.
+
+### Ledger operations
+
+One table operation, `ledger.journal`, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row is one journal from empty:
+
+| field            | holds                                                                                                                                    |
+| ---------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
+| `description`    | what the row shows                                                                                                                       |
+| `chart`          | optional: types added to, or replacing, the five default prefixes                                                                        |
+| `post`           | transactions in the version 1 JSON form, posted in this order; a refused one changes nothing                                             |
+| `outcomes`       | for each: `stored`, `duplicate` (the stored one is returned), `type`, `range`, or the reason of a conflict: `key`, `recorded`, `account` |
+| `stored`         | the ids stored, in order                                                                                                                 |
+| `lastRecorded`   | the last stored `recorded`, or `null`                                                                                                    |
+| `balanceQueries` | each an `account` and optional `effective` and `recorded` bounds; other fields are there to be refused                                   |
+| `balances`       | for each query, the money per currency in the order the currencies first appear, or `{ "error": kind }`                                  |
+| `trialQueries`   | each the optional bounds of a trial balance                                                                                              |
+| `trialBalances`  | for each, `rows` (`account`, `currency`, `debit`, `credit`) and `totals`, in order, or `{ "error": kind }`                               |
+
+A transaction in `post` may break a transaction's own rules: reading or posting it gives that error. Lists are compared in order. A second journal made from the first one's stored transactions (its history) must give the same `stored`, `lastRecorded`, `balances` and `trialBalances`.
 
 ## Provenance
 
