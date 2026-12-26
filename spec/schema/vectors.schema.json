@@ -74,7 +74,8 @@
         "currency",
         "processors",
         "wire",
-        "ledger"
+        "ledger",
+        "levies"
       ]
     },
     "provenance": {
@@ -1210,7 +1211,9 @@
         "parse.money",
         "parse.detect",
         "ledger.journal",
-        "ledger.checkCommit"
+        "ledger.checkCommit",
+        "levies.levyRule",
+        "levies.assess"
       ]
     },
     "rowsByOp": {
@@ -3878,6 +3881,48 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.checkCommit"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "levies.levyRule"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/levies.levyRule"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "levies.assess"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/levies.assess"
                 }
               }
             }
@@ -8751,6 +8796,86 @@
                 }
               ]
             }
+          }
+        }
+      },
+      "levies.levyRule": {
+        "type": "object",
+        "required": ["description", "rule", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "rule": {},
+          "result": {
+            "oneOf": [
+              {
+                "const": "ok"
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "levies.assess": {
+        "type": "object",
+        "required": ["description", "rule", "document", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "rule": {
+            "type": "object"
+          },
+          "document": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range", "rounding"]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["lines", "totals", "net", "gross"],
+                "additionalProperties": false,
+                "properties": {
+                  "rule": {
+                    "type": "string"
+                  },
+                  "lines": {
+                    "type": "array"
+                  },
+                  "totals": {
+                    "type": "array"
+                  },
+                  "net": {
+                    "type": "object"
+                  },
+                  "gross": {
+                    "type": "object"
+                  }
+                }
+              }
+            ]
           }
         }
       },

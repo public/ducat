@@ -31,6 +31,7 @@
     "../../src/entries/hmrc.ts",
     "../../src/entries/kysely.ts",
     "../../src/entries/ledger.ts",
+    "../../src/entries/levies.ts",
     "../../src/entries/parse.ts",
     "../../src/entries/pg.ts",
     "../../src/entries/policy.ts",

@@ -23,6 +23,11 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   Other content under a stored key, a stored id under another key and a reversal that isn't
   exact, or is a second one, are refused with a `LedgerConflictError`. With them `/ledger` adds
   5.91 kB gzipped over the core.
+- `@ducatjs/money/levies`, the first part of an engine for taxes, duties and fees set by law:
+  `levyRule` checks a rule given as plain data, and `assess` applies it to a document's lines, with
+  percent levies, levies on earlier levies (`base`), tax-exclusive and tax-inclusive prices and
+  rounding per line, returning each levy's rounded figure, exact value and residual. ducat ships no
+  rates. It is not part of `/fn` or `/all`, and adds 4.35 kB gzipped over the core.
 - `import '@ducatjs/money/dev'` (for development) makes a call to a method whose module isn't
   imported throw an error that names the import, such as `addTax comes from @ducatjs/money/tax:
   import '@ducatjs/money/tax'`, where JavaScript alone says `m.addTax is not a function`. With it,

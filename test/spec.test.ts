@@ -59,6 +59,7 @@ const CASES_PER_AREA: Record<string, number> = {
   format: 8390,
   parse: 3525,
   ledger: 246,
+  levies: 345,
 };
 
 const schema = vectorSchema;

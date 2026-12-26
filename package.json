@@ -61,6 +61,9 @@
       "ledger": [
         "./dist/entries/ledger.d.ts"
       ],
+      "levies": [
+        "./dist/entries/levies.d.ts"
+      ],
       "math": [
         "./dist/plugins/math.d.ts"
       ],
@@ -260,6 +263,10 @@
     "./ledger": {
       "types": "./dist/entries/ledger.d.ts",
       "default": "./dist/entries/ledger.js"
+    },
+    "./levies": {
+      "types": "./dist/entries/levies.d.ts",
+      "default": "./dist/entries/levies.js"
     },
     "./math": {
       "types": "./dist/plugins/math.d.ts",
@@ -496,7 +503,7 @@
     "test:browser": "playwright test",
     "test:mutation": "DUCAT_MAX_RUNS=50 DUCAT_MUTATION=1 stryker run",
     "fetch:dectest": "node scripts/fetch-dectest.mjs",
-    "vectors:check": "python3 scripts/gen-pydecimal-vectors.py --check && python3 scripts/gen-finance-vectors.py --check && python3 scripts/gen-exact-vectors.py --check && python3 scripts/gen-policy-math-vectors.py --check && python3 scripts/gen-currency-data-vectors.py --check && python3 scripts/gen-processor-vectors.py --check && python3 scripts/gen-rate-provider-vectors.py --check && python3 scripts/gen-rate-source-vectors.py --check && python3 scripts/gen-wire-vectors.py --check && python3 scripts/gen-money-json-vectors.py --check && python3 scripts/gen-format-vectors.py --check && python3 scripts/gen-ledger-vectors.py --check",
+    "vectors:check": "python3 scripts/gen-pydecimal-vectors.py --check && python3 scripts/gen-finance-vectors.py --check && python3 scripts/gen-exact-vectors.py --check && python3 scripts/gen-policy-math-vectors.py --check && python3 scripts/gen-currency-data-vectors.py --check && python3 scripts/gen-processor-vectors.py --check && python3 scripts/gen-rate-provider-vectors.py --check && python3 scripts/gen-rate-source-vectors.py --check && python3 scripts/gen-wire-vectors.py --check && python3 scripts/gen-money-json-vectors.py --check && python3 scripts/gen-format-vectors.py --check && python3 scripts/gen-ledger-vectors.py --check && python3 scripts/gen-levies-vectors.py --check",
     "test:runtimes": "node scripts/smoke-runtimes.mjs",
     "gen": "node scripts/gen-currencies.mjs",
     "gen:check": "node scripts/gen-currencies.mjs --check && node scripts/gen-kernel.mjs --verify && node scripts/gen-rust-intl-currencies.mjs --check && node scripts/gen-rust-letters.mjs --check",

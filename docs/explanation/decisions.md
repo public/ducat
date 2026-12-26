@@ -58,7 +58,7 @@ money('1', 'EUR').add(money('1', 'USD')); // compile error, and throws
 - **Version 1 of a transaction's JSON stays readable in later releases** (Alex, 2026-12-26): stored books outlive the code that wrote them, and a stored file is to be a fixture every release reads.
 - **The ledger's journal refuses a transaction recorded earlier than the last one** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule is compatible where tightening it is not.
 - **Commodities will be currencies, in the one global list** (Alex, 2026-12-26). A second quantity type would need every rule twice; the price is that a code can mean only one thing in a program.
-- **Taxes and duties will be `@ducatjs/money/levies`** (Alex, 2026-12-26), as "charges" already means a card payment, and a surcharge in EN 16931.
+- **Taxes and duties are `@ducatjs/money/levies`** (Alex, 2026-12-26), as "charges" already means a card payment, and a surcharge in EN 16931.
 - **Japan's and China's tax rounding will be tested examples, not presets** (Alex, 2026-12-26): a preset would promise to follow a law we have not read.
 - **EN 16931 will get a preset and validator in an entry of its own, without tax rates** (Alex, 2026-12-26). CI will fetch CEN's test files (EUPL 1.2) at a pinned version, and the package will hold no copy.
-- **`/levies` will refuse `ceil`, `floor`, `halfCeil` and `halfFloor`** (Alex, 2026-12-26): a credit note would not mirror its invoice.
+- **`/levies` refuses `ceil`, `floor`, `halfCeil` and `halfFloor`** (Alex, 2026-12-26): a credit note would not mirror its invoice.

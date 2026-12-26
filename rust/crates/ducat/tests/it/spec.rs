@@ -48,6 +48,7 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
     ("finance", 2720),
     ("fixed", 28),
     ("ledger", 246),
+    ("levies", 345),
     ("format", 8390),
     ("math", 750),
     ("parse", 3525),
@@ -64,6 +65,8 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
 const NOT_YET: &[(&str, &str)] = &[
     ("ledger.journal", "the ledger is not ported yet"),
     ("ledger.checkCommit", "the ledger is not ported yet"),
+    ("levies.levyRule", "levies are not ported yet"),
+    ("levies.assess", "levies are not ported yet"),
 ];
 
 /// Operations another crate of the workspace runs, with its own spec test over the same files:
@@ -1152,6 +1155,7 @@ const AREAS: &[&str] = &[
     "words",
     "parse",
     "ledger",
+    "levies",
     "fixed",
     "exact",
     "excel",

@@ -30,6 +30,7 @@ import {
   transactionFromJSON,
   type Journal,
 } from '../../src/ledger.js';
+import { assess, levyRule, type Assessment, type LevyCell } from '../../src/levies.js';
 import { convertDetailed } from '../../src/convert.js';
 import {
   CASH_RULES,
@@ -41,7 +42,7 @@ import {
   type CashRoundOptions,
 } from '../../src/cash.js';
 import { currencyFromNumeric, minorUnit, numericCode } from '../../src/currencies.js';
-import { ISO_EXPONENTS } from '../../src/currency.js';
+import { currencyExponent, ISO_EXPONENTS } from '../../src/currency.js';
 import { jsonFromDriver, jsonToDriver } from '../../src/sql.js';
 import {
   cryptoUnit,
@@ -141,6 +142,7 @@ import {
   percentage,
   round,
   roundToIncrement,
+  money,
   RoundingError,
   schedule,
   toScale,
@@ -1277,7 +1279,86 @@ function checkCommitRow(row: Row): string[] {
   return result === row['result'] ? [] : [`${String(row['description'])}: ${result}`];
 }
 
+// an exact value as the levies vectors write it: major units, reduced
+const levyExact = ({ num, den }: { num: bigint; den: bigint }) => `${num}/${den}`;
+
+function assessmentJSON({ rule, lines, totals, net, gross }: Assessment) {
+  const cell = ({ id, base, rate, exact: value, amount, residual }: LevyCell) => ({
+    id,
+    base: base.toJSON(),
+    rate,
+    exact: levyExact(value),
+    amount: amount.toJSON(),
+    residual: levyExact(residual),
+  });
+  return {
+    ...(rule === undefined ? {} : { rule }),
+    lines: lines.map((line) => ({
+      id: line.id,
+      net: line.net.toJSON(),
+      netResidual: levyExact(line.netResidual),
+      levies: line.levies.map(cell),
+      gross: line.gross.toJSON(),
+    })),
+    totals: totals.map(cell),
+    net: net.toJSON(),
+    gross: gross.toJSON(),
+  };
+}
+
+/** The document with each amount as Money, at the decimals written if more than the currency's. */
+function levyDocument(document: Row): unknown {
+  const amount = (value: unknown) => {
+    if (typeof value !== 'object' || value === null) {
+      return value;
+    }
+    const { amount: decimal, currency } = value as { amount: string; currency: string };
+    const decimals = decimal.split('.')[1]?.length ?? 0;
+    return money(decimal, currency, { scale: Math.max(decimals, currencyExponent(currency)) });
+  };
+  const line = (value: unknown) => {
+    const { amounts } = (value ?? {}) as Row;
+    return typeof amounts !== 'object' || amounts === null
+      ? value
+      : {
+          ...(value as Row),
+          amounts: Object.fromEntries(
+            Object.entries(amounts).map(([name, one]) => [name, amount(one)]),
+          ),
+        };
+  };
+  const { lines } = document;
+  return Array.isArray(lines) ? { ...document, lines: lines.map(line) } : document;
+}
+
+function checkLevyRuleRow(row: Row): string[] {
+  const result = ledgerOutcome(() => (levyRule(row['rule']), 'ok'));
+  return isDeepStrictEqual(result, row['result'])
+    ? []
+    : [`${String(row['description'])}: ${JSON.stringify(result)}`];
+}
+
+function checkAssessRow(row: Row): string[] {
+  let result: unknown;
+  try {
+    result = assessmentJSON(
+      assess(row['rule'] as never, levyDocument(row['document'] as Row) as never),
+    );
+  } catch (error) {
+    if (!(error instanceof TypeError || error instanceof RangeError)) {
+      throw error;
+    }
+    const kind = error instanceof TypeError ? 'type' : 'range';
+    result = { error: error instanceof RoundingError ? 'rounding' : kind };
+  }
+  return isDeepStrictEqual(result, row['result'])
+    ? []
+    : [`${String(row['description'])}: ${JSON.stringify(result)}`];
+}
+
 export const TABLE_OPERATIONS: Record<string, TableOperation> = {
+  'levies.levyRule': { expects: ['result'], checkRow: checkLevyRuleRow },
+  'levies.assess': { expects: ['result'], checkRow: checkAssessRow },
   'ledger.journal': {
     expects: [
       'outcomes',
