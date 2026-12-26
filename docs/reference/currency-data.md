@@ -1,6 +1,6 @@
 # Currency data: source, generation, verification
 
-Where the bundled currency and processor tables come from, how they are generated, and how they are checked. ducat ships data only from machine-readable, versioned standards and documented sources; anything set by law or agencies is an input the caller supplies.
+Where the bundled currency and processor tables come from, how they are generated, and how they are checked. ducat ships data from standards and from documented sources, including cash-rounding rules that are set by law or practice. Tax and duty rates, tariffs, thresholds and classifications are not shipped: the caller supplies them ([why](../explanation/decisions.md)).
 
 Related: [Processors](processors.md) · [`@ducatjs/money/cash`](cash.md) · [About storage](../explanation/storage.md) (why an exponent change is breaking)
 
