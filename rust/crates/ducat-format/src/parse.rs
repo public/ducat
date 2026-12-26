@@ -1,6 +1,8 @@
 //! Amounts as people write them: ducat's `parse` and `parseMoney`, with the locale's separators,
 //! group sizes and currency symbols from CLDR.
 
+use alloc::borrow::Cow;
+use alloc::collections::BTreeMap;
 use alloc::string::String;
 use alloc::vec::Vec;
 
@@ -9,7 +11,7 @@ use ducat::{AnyMoney, CurrencyCode, Rounding};
 use crate::intl_currencies::{NAMED_CODES, SYMBOL_CODES};
 use crate::locale::Locale;
 use crate::pattern;
-use crate::tables::Numbers;
+use crate::tables::{FIELD_SEPARATOR, Numbers};
 use crate::unicode::{self, digit_value};
 use crate::{Error, MAX_INPUT, SyntaxError};
 
@@ -244,14 +246,63 @@ fn named_code(code: &str) -> Option<&'static str> {
         .find(|&known| known == code)
 }
 
+/// The symbols one locale's data holds, for [`parse()`]'s check: what `Intl` has as a symbol or
+/// narrow symbol of the currencies it lists, without spaces and bidi marks, but a symbol that is
+/// just the code (it is read as a code).
+///
+/// Built in one walk of the locale and its parents, not by asking for each currency's symbol, and
+/// without a string for each symbol. Each call builds its own.
+struct SymbolTable {
+    source: Locale,
+    /// (symbol, code), also those a child locale overrides: [`SymbolTable::meanings`] asks.
+    symbols: Vec<(Cow<'static, str>, &'static str)>,
+}
+
+impl SymbolTable {
+    fn of(source: Locale) -> Self {
+        let mut symbols = Vec::new();
+        for entry in source.currency_entries() {
+            let code = core::str::from_utf8(&entry.code).unwrap_or("");
+            for field in entry.fields.split(FIELD_SEPARATOR) {
+                if let Some(symbol) = field.strip_prefix(['s', 'n']) {
+                    let symbol = normalized_symbol(symbol);
+                    if symbol != code {
+                        symbols.push((symbol, code));
+                    }
+                }
+            }
+        }
+        Self { source, symbols }
+    }
+
+    /// The currencies `Intl` lists whose symbol or narrow symbol `piece` is here, some twice.
+    fn meanings(&self, piece: &str) -> Vec<&'static str> {
+        self.symbols
+            .iter()
+            .filter(|(symbol, _)| symbol == piece)
+            .map(|&(_, code)| code)
+            .filter(|&code| {
+                SYMBOL_CODES
+                    .split_ascii_whitespace()
+                    .any(|known| known == code)
+                    && [false, true].into_iter().any(|narrow| {
+                        let symbol = crate::currency_symbol(code, &self.source, narrow);
+                        normalized_symbol(symbol) == piece
+                    })
+            })
+            .collect()
+    }
+}
+
 /// The check of [`parse()`]: the text around the number may not name another currency. It holds
-/// the symbol tables of the locale, then English's (US$, CA$, A$), each built on first use from
-/// the currencies `Intl` has symbols for.
+/// the symbol tables of the locale, then English's (US$, CA$, A$), each built on first use.
 struct OtherCurrencies<'a> {
     locale: &'a Locale,
-    /// The locale's table, then English's, as far as the build has them: (symbol, code) pairs.
-    tables: Vec<Vec<(String, &'static str)>>,
+    /// The locale's table, then English's, as far as the build has them.
+    tables: Vec<SymbolTable>,
     english: Option<Vec<Locale>>,
+    /// The meanings found so far, by piece: a text can repeat a symbol a thousand times.
+    found: BTreeMap<String, Vec<&'static str>>,
 }
 
 impl<'a> OtherCurrencies<'a> {
@@ -260,37 +311,30 @@ impl<'a> OtherCurrencies<'a> {
             locale,
             tables: Vec::new(),
             english: None,
+            found: BTreeMap::new(),
         }
-    }
-
-    /// The table of one source: each symbol and narrow symbol of the currencies `Intl` lists,
-    /// without spaces and bidi marks, but a symbol that is just the code (it is read as a code).
-    fn table(source: &Locale) -> Vec<(String, &'static str)> {
-        let mut table = Vec::new();
-        for code in SYMBOL_CODES.split_ascii_whitespace() {
-            for narrow in [false, true] {
-                let symbol = normalized(crate::currency_symbol(code, source, narrow));
-                if !symbol.is_empty() && symbol != code {
-                    table.push((symbol, code));
-                }
-            }
-        }
-        table
     }
 
     /// The currencies a symbol means: in the locale's own table first, then in English's; the
-    /// first table that knows it wins.
-    fn symbol_meanings(&mut self, piece: &str) -> Vec<&'static str> {
+    /// first table that knows it wins. A piece that has a meaning is looked up once.
+    fn symbol_meanings(&mut self, piece: &str) -> &[&'static str] {
+        if !self.found.contains_key(piece) {
+            let meanings = self.look_up(piece);
+            if meanings.is_empty() {
+                return &[];
+            }
+            self.found.insert(String::from(piece), meanings);
+        }
+        &self.found[piece]
+    }
+
+    fn look_up(&mut self, piece: &str) -> Vec<&'static str> {
         if self.tables.is_empty() {
-            self.tables.push(Self::table(self.locale));
+            self.tables.push(SymbolTable::of(*self.locale));
         }
         let mut index = 0;
         loop {
-            let found: Vec<&'static str> = self.tables[index]
-                .iter()
-                .filter(|(symbol, _)| symbol == piece)
-                .map(|&(_, code)| code)
-                .collect();
+            let found = self.tables[index].meanings(piece);
             if !found.is_empty() {
                 return found;
             }
@@ -304,10 +348,7 @@ impl<'a> OtherCurrencies<'a> {
                         .collect()
                 });
                 match english.get(index - 1) {
-                    Some(source) => {
-                        let table = Self::table(source);
-                        self.tables.push(table);
-                    }
+                    Some(&source) => self.tables.push(SymbolTable::of(source)),
                     None => return Vec::new(),
                 }
             }
@@ -320,15 +361,17 @@ impl<'a> OtherCurrencies<'a> {
             return Ok(false);
         }
         let is_capitals = piece.len() == 3 && piece.bytes().all(|byte| byte.is_ascii_uppercase());
-        let named = if is_capitals {
-            named_code(piece).into_iter().collect()
+        let (named, ours) = if is_capitals {
+            let code = named_code(piece);
+            (code.is_some(), code == Some(currency))
         } else {
-            self.symbol_meanings(piece)
+            let meanings = self.symbol_meanings(piece);
+            (!meanings.is_empty(), meanings.contains(&currency))
         };
-        if !named.is_empty() && !named.contains(&currency) {
+        if named && !ours {
             return Err(Error::Syntax(SyntaxError::OtherCurrency));
         }
-        Ok(!named.is_empty())
+        Ok(named)
     }
 
     /// Fails if some two to four words of `side` are, with the spaces left out, a symbol that the
@@ -603,6 +646,17 @@ fn normalized(text: &str) -> String {
         .collect()
 }
 
+/// [`normalized`] for a symbol of the data, borrowed where only its ends have anything to drop.
+fn normalized_symbol(symbol: &'static str) -> Cow<'static, str> {
+    let dropped = |ch: char| unicode::is_space(ch) || unicode::is_format(ch);
+    let trimmed = symbol.trim_matches(dropped);
+    if trimmed.contains(dropped) {
+        Cow::Owned(normalized(trimmed))
+    } else {
+        Cow::Borrowed(trimmed)
+    }
+}
+
 fn is_separator_piece(piece: &str) -> bool {
     matches!(piece, "" | "." | "," | "٫")
 }
@@ -749,6 +803,40 @@ pub fn parse_money(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use alloc::collections::{BTreeMap, BTreeSet};
+
+    /// A table finds what asking for each listed currency's symbol finds, in every built locale.
+    #[test]
+    fn the_symbol_table_finds_every_listed_currencys_symbol() {
+        for name in crate::locales() {
+            let Ok(locale) = Locale::new(name) else {
+                continue;
+            };
+            let mut expected: BTreeMap<String, BTreeSet<&str>> = BTreeMap::new();
+            for code in SYMBOL_CODES.split_ascii_whitespace() {
+                for narrow in [false, true] {
+                    let symbol = normalized(crate::currency_symbol(code, &locale, narrow));
+                    if !symbol.is_empty() && symbol != code {
+                        expected.entry(symbol).or_default().insert(code);
+                    }
+                }
+            }
+            let table = SymbolTable::of(locale);
+            // every symbol the data holds, also the overridden and the unlisted currencies'
+            let pieces: BTreeSet<&str> = table
+                .symbols
+                .iter()
+                .map(|(symbol, _)| &**symbol)
+                .chain(expected.keys().map(String::as_str))
+                .filter(|piece| !piece.is_empty())
+                .collect();
+            for piece in pieces {
+                let found: BTreeSet<&str> = table.meanings(piece).into_iter().collect();
+                let expected = expected.get(piece).cloned().unwrap_or_default();
+                assert_eq!(found, expected, "{name} {piece:?}");
+            }
+        }
+    }
 
     /// The lists are what `scripts/gen-rust-intl-currencies.mjs` wrote: sorted, no repeats.
     #[test]

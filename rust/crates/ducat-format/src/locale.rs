@@ -468,6 +468,14 @@ impl Locale {
         None
     }
 
+    /// Every currency entry of this locale and its parents, up to root: a currency's fields are
+    /// in the first that has each, so the later ones may be overridden.
+    pub(crate) fn currency_entries(&self) -> impl Iterator<Item = &'static CurrencyData> {
+        core::iter::successors(Some(self.data), |locale| data::locale(locale.parent))
+            .take(16)
+            .flat_map(|locale| locale.currencies)
+    }
+
     /// The current legal tender of the locale's region (EUR for en-NL), if CLDR names one.
     fn region_currency(&self) -> Option<&'static str> {
         let length = self.region.iter().position(|&byte| byte == 0).unwrap_or(3);

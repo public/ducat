@@ -56,8 +56,8 @@ const CASES_PER_AREA: Record<string, number> = {
   currency: 1367,
   processors: 2383,
   wire: 790,
-  format: 8388,
-  parse: 3430,
+  format: 8389,
+  parse: 3443,
 };
 
 const schema = vectorSchema;

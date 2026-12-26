@@ -17,9 +17,9 @@ use serde_json::{Value, json};
 
 /// The rows per operation, from the spec's README (as the core runner's `CASES_PER_AREA`).
 const ROWS: [(&str, usize); 3] = [
-    ("format.money", 8388),
-    ("parse.money", 1673),
-    ("parse.detect", 1757),
+    ("format.money", 8389),
+    ("parse.money", 1685),
+    ("parse.detect", 1758),
 ];
 
 fn kind(error: &Error) -> &'static str {

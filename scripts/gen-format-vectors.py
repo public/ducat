@@ -923,6 +923,18 @@ def money_at(text: str, currency: str, options: dict) -> str:
     return scaled(round_integer(units, options.get("rounding", "halfExpand")), scale)
 
 
+def is_plain_affix(side: str, currency: str, tag: str) -> bool:
+    """Whether one side of the number is empty, or just the currency's code or symbol (the one
+    format writes) with spaces, bidi marks, dots and signs around it (docs/reference/parse.md)."""
+    padding = lambda ch: is_space(ch) or unicodedata.category(ch) == "Cf" or ch in "()+-−."
+    while side and padding(side[0]):
+        side = side[1:]
+    while side and padding(side[-1]):
+        side = side[:-1]
+    symbol = locale(tag).symbol(currency, "symbol").strip()
+    return side == "" or (side in (currency, symbol) and not any(ch in "-−(" for ch in side))
+
+
 def parse_number(text: str, currency: str, tag: str, options: dict, check_currency: bool = True) -> str:
     if not has_data(tag):
         raise Refused("range")
@@ -933,9 +945,17 @@ def parse_number(text: str, currency: str, tag: str, options: dict, check_curren
         raise Refused("syntax")
     first, last = digit_at[0], digit_at[-1]
     prefix, suffix = "".join(chars[:first]), "".join(chars[last + 1 :])
-    if check_currency:
-        for side in (prefix, suffix):
-            assert_no_other_currency(side, currency, tag)
+    # Nothing around the number but the currency's symbol or code, dotted or not: nothing to look
+    # up. Else the currency's own texts, which add no sign, no digits and no characters of their
+    # own to refuse, are taken out before the rest is judged.
+    plain = all(affix_allowed(ch) for ch in prefix + suffix) and all(
+        is_plain_affix(side, currency, tag) for side in (prefix, suffix)
+    )
+    if not plain:
+        if check_currency:
+            for side in (prefix, suffix):
+                assert_no_other_currency(side, currency, tag)
+        prefix, suffix = (without_own_texts(side, currency, tag) for side in (prefix, suffix))
     affix = prefix + suffix
     if not all(affix_allowed(ch) for ch in affix):
         raise Refused("syntax")
@@ -1047,12 +1067,14 @@ def intl_symbol_table(tag: str) -> dict:
 
 def own_texts(currency: str, tag: str) -> set:
     """The text the locale writes for a currency besides the number: its symbol, narrow symbol and
-    long names in every plural form, each also without a leading symbol and a space."""
+    long names in every plural form, each also without a leading symbol and a space. The display
+    name counts only where there is no "other" form: else format doesn't write it."""
     entry = locale(tag).currencies.get(currency, {})
     found = {currency}
     symbol = entry.get("symbol")
     for key, value in entry.items():
-        if key in ("symbol", "symbol-alt-narrow") or key.startswith("displayName"):
+        unwritten = key == "displayName" and "displayName-count-other" in entry
+        if key in ("symbol", "symbol-alt-narrow") or key.startswith("displayName") and not unwritten:
             found.add(value.strip())
             if symbol is not None and value.startswith(symbol + " "):
                 found.add(value[len(symbol) :].strip())
@@ -1268,6 +1290,8 @@ def format_rows(tags: list, general: bool) -> list:
         return rows
     # currency names in each plural form: whole numbers shown without fraction digits, and the
     # same numbers with them (1.00 is "other" in English)
+    # a name with a sign-like part, which parse's rows read back (and the canary for runtimes without it)
+    rows.append(format_row("1.0000", "CLF", "en", {"currencyDisplay": "name"}))
     for tag in ["en", "fr", "pt-BR", "ru-RU", "ar-EG", "sw-KE", "ja", "de-DE", "hi-IN"]:
         currency = LOCAL_CURRENCY[tag]
         for whole in [0, 1, 2, 3, 5, 11, 21, 100, 1000000]:
@@ -1674,6 +1698,20 @@ def parse_rows(tags: list, general: bool):
         ("12,50 $", "CAD", "fr-CA", None),
         ("12,50 $", "USD", "fr-CA", None),
         ("12,50 $\u00a0CA", "USD", "fr-CA", None),
+        # a dot beside the currency's symbol, with and without something else around the number
+        ("US$.١٢٫٥٠", "USD", "ar-PS", None),
+        ("١٢٫٥٠US$.", "USD", "ar-PS", None),
+        ("US$. ١٢٫٥٠ abc", "USD", "ar-PS", None),
+        ("US$.50", "USD", "en", None),
+        # the currency's own texts add no sign and no characters to refuse, as a whole only
+        ("S/ 12.50", "PEN", "es-PE", None),
+        ("(S/ 12.50)", "PEN", "es-PE", None),
+        ("S/. 12.50", "PEN", "es-PE", None),
+        ("1.0000 Chilean units of account (UF)", "CLF", "en", None),
+        ("-1.0000 Chilean units of account (UF)", "CLF", "en", None),
+        ("1.0000 (UF)", "CLF", "en", None),
+        ("Chilean Unit of Account (UF)12.50", "CLF", "en", None),
+        ("AED12,50Verenigde Arabische Emiraten-dirham", "AED", "nl-NL", None),
     ]:
         parse.append(parse_row(text, currency, tag, options))
     for text, tag, options in [
@@ -1687,6 +1725,7 @@ def parse_rows(tags: list, general: bool):
         ("12.34", "en", {"hint": "EUR"}),
         ("12.34", "en", None),
         ("US$5", "en", None),
+        ("S/ 12.50", "es-PE", None),
         ("CA$5", "en", None),
         ("A$5", "en", None),
         ("US$5", "de-DE", None),
