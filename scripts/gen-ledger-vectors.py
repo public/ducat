@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Reference vectors for ducat's ledger journal, computed with Python's standard library from
 docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempotency",
+"Pending transactions",
 "Reversals", "The two dates", "Storage", "Rounding residuals", "Exchange"), independently of ducat's TypeScript:
 
 - a journal takes transactions one by one. It applies the rules of a transaction (accounts are
@@ -18,6 +19,15 @@ docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempo
   among those legs, and is signed by the type of the account asked for;
 - the trial balance has a row per account and currency, sorted by UTF-16 code units, the net in
   `debit` or `credit`, and totals per currency;
+- a hold is a transaction marked `pending`, perhaps with a time it `expires`. It is stored and not
+  posted: balances and the trial balance leave it out. It has legs, no notes and follows nothing.
+  A capture, void or expiry `follows` it, at most one of them; a void and an expiry have no legs,
+  notes or rates, and a capture has a leg;
+- what is available in an account is its balance less the legs of open holds that lower it, those
+  against the normal side of the account asked for, each in full;
+- a chart entry may set floors. One holds for each account by its exact name. A plain transaction
+  or a hold that lowers what is available there, to below the floor, is refused; what follows
+  another transaction, and history replayed, is not asked;
 - residual notes are what rounding left out. A transaction has a leg or a note; notes take no part
   in the zero rule or the reports, are part of the content, are negated by a reversal, and both
   their accounts are typed. What is carried for `on`, `account` and a currency is the exact sum of
@@ -63,7 +73,9 @@ WHITE_SPACE = (
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
 # an exact amount's one written form is in lowest terms; a reader takes any of this shape
 EXACT = re.compile(r"-?(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*)", re.ASCII)
-FEATURES = {"residuals", "rates"}
+FEATURES = {"residuals", "rates", "pending", "floors"}
+# the kinds of `follows` that resolve a hold
+RESOLVES = ("captures", "voids", "expires")
 # what ratio() reads: a decimal, or one over another
 DECIMAL = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", re.ASCII)
 RATE_FIELDS = ("from", "to", "rate", "source", "asOf", "availableAt", "validUntil", "type", "quote", "derivedFrom")
@@ -119,7 +131,7 @@ def read_follows(data) -> tuple:
     kind, target = data.get("kind"), data.get("id")
     if not isinstance(kind, str) or not isinstance(target, str):
         raise Refused("type")
-    if kind != "reverses" or target == "":
+    if kind not in ("reverses", *RESOLVES) or target == "":
         raise Refused("range")
     return (kind, target)
 
@@ -260,6 +272,15 @@ def read_rate(data, depth=0) -> dict:
     return kept
 
 
+def read_pending(data) -> tuple:
+    """When a hold expires, or None; in a tuple, so that no hold and no expiry differ."""
+    if not isinstance(data, dict) or set(data) - {"expires"}:
+        raise Refused("type")
+    if "expires" in data:
+        check_instant(data["expires"])
+    return (data.get("expires"),)
+
+
 def read_transaction(data: dict) -> dict:
     """A transaction's JSON form, with every rule a transaction has."""
     check_date(data["effective"])
@@ -279,9 +300,21 @@ def read_transaction(data: dict) -> dict:
     if not isinstance(rates, list):
         raise Refused("type")
     rates = [read_rate(item) for item in rates]
-    if rates and follows is not None:
+    pending = read_pending(data["pending"]) if "pending" in data else None
+    kind = None if follows is None else follows[0]
+    if rates and kind == "reverses":
         raise Refused("range")
-    if data["id"] == "" or not (data["legs"] or notes):
+    if data["id"] == "":
+        raise Refused("range")
+    if pending is not None:
+        if notes or follows is not None:
+            raise Refused("range")
+        if pending[0] is not None and data.get("recorded") is not None and pending[0] <= data["recorded"]:
+            raise Refused("range")
+    if kind in ("voids", "expires"):
+        if data["legs"] or notes or rates:
+            raise Refused("range")
+    elif not data["legs"] and (kind == "captures" or not notes):
         raise Refused("range")
     legs, sums = [], {}
     for leg in data["legs"]:
@@ -301,11 +334,13 @@ def read_transaction(data: dict) -> dict:
         "effective": data["effective"],
         "recorded": data.get("recorded"),
         "follows": follows,
+        "pending": pending,
         "content": (
             data["effective"],
             data.get("description", ""),
             tuple(sorted(data.get("metadata", {}).items())),
             follows,
+            pending,
             tuple((account, currency, value) for account, currency, value, _ in legs),
             tuple(notes),
             # as text: the published digits are part of the record
@@ -317,24 +352,102 @@ def read_transaction(data: dict) -> dict:
     }
 
 
-def type_of(chart: dict, account: str):
+def property_of(chart: dict, account: str, name: str):
+    """What the longest prefix of whole segments that has the property gives."""
     parts = account.split(":")
     for length in range(len(parts), 0, -1):
-        prefix = ":".join(parts[:length])
-        if prefix in chart:
-            return chart[prefix]
+        entry = chart.get(":".join(parts[:length]), {})
+        if name in entry:
+            return entry[name]
     return None
 
 
+def type_of(chart: dict, account: str):
+    return property_of(chart, account, "type")
+
+
+def read_money(data) -> tuple:
+    """The currency and value of Money's JSON."""
+    if not isinstance(data, dict) or set(data) - {"amount", "currency"}:
+        raise Refused("type")
+    text, currency = data.get("amount"), data.get("currency")
+    if not isinstance(text, str) or not isinstance(currency, str):
+        raise Refused("type")
+    assert AMOUNT.fullmatch(text), text
+    return currency, Fraction(text)
+
+
 def chart_of(chart) -> dict:
-    types = dict(DEFAULT_CHART)
+    merged = {name: {"type": kind} for name, kind in DEFAULT_CHART.items()}
     for name, entry in (chart or {}).items():
-        types[name] = entry["type"]
-    return types
+        if not valid_account(name):
+            raise Refused("range")
+        if not isinstance(entry, dict) or set(entry) - {"type", "floor"} or not entry:
+            raise Refused("type")
+        read = dict(merged.get(name, {}))
+        if "type" in entry:
+            if not isinstance(entry["type"], str):
+                raise Refused("type")
+            if entry["type"] not in DEFAULT_CHART.values():
+                raise Refused("range")
+            read["type"] = entry["type"]
+        if "floor" in entry:
+            if not isinstance(entry["floor"], list):
+                raise Refused("type")
+            amounts = [read_money(item) for item in entry["floor"]]
+            floor = dict(amounts)
+            if len(floor) != len(amounts):
+                raise Refused("range")
+            read["floor"] = floor
+        merged[name] = read
+    return merged
+
+
+def sign_of(chart: dict, account: str) -> int:
+    """1 for a debit-normal account, -1 for a credit-normal one."""
+    return 1 if type_of(chart, account) in DEBIT_NORMAL else -1
+
+
+def lowers(sign: int, value: Fraction) -> bool:
+    """Whether a leg is against the normal side."""
+    return sign * value < 0
+
+
+def floor_changes(chart: dict, given: dict) -> dict:
+    """For each account with a floor and currency that a transaction lowers: by how much, as a
+    negative figure in the account's normal sign. Only a plain transaction and a hold are asked."""
+    if given["follows"] is not None:
+        return {}
+    changes = {}
+    for account, currency, value, _ in given["legs"]:
+        if property_of(chart, account, "floor") is None or type_of(chart, account) is None:
+            continue
+        sign = sign_of(chart, account)
+        # a hold counts its lowering legs alone
+        if given["pending"] is not None and not lowers(sign, value):
+            continue
+        changes[(account, currency)] = changes.get((account, currency), 0) + sign * value
+    return {pair: change for pair, change in changes.items() if change < 0}
+
+
+def read_available(data) -> list:
+    if not isinstance(data, list):
+        raise Refused("type")
+    entries = []
+    for item in data:
+        if not isinstance(item, dict) or set(item) - {"account", "amount"}:
+            raise Refused("type")
+        account = item.get("account")
+        if not isinstance(account, str):
+            raise Refused("type")
+        if not valid_account(account):
+            raise Refused("range")
+        entries.append((account, *read_money(item.get("amount"))))
+    return entries
 
 
 HELD = ("byKey", "byId", "target", "targetFollowedBy")
-FOUND = (*HELD, "lastRecorded", "carried", "supports")
+FOUND = (*HELD, "lastRecorded", "carried", "supports", "available")
 
 
 def check_answer(given: dict, found: dict) -> None:
@@ -373,7 +486,7 @@ def check_answer(given: dict, found: dict) -> None:
             raise Refused("range")
 
 
-def check_supports(given: dict, found: dict, expected: list) -> None:
+def check_supports(given: dict, found: dict, expected: list, chart: dict) -> None:
     """A store that doesn't list a feature is not given what needs it."""
     supports = found.get("supports", [])
     if not isinstance(supports, list) or not all(isinstance(name, str) for name in supports):
@@ -385,14 +498,61 @@ def check_supports(given: dict, found: dict, expected: list) -> None:
         raise Refused("range")
     if "rates" not in supports and any(entry["rates"] for entry in noted):
         raise Refused("range")
+    held = any(
+        entry["pending"] is not None or (entry["follows"] is not None and entry["follows"][0] in RESOLVES)
+        for entry in noted
+    )
+    if "pending" not in supports and held:
+        raise Refused("range")
+    if "floors" not in supports and any("floor" in entry for entry in chart.values()):
+        raise Refused("range")
 
 
-def decide(given: dict, found: dict, types: dict, expected: list) -> str:
+def check_follows(given: dict, found: dict) -> None:
+    kind = given["follows"][0]
+    target = found.get("target")
+    if target is None or "targetFollowedBy" in found or given["effective"] < target["effective"]:
+        raise Refused("follows")
+    resolved = target["follows"] is not None and target["follows"][0] in ("voids", "expires")
+    if kind == "reverses":
+        if (
+            target["pending"] is not None
+            or resolved
+            or [(a, c, v) for a, c, v, _ in given["legs"]]
+            != [(a, c, -v) for a, c, v, _ in target["legs"]]
+            or given["notes"] != [(o, a, c, -v) for o, a, c, v in target["notes"]]
+        ):
+            raise Refused("follows")
+        return
+    if target["pending"] is None:
+        raise Refused("follows")
+    expires = target["pending"][0]
+    if kind == "captures":
+        held, taken = {}, {}
+        for groups, legs in ((held, target["legs"]), (taken, given["legs"])):
+            for account, currency, value, _ in legs:
+                group = (account, currency, value > 0)
+                groups[group] = groups.get(group, 0) + abs(value)
+        if any(group not in held or total > held[group] for group, total in taken.items()):
+            raise Refused("follows")
+        if expires is not None and given["recorded"] >= expires:
+            raise Refused("follows")
+    if kind == "expires" and (expires is None or given["recorded"] < expires):
+        raise Refused("follows")
+
+
+def decide(given: dict, found: dict, types: dict, expected: list, replay: bool = False) -> str:
     """What a commit of a checked transaction does, given what was found for it and the carried
     amounts that are expected."""
     check_answer(given, found)
     carried = {entry[:3]: entry[3] for entry in found.get("carried", [])}
     if set(carried) != {entry[:3] for entry in expected}:
+        raise Refused("range")
+    standing = found.get("available", [])
+    pairs = [(account, currency) for account, currency, _ in standing]
+    legs = {(account, currency) for account, currency, _, _ in given["legs"]}
+    changes = floor_changes(types, given)
+    if len(set(pairs)) != len(pairs) or set(pairs) - legs or set(changes) - set(pairs):
         raise Refused("range")
     by_id, by_key = found.get("byId"), found.get("byKey")
     if by_id is not None and by_id["key"] != given["key"]:
@@ -411,24 +571,22 @@ def decide(given: dict, found: dict, types: dict, expected: list) -> str:
     if any(type_of(types, name) is None for name in named):
         raise Refused("account")
     if given["follows"] is not None:
-        target = found.get("target")
-        if (
-            target is None
-            or [(a, c, v) for a, c, v, _ in given["legs"]]
-            != [(a, c, -v) for a, c, v, _ in target["legs"]]
-            or given["notes"] != [(o, a, c, -v) for o, a, c, v in target["notes"]]
-            or "targetFollowedBy" in found
-            or given["effective"] < target["effective"]
-        ):
-            raise Refused("follows")
+        check_follows(given, found)
     if any(carried[entry[:3]] != entry[3] for entry in expected):
         raise Refused("carried")
+    if not replay:
+        available = {(account, currency): value for account, currency, value in standing}
+        for (account, currency), change in changes.items():
+            floor = property_of(types, account, "floor").get(currency, 0)
+            if available[(account, currency)] + change < floor:
+                raise Refused("floor")
     return "write"
 
 
 def check_commit(data: dict, found: dict, chart=None, expect=None) -> str:
     """The check of a commit on the JSON forms."""
     assert not set(found) - set(FOUND)
+    types = chart_of(chart)
     given = read_transaction(data)
     expected = read_expect(expect)
     read = {
@@ -436,8 +594,10 @@ def check_commit(data: dict, found: dict, chart=None, expect=None) -> str:
     }
     if "carried" in read:
         read["carried"] = read_sums(read["carried"])
-    check_supports(given, read, expected)
-    return decide(given, read, chart_of(chart), expected)
+    if "available" in read:
+        read["available"] = read_available(read["available"])
+    check_supports(given, read, expected, types)
+    return decide(given, read, types, expected)
 
 
 def code_units(text: str) -> bytes:
@@ -475,7 +635,7 @@ class Journal:
     def type_of(self, account: str):
         return type_of(self.chart, account)
 
-    def post(self, data: dict, expect=None) -> tuple:
+    def post(self, data: dict, expect=None, replay=False) -> tuple:
         """The outcome and the id of the transaction returned."""
         given = read_transaction(data)
         expected = read_expect(expect)
@@ -491,7 +651,10 @@ class Journal:
         found["carried"] = [
             (*entry[:3], self.sums.get(entry[:3], Fraction(0))) for entry in expected
         ]
-        if decide(given, found, self.chart, expected) == "duplicate":
+        found["available"] = [
+            (*pair, self.standing(*pair)) for pair in floor_changes(self.chart, given)
+        ]
+        if decide(given, found, self.chart, expected, replay) == "duplicate":
             return "duplicate", found["byKey"]["id"]
         self.stored.append(given)
         for note in given["notes"]:
@@ -502,27 +665,72 @@ class Journal:
             self.followed_by[target] = given
         return "stored", given["id"]
 
-    def legs(self, at: dict):
+    def standing(self, account: str, currency: str) -> Fraction:
+        """What is available in one account, by its exact name, in its normal sign."""
+        sign = sign_of(self.chart, account)
+        total = sum((v for a, c, v, _ in self.legs({}) if (a, c) == (account, currency)), Fraction(0))
+        for hold in self.open_holds({}):
+            for a, c, v, _ in hold["legs"]:
+                if (a, c) == (account, currency) and lowers(sign, v):
+                    total += v
+        return sign * total
+
+    def within(self, at: dict) -> list:
         if set(at) - {"effective", "recorded"}:
             raise Refused("type")
         if "effective" in at:
             check_date(at["effective"])
         if "recorded" in at:
             check_instant(at["recorded"])
-        for transaction in self.stored:
-            if "effective" in at and transaction["effective"] > at["effective"]:
-                continue
-            if "recorded" in at and transaction["recorded"] > at["recorded"]:
-                continue
-            yield from transaction["legs"]
+        return [
+            transaction
+            for transaction in self.stored
+            if ("effective" not in at or transaction["effective"] <= at["effective"])
+            and ("recorded" not in at or transaction["recorded"] <= at["recorded"])
+        ]
 
-    def balance(self, account: str, at: dict) -> list:
+    def legs(self, at: dict):
+        """The posted legs: a hold's are not among them."""
+        for transaction in self.within(at):
+            if transaction["pending"] is None:
+                yield from transaction["legs"]
+
+    def open_holds(self, at: dict) -> list:
+        included = self.within(at)
+        resolved = {
+            entry["follows"][1]
+            for entry in included
+            if entry["follows"] is not None and entry["follows"][0] in RESOLVES
+        }
+        return [
+            entry for entry in included if entry["pending"] is not None and entry["id"] not in resolved
+        ]
+
+    def holds(self, at: dict) -> list:
+        return [entry["id"] for entry in self.open_holds(at)]
+
+    def available(self, account: str) -> list:
+        return self.balance(account, {}, self.lowering(account))
+
+    def lowering(self, account: str) -> list:
+        """The legs of open holds that lower the account asked for, itself or under it."""
+        if not valid_account(account) or self.type_of(account) is None:
+            raise Refused("range")
+        sign = sign_of(self.chart, account)
+        return [
+            leg
+            for hold in self.open_holds({})
+            for leg in hold["legs"]
+            if (leg[0] == account or leg[0].startswith(account + ":")) and lowers(sign, leg[2])
+        ]
+
+    def balance(self, account: str, at: dict, more=()) -> list:
         if not valid_account(account):
             raise Refused("range")
         kind = self.type_of(account)
         if kind is None:
             raise Refused("range")
-        legs = list(self.legs(at))
+        legs = [*self.legs(at), *more]
         sums = {}
         for name, currency, value, scale in legs:
             if name == account or name.startswith(account + ":"):
@@ -573,20 +781,34 @@ def attempt(function, *arguments):
         return {"error": refused.kind}
 
 
-def row(description, posts, balances=(), trials=({},), chart=None, expects=None, carried=None):
+def row(
+    description, posts, balances=(), trials=({},), chart=None, expects=None, carried=None,
+    history=None, available=None, holds=None,
+):
     """Runs the posts and then the queries on the model, and returns the vector's row. `expects`
     holds, by the position of a post, what it expects; `carried` the pairs to ask for."""
     journal = Journal(chart)
-    outcomes, returned = [], []
+    for data in history or []:
+        journal.post(data, replay=True)
+    outcomes, returned, steps = [], [], []
     for index, data in enumerate(posts):
         outcome = attempt(journal.post, data, (expects or {}).get(index))
         refused = isinstance(outcome, dict)
         outcomes.append(outcome["error"] if refused else outcome[0])
         returned.append(None if refused else outcome[1])
+        if available is not None or holds is not None:
+            steps.append(
+                {
+                    "available": [attempt(journal.available, account) for account in available or []],
+                    "holds": [attempt(journal.holds, at) for at in holds or []],
+                }
+            )
     out = {"description": description}
     if chart is not None:
         out["chart"] = chart
     queries = [{"account": account, **at} for account, at in balances]
+    if history is not None:
+        out["history"] = list(history)
     out.update(
         post=list(posts),
         outcomes=outcomes,
@@ -601,6 +823,10 @@ def row(description, posts, balances=(), trials=({},), chart=None, expects=None,
     )
     if expects is not None:
         out["expects"] = [expects.get(index) for index in range(len(posts))]
+    if steps:
+        out["availableQueries"] = list(available or [])
+        out["holdsQueries"] = [dict(at) for at in holds or []]
+        out["steps"] = steps
     if carried is not None:
         out["carriedQueries"] = [
             {"on": on, "account": account, "currency": currency} for on, account, currency in carried
@@ -1102,7 +1328,7 @@ def key_rows() -> list:
             "follows is a kind and an id",
             [
                 pay,
-                back | {"follows": {"kind": "captures", "id": "pay-1"}},
+                back | {"follows": {"kind": "settles", "id": "pay-1"}},
                 back | {"follows": {"kind": "reverses", "id": ""}},
                 back | {"follows": {"kind": "reverses"}},
                 back | {"follows": {"id": "pay-1"}},
@@ -1281,10 +1507,10 @@ def commit_rows() -> list:
         commit("lastRecorded that is no time", fresh, {"lastRecorded": "2026-03-01"}),
         commit("lastRecorded that is no string", fresh, {"lastRecorded": 0}),
         commit("a stored transaction that breaks a rule", back, held(target=a | {"legs": []})),
-        commit("a stored transaction of a later kind", back, held(target=a | {"follows": {"kind": "captures", "id": "x"}})),
+        commit("a stored transaction of a later kind", back, held(target=a | {"follows": {"kind": "settles", "id": "x"}})),
         commit("a contradiction before a conflict", a | {"key": "new"}, {"byId": a}),
         *noted_commit_rows(commit, held),
-        *rated_commit_rows(commit, held),
+        *rated_commit_rows(commit, held) + held_commit_rows(commit, held),
     ]
 
 
@@ -2037,6 +2263,368 @@ def random_fx(rng: random.Random, identifier: str) -> dict:
               **{"from": "assets:bank", "to": "assets:bank", "rounding": rng.choice(MODES)})
 
 
+def hold(identifier, legs, expires=None, **more):
+    return tx(identifier, legs, pending={} if expires is None else {"expires": expires}, **more)
+
+
+def resolve(identifier, kind, of, legs=(), **more):
+    more.setdefault("effective", of["effective"])
+    return tx(identifier, list(legs), follows={"kind": kind, "id": of["id"]}, **more)
+
+
+def pair(debit, credit, amount, currency="EUR"):
+    return [leg(debit, amount, currency), leg(credit, "-" + amount, currency)]
+
+
+def floored(*amounts):
+    return {"floor": [{"amount": amount, "currency": currency} for amount, currency in amounts]}
+
+
+NINE = "2026-03-01T09:00:00.000Z"
+TEN = "2026-03-01T10:00:00.000Z"
+BEFORE_TEN = "2026-03-01T09:59:59.999Z"
+NOON = "2026-03-01T12:00:00.000Z"
+
+
+def held_rows() -> list:
+    """Holds, captures, voids, expiries, what is available and the open holds."""
+    bank, sales, card = "assets:bank", "income:sales", "assets:card"
+    paid = tx("paid", pair(bank, sales, "100.00"))
+    authorised = hold("h", pair(card, bank, "30.00"), expires=TEN)
+    part = pair(card, bank, "25.00")
+    void = resolve("v", "voids", authorised)
+    capture = resolve("c", "captures", authorised, part)
+    expiry = resolve("x", "expires", authorised, recorded=TEN)
+    accounts = ["assets", bank, card, "income"]
+    ats = [{}, {"effective": "2026-02-28"}, {"recorded": NINE}]
+
+    def steps(description, posts, available=accounts, holds=ats, **more):
+        more.setdefault("balances", [(name, {}) for name in available])
+        return row(description, posts, available=available, holds=holds, **more)
+
+    def refused(description, data):
+        return steps(description, [paid, authorised, data], holds=[{}])
+
+    rows = [
+        steps("a hold is not posted, and lowers what it takes from", [paid, authorised]),
+        steps("a capture in full", [paid, authorised, resolve("c", "captures", authorised, authorised["legs"])]),
+        steps("a partial capture releases the rest", [paid, authorised, capture]),
+        steps("a void releases all", [paid, authorised, void]),
+        steps("an expiry at the time it expires", [paid, authorised, expiry]),
+        steps("a void after the hold expired", [paid, authorised, void | {"recorded": NOON}]),
+        steps("an expired hold keeps reserving", [paid, authorised, tx("later", pair(bank, sales, "1.00"), recorded=NOON)]),
+        steps("a capture just before the hold expires", [paid, authorised, capture | {"recorded": BEFORE_TEN}]),
+        refused("a capture at the time the hold expires", capture | {"recorded": TEN}),
+        refused("an expiry just before the hold expires", expiry | {"recorded": BEFORE_TEN}),
+        steps(
+            "an expiry of a hold that doesn't expire",
+            [hold("h", pair(card, bank, "30.00")), resolve("x", "expires", authorised, recorded=NOON)],
+        ),
+        steps("a capture without a stored target", [paid, capture]),
+        steps("a void without a stored target", [paid, void]),
+        refused("a capture of a transaction that is no hold", resolve("c2", "captures", paid, pair(card, bank, "1.00"))),
+        refused("a void of a transaction that is no hold", resolve("v2", "voids", paid)),
+        steps("a void of a void", [authorised, void, resolve("v2", "voids", void)]),
+        steps("a capture of a capture", [authorised, capture, resolve("c2", "captures", capture, part)]),
+    ]
+    for first, was in ((capture, "captured"), (void, "voided"), (expiry, "expired")):
+        for second, now in ((capture, "captured"), (void, "voided"), (expiry, "expired")):
+            later = second | {"id": "second", "recorded": TEN if second is expiry or first is expiry else NINE}
+            rows.append(steps(f"a hold {was}, then {now}", [authorised, first, later], holds=[{}]))
+    rows += [
+        refused("a capture effective before the hold", capture | {"effective": "2026-02-28"}),
+        refused("a void effective before the hold", void | {"effective": "2026-02-28"}),
+        steps("a capture effective after the hold", [paid, authorised, capture | {"effective": "2026-04-01"}], holds=[{}, {"effective": "2026-03-01"}]),
+        steps("a resolution recorded later", [paid, authorised, void | {"recorded": NOON}], holds=[{}, {"recorded": NINE}, {"recorded": NOON}]),
+        refused("a capture of more than the hold", resolve("c", "captures", authorised, pair(card, bank, "30.01"))),
+        refused("a capture from an account the hold lacks", resolve("c", "captures", authorised, pair(card, "assets:other", "1.00"))),
+        refused("a capture to an account the hold lacks", resolve("c", "captures", authorised, pair("assets:other", bank, "1.00"))),
+        refused("a capture in a currency the hold lacks", resolve("c", "captures", authorised, part + pair(card, bank, "1.00", "USD"))),
+        refused("a capture the other way round", resolve("c", "captures", authorised, pair(bank, card, "1.00"))),
+    ]
+    split = hold("s", [leg(card, "10.00"), leg(card, "10.00"), leg(bank, "-20.00")])
+    rows += [
+        steps("a capture takes the total of two equal legs", [split, resolve("c", "captures", split, pair(card, bank, "20.00"))]),
+        steps("a capture over the total of two equal legs", [split, resolve("c", "captures", split, pair(card, bank, "20.01"))]),
+        steps(
+            "a capture in two legs whose total is over",
+            [split, resolve("c", "captures", split, [leg(card, "12.00"), leg(card, "8.01"), leg(bank, "-20.01")])],
+        ),
+    ]
+    two = hold("two", pair(card, bank, "30.00") + pair("assets:points", "liabilities:points", "500", "JPY"))
+    rows += [
+        steps("a capture of one currency of two", [two, resolve("c", "captures", two, pair(card, bank, "5.00"))]),
+        steps(
+            "a capture over in the second currency",
+            [two, resolve("c", "captures", two, pair(card, bank, "5.00") + pair("assets:points", "liabilities:points", "501", "JPY"))],
+        ),
+        steps("a capture finer than the hold", [authorised, resolve("c", "captures", authorised, pair(card, bank, "29.999"))]),
+    ]
+    # reversals
+    back = undo("r", capture)
+    rows += [
+        steps("a reversal of a capture leaves the hold resolved", [paid, authorised, capture, back, void]),
+        steps("a reversal of that reversal", [paid, authorised, capture, back, undo("rr", back)]),
+        refused("a reversal of a hold", undo("r", authorised)),
+        steps("a reversal of a void", [authorised, void, undo("r", capture) | {"follows": {"kind": "reverses", "id": "v"}}]),
+        steps("a reversal of an expiry", [authorised, expiry, undo("r", capture, recorded=TEN) | {"follows": {"kind": "reverses", "id": "x"}}]),
+        steps("a reversal of a captured hold", [authorised, capture, undo("r", authorised)]),
+    ]
+    # what a transaction of each kind may hold
+    noted_capture = note("assets:bank", "income:rounding", "1/7")
+    rows += [
+        steps("a capture with notes of its own", [authorised, capture | {"residuals": [noted_capture]}], carried=[("assets:bank", "income:rounding", "EUR")]),
+        steps("a capture with rates of its own", [authorised, capture | {"rates": [EUR_USD]}]),
+        steps("a hold with rates", [authorised | {"rates": [EUR_USD]}]),
+    ]
+    for name, data in (
+        ("a hold with a note", authorised | {"residuals": [noted_capture]}),
+        ("a hold of notes alone", authorised | {"legs": [], "residuals": [noted_capture]}),
+        ("a hold without legs", authorised | {"legs": []}),
+        ("a hold that follows", authorised | {"follows": {"kind": "captures", "id": "paid"}}),
+        ("a hold that reverses", undo("h", paid, pending={})),
+        ("expires at recorded", authorised | {"recorded": TEN}),
+        ("expires before recorded", authorised | {"recorded": NOON}),
+        ("expires that is no instant", authorised | {"pending": {"expires": "2026-03-01"}}),
+        ("expires that is no string", authorised | {"pending": {"expires": 5}}),
+        ("pending with another field", authorised | {"pending": {"until": TEN}}),
+        ("pending that is null", authorised | {"pending": None}),
+        ("pending that is a list", authorised | {"pending": []}),
+        ("pending that is true", authorised | {"pending": True}),
+        ("a void with legs", void | {"legs": part}),
+        ("a void with a note", void | {"residuals": [noted_capture]}),
+        ("a void with rates", void | {"rates": [EUR_USD]}),
+        ("a void that is pending", void | {"pending": {}}),
+        ("an expiry with legs", expiry | {"legs": part}),
+        ("an expiry with a note", expiry | {"residuals": [noted_capture]}),
+        ("a capture without legs", capture | {"legs": []}),
+        ("a capture of notes alone", capture | {"legs": [], "residuals": [noted_capture]}),
+        ("a capture that doesn't balance", capture | {"legs": part[:1]}),
+    ):
+        rows.append(steps(name, [data], holds=[{}]))
+    # idempotency
+    keyed = authorised | {"key": "k"}
+    rows += [
+        steps("a retry of a hold", [keyed, keyed | {"id": "again", "recorded": NINE}]),
+        steps("the key as a plain transaction", [keyed, without(keyed, "pending")]),
+        steps("the key with another expiry", [keyed, keyed | {"pending": {"expires": NOON}}]),
+        steps("the key without the expiry", [keyed, keyed | {"pending": {}}]),
+        steps("the key of a hold without an expiry as a plain transaction", [keyed | {"pending": {}}, without(keyed, "pending")]),
+        steps("the key of a plain transaction as such a hold", [without(keyed, "pending"), keyed | {"pending": {}}]),
+        steps("a void sent again", [authorised, void, void | {"recorded": NOON}]),
+        steps("a void sent again as a capture", [authorised, void, resolve("v", "captures", authorised, part)]),
+        steps("a void sent again as an expiry", [authorised, void, resolve("v", "expires", authorised)]),
+        steps("a retry of a capture, expired since", [authorised, capture, capture | {"recorded": NOON}]),
+    ]
+    # what is available
+    moved = hold("m", pair("assets:savings", bank, "30.00"))
+    both = hold("m", [leg(bank, "30.00"), leg(bank, "-30.00")])
+    owed = tx("owed", pair(bank, "liabilities:tax", "40.00"))
+    pay_tax = hold("p", pair("liabilities:tax", bank, "15.00"))
+    chart = {"assets:allowance": {"type": "liability"}}
+    allowance = tx("al", pair("expenses:bad", "assets:allowance", "10.00"))
+    use = hold("u", pair("assets:allowance", "assets:receivable", "4.00"))
+    rows += [
+        steps("a hold that moves money within assets lowers assets", [paid, moved], ["assets", bank, "assets:savings"]),
+        steps("a hold with both sides on one account", [paid, both], ["assets", bank]),
+        steps("a hold on a credit-normal account", [owed, pay_tax], ["liabilities", "liabilities:tax", bank]),
+        steps(
+            "a contra account counts by the side of the account asked for",
+            [allowance, use],
+            ["assets", "assets:allowance", "assets:receivable"],
+            chart=chart,
+        ),
+        steps(
+            "currencies of holds come after those of the balance, in the order stored",
+            [
+                hold("h1", pair(card, bank, "1", "JPY")),
+                hold("h2", pair(card, bank, "1.00", "USD")),
+                paid,
+                hold("h3", pair(card, bank, "1.00")),
+                resolve("v", "voids", hold("h1", [])),
+                tx("yen", pair(bank, sales, "7", "JPY")),
+            ],
+            ["assets", bank, card],
+        ),
+        steps("a hold finer than the balance", [paid, hold("h", pair(card, bank, "0.005"))], [bank, card]),
+        steps("open holds in the order stored", [hold("b", part), hold("a", part), hold("c", part), resolve("v", "voids", hold("a", []))]),
+    ]
+    return rows
+
+
+def floor_rows() -> list:
+    bank, spare, sales = "assets:bank", "assets:spare", "income:sales"
+    loan, due = "liabilities:loan", "liabilities:due"
+    chart = {"assets": floored(), "assets:bank": floored(("-50.00", "EUR"), ("10.00", "USD"))}
+    owing = {"liabilities": floored(), "liabilities:loan": floored(("-20.00", "EUR"), ("5", "JPY"))}
+    paid = tx("paid", pair(bank, sales, "100.00"))
+    dollars = tx("usd", pair(bank, sales, "30.00", "USD"))
+    borrowed = tx("lent", pair("assets:cash", loan, "100.00"))
+    rows = []
+
+    def steps(description, posts, available, **more):
+        more.setdefault("chart", chart)
+        more.setdefault("balances", [(name, {}) for name in available])
+        rows.append(row(description, posts, available=available, holds=[{}], **more))
+
+    for normal, start, take, currency, at, shown in (
+        ("debit", [paid], lambda i, a: tx(i, pair(sales, bank, a)), "EUR", "150.00", [bank]),
+        ("debit", [dollars], lambda i, a: tx(i, pair(sales, bank, a, "USD")), "USD", "20.00", [bank]),
+        ("credit", [borrowed], lambda i, a: tx(i, pair(loan, sales, a)), "EUR", "120.00", [loan]),
+    ):
+        step = Fraction("0.01")
+        more = {"chart": chart if normal == "debit" else owing}
+        for name, amount in (("above", Fraction(at) - step), ("at", Fraction(at)), ("below", Fraction(at) + step)):
+            text = money(amount, currency, 2)["amount"]
+            steps(f"a posting {name} the floor, {normal}-normal in {currency}", start + [take("t", text)], shown, **more)
+            legs = take("h", text)["legs"]
+            steps(f"a hold {name} the floor, {normal}-normal in {currency}", start + [hold("h", legs)], shown, **more)
+    steps("a positive floor on a credit-normal account", [tx("y", pair("assets:cash", loan, "9", "JPY")), tx("t", pair(loan, sales, "4", "JPY"))], [loan], chart=owing)
+    steps("one past a positive floor on a credit-normal account", [tx("y", pair("assets:cash", loan, "9", "JPY")), tx("t", pair(loan, sales, "5", "JPY"))], [loan], chart=owing)
+    steps("a currency that is not listed is floored at zero", [paid, tx("t", pair(sales, bank, "0.001", "KWD"))], [bank])
+    steps("an empty list floors at zero", [tx("t", pair(sales, spare, "0.01"))], [spare])
+    steps("no floor on an account outside the prefixes", [tx("t", pair(sales, "expenses:rent", "5.00"))], ["expenses:rent"])
+    steps("a finer floor than the amounts", [paid, tx("t", pair(sales, bank, "150.00"))], [bank], chart={"assets:bank": floored(("-49.999", "EUR"))})
+    # below the floor already: it may be raised, or left, and not lowered
+    low = [tx("y", pair(bank, sales, "3.00", "USD"))]
+    steps("a raise of an account below its floor", low + [tx("t", pair(bank, sales, "1.00", "USD"))], [bank])
+    steps("nothing net on an account below its floor", low + [tx("t", pair(bank, bank, "1.00", "USD"))], [bank])
+    steps("a lowering of an account below its floor", low + [tx("t", pair(sales, bank, "0.01", "USD"))], [bank])
+    steps("a hold of both sides below the floor", low + [hold("h", pair(bank, bank, "1.00", "USD"))], [bank])
+    steps("a posting counts net", [paid, tx("t", [leg(bank, "-200.00"), leg(bank, "60.00"), leg(sales, "140.00")])], [bank])
+    steps("a hold counts its lowering legs alone", [paid, hold("h", [leg(bank, "-200.00"), leg(bank, "60.00"), leg(sales, "140.00")])], [bank])
+    steps("two lowering legs of a hold add up", [paid, hold("h", [leg(bank, "-80.00"), leg(bank, "-80.00"), leg(sales, "160.00")])], [bank])
+    steps("two holds that together pass", [paid, hold("h", pair(sales, bank, "80.00")), hold("i", pair(sales, bank, "80.00"))], [bank])
+    steps("a posting after a hold", [paid, hold("h", pair(sales, bank, "80.00")), tx("t", pair(sales, bank, "80.00"))], [bank])
+    steps("a void frees what was held", [paid, hold("h", pair(sales, bank, "80.00")), resolve("v", "voids", paid | {"id": "h"}), tx("t", pair(sales, bank, "80.00"))], [bank])
+    steps("the second account passes its floor", [paid, tx("t", pair(sales, bank, "1.00") + pair(sales, spare, "1.00"))], [bank, spare])
+    steps("the second currency passes its floor", [paid, dollars, tx("t", pair(sales, bank, "1.00") + pair(sales, bank, "21.00", "USD"))], [bank])
+    steps("money beneath an account can't be spent from it", [tx("y", pair("assets:bank:eur", sales, "100.00")), tx("t", pair(sales, "assets", "1.00"))], ["assets", "assets:bank:eur"])
+    steps("money beneath an account can be spent where it is", [tx("y", pair("assets:bank:eur", sales, "100.00")), tx("t", pair(sales, "assets:bank:eur", "100.00"))], ["assets", "assets:bank:eur"])
+    # inheritance: type and floor, separately
+    steps("a floor on a default prefix keeps its type", [tx("t", pair(sales, "assets:x", "0.01"))], ["assets"], chart={"assets": floored()})
+    steps("a deeper type keeps the shorter floor", [tx("t", pair("assets:bank:x", sales, "1.00"))], ["assets:bank:x"], chart={"assets": floored(), "assets:bank": {"type": "liability"}})
+    steps("a deeper list replaces the shorter as a whole", [tx("t", pair(sales, "assets:bank:x", "0.01", "USD"))], ["assets:bank:x"], chart={"assets": floored(("-100.00", "USD")), "assets:bank": floored(("-100.00", "EUR"))})
+    steps("a deeper empty list is zero everywhere", [tx("t", pair(sales, "assets:bank:x", "0.01"))], ["assets:bank:x"], chart={"assets": floored(("-100.00", "EUR")), "assets:bank": floored()})
+    steps("a deeper entry without a floor keeps the shorter", [tx("t", pair(sales, "assets:bank:x", "100.00"))], ["assets:bank:x"], chart={"assets": floored(("-100.00", "EUR")), "assets:bank": {"type": "asset"}})
+    # what skips floors
+    held = hold("h", pair(sales, bank, "100.00"))
+    steps("a capture is not asked", [paid, held, tx("t", pair(sales, bank, "50.00")), resolve("c", "captures", held, pair(sales, bank, "100.00"))], [bank], chart={"assets": floored()})
+    steps("a reversal is not asked", [paid, tx("t", pair(sales, bank, "100.00")), undo("r", paid)], [bank])
+    steps(
+        "history is not asked, and counts",
+        [tx("t", pair(sales, bank, "0.01")), tx("u", pair(bank, sales, "200.00")), tx("w", pair(sales, bank, "1.00"))],
+        [bank],
+        history=[tx("y", pair(sales, bank, "100.00")), hold("h", pair(sales, bank, "10.00"))],
+    )
+    steps("a retry is a duplicate though the floor is passed", [paid, tx("t", pair(sales, bank, "150.00")), tx("t", pair(sales, bank, "150.00"))], [bank])
+    steps("a refused hold leaves nothing held", [paid, hold("h", pair(sales, bank, "151.00")), tx("t", pair(sales, bank, "150.00"))], [bank])
+    # the order of checks
+    steps("an account that is not typed comes before the floor", [tx("t", pair("cash", bank, "151.00"))], [bank])
+    steps("follows comes before the floor", [resolve("v", "voids", paid), tx("t", pair(sales, bank, "151.00"), follows={"kind": "reverses", "id": "no"})], [bank])
+    steps(
+        "carried comes before the floor",
+        [tx("t", pair(sales, bank, "151.00"))],
+        [bank],
+        expects={0: expecting(note("assets:receivable", "income:interest", "1/7"))},
+    )
+    return rows
+
+
+def random_held_row(rng: random.Random, number: int) -> dict:
+    """Plain transactions, holds, captures in full and in part, voids, expiries and reversals on
+    accounts with floors."""
+    accounts = ["assets:bank", "assets:bank:eur", "assets:card", "assets:fee", "liabilities:due", "income:sales"]
+    chart = {
+        "assets:bank": floored(("-50.00", "EUR")),
+        "assets:card": floored(),
+        "liabilities:due": floored(("-10.00", "EUR"), ("2.00", "USD")),
+    }
+    if number % 3 == 0:
+        chart["assets:fee"] = {"type": "liability"}
+    if number % 4 == 0:
+        chart["assets"] = floored(("-500.00", "USD"))
+    model = Journal(chart)
+    posts, clock = [], datetime.datetime(2026, 3, 1, 9)
+    stamp = lambda moment: moment.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+    def legs():
+        out = []
+        for currency in rng.sample(["EUR", "USD"], rng.choice([1, 1, 2])):
+            total = Fraction(0)
+            for _ in range(rng.choice([1, 1, 2, 3])):
+                value = Fraction(rng.choice([1, 2, 500, 1000, 2500, rng.randrange(1, 8000)]), 100)
+                value *= rng.choice([1, -1])
+                total += value
+                out.append((rng.choice(accounts), currency, value))
+            if total:
+                out.append((rng.choice(accounts), currency, -total))
+        return [leg(a, money(v, c, 2)["amount"], c) for a, c, v in out]
+
+    for index in range(rng.randrange(8, 22)):
+        clock += datetime.timedelta(minutes=rng.choice([0, 1, 30]))
+        now = stamp(clock)
+        more = {"recorded": now}
+        identifier = f"t{index}"
+        draw = rng.random()
+        holds = [entry for entry in posts if "pending" in entry]
+        posted = [entry for entry in posts if "pending" not in entry and entry["legs"]]
+        if index < 2:
+            data = tx(identifier, pair("assets:bank", "income:sales", "200.00") + pair("assets:card", "liabilities:due", "100.00", "USD"), **more)
+        elif draw < 0.25:
+            data = tx(identifier, legs(), **more)
+        elif draw < 0.5 or not holds:
+            expires = rng.choice([None, stamp(clock + datetime.timedelta(minutes=rng.choice([1, 30, 600])))])
+            data = hold(identifier, legs(), expires, **more)
+        elif draw < 0.8:
+            # mostly an open hold, sometimes one already resolved
+            open_ids = set(model.holds({}))
+            pool = [entry for entry in holds if entry["id"] in open_ids] or holds
+            of = rng.choice(pool if rng.random() < 0.85 else holds)
+            kind = rng.choice(["captures", "captures", "captures", "voids", "expires"])
+            taken = []
+            if kind == "captures":
+                part = rng.choice([1, 1, Fraction(1, 2), Fraction(1, 100)])
+                if rng.random() < 0.1:
+                    part = Fraction(101, 100)
+                for item in of["legs"]:
+                    value = Fraction(item["amount"]["amount"]) * part
+                    currency = item["amount"]["currency"]
+                    value = Fraction(int(value * 10000), 10000)
+                    if value:
+                        taken.append((item["account"], currency, value))
+                for currency in ("EUR", "USD"):
+                    rest = sum((v for _, c, v in taken if c == currency), Fraction(0))
+                    if rest:  # truncation left a remainder: take it off the largest of that side
+                        at = max(
+                            (i for i, t in enumerate(taken) if t[1] == currency and (t[2] > 0) == (rest > 0)),
+                            key=lambda i: abs(taken[i][2]),
+                        )
+                        a, c, v = taken[at]
+                        taken[at] = (a, c, v - rest)
+                taken = [leg(a, money(v, c, 4)["amount"], c) for a, c, v in taken if v]
+                if not taken:
+                    taken = of["legs"]
+            data = resolve(identifier, kind, of, taken, **more)
+        elif draw < 0.92 and posted:
+            data = undo(identifier, rng.choice(posted), **more)
+            data.pop("pending", None)
+        else:
+            data = dict(rng.choice(posts))
+        attempt(model.post, data)
+        posts.append(data)
+    queried = ["assets", "assets:bank", "assets:card", "assets:fee", "liabilities", "liabilities:due", "income"]
+    return row(
+        f"random holds {number}",
+        posts,
+        [(name, {}) for name in queried],
+        [{}],
+        chart,
+        available=queried,
+        holds=[{}, {"recorded": posts[len(posts) // 2].get("recorded", NINE)}],
+    )
+
+
 def build_exchange() -> str:
     rng = random.Random(SEED + 70)
     return file_text(
@@ -2089,7 +2677,7 @@ def noted_commit_rows(commit, held) -> list:
         commit("legs alone, to a store with an empty list", plain, held(supports=[])),
         commit("an expectation, to a store that lists nothing", plain, held(carried=[none]), expect=expecting(none)),
         commit("an expectation of nothing, to such a store", plain, held(), expect={"carried": []}),
-        commit("a feature that is not known", plain, held(supports=["pending"])),
+        commit("a feature that is not known", plain, held(supports=["outputs"])),
         commit("a second feature that is not known", day, held(supports=["residuals", "book"])),
         commit("a feature misspelt", plain, held(supports=["residual"])),
         commit("a feature listed twice", day, held(supports=["residuals", "residuals"])),
@@ -2170,6 +2758,107 @@ def rated_commit_rows(commit, held) -> list:
     ]
 
 
+def held_commit_rows(commit, held) -> list:
+    bank, sales = "assets:bank", "income:sales"
+    plain = move("p", bank, sales, key="kp")
+    lower = move("t", sales, bank, key="kt", amount="30.00")
+    holding = hold("h", pair(sales, bank, "30.00"), expires=TEN, key="kh")
+    raising = move("u", bank, sales, key="ku")
+    void = resolve("v", "voids", holding, key="kv")
+    capture = resolve("c", "captures", holding, pair(sales, bank, "25.00"), key="kc")
+    expiry = resolve("x", "expires", holding, key="kx", recorded=NOON)
+    back = undo("b", capture, key="kb")
+    chart = {"assets": floored()}
+    both = ["pending", "floors"]
+
+    def able(features=("pending",), **found):
+        return held(supports=list(features), **found)
+
+    def standing(amount, account=bank, currency="EUR"):
+        return {"account": account, "amount": {"amount": amount, "currency": currency}}
+
+    def floors(*available, **found):
+        return held(supports=both, available=list(available), **found)
+
+    rows = [
+        commit("a hold, to a store that lists pending", holding, able()),
+        commit("a hold, to a store that lists nothing", holding, held()),
+        commit("a void, to a store that lists pending", void, able(target=holding)),
+        commit("a void, to a store that lists nothing", void, held()),
+        commit("a capture, to a store that lists nothing", capture, held()),
+        commit("an expiry, to a store that lists nothing", expiry, held(lastRecorded=NOON)),
+        commit("a found byKey that is a hold, not listed", plain, held(byKey=holding | {"key": "kp"})),
+        commit("a found byId that is a hold, not listed", plain, held(byId=holding | {"id": "p"})),
+        commit("a found target that is a hold, not listed", undo("b2", plain) | {"follows": {"kind": "reverses", "id": "h"}}, held(target=holding)),
+        commit("a found target that is a hold, listed", undo("b2", plain) | {"follows": {"kind": "reverses", "id": "h"}}, able(target=holding)),
+        commit(
+            "a found targetFollowedBy that is a void, not listed",
+            undo("b3", plain),
+            held(target=plain, targetFollowedBy=resolve("v3", "voids", plain)),
+        ),
+        commit(
+            "a found targetFollowedBy that is a void, listed",
+            undo("b3", plain),
+            able(target=plain, targetFollowedBy=resolve("v3", "voids", plain)),
+        ),
+        commit("a reversal of a capture has the capture in found", back, held(target=capture)),
+        commit("a reversal of a capture, listed", back, able(target=capture)),
+        commit("pending not listed, before a conflict", holding | {"effective": "2026-03-02"}, held(byKey=holding, byId=holding)),
+        commit("a capture of a resolved hold", capture, able(target=holding, targetFollowedBy=void)),
+        commit("a void of a captured hold", void, able(target=holding, targetFollowedBy=capture)),
+        commit("a retry of a capture", capture, able(byKey=capture, byId=capture)),
+        commit("floors, to a store that lists nothing", raising, held(), chart),
+        commit("floors, to a store that lists them", raising, able(["floors"]), chart),
+        commit("an empty floor list asks for floors too", raising, held(), {"shop": floored()}),
+        commit("a chart without floors asks for none", raising, held(), {"shop": {"type": "asset"}}),
+        commit("floors not listed, before a conflict", lower | {"effective": "2026-03-02"}, held(byKey=lower, byId=lower, available=[standing("0.00")]), chart),
+        commit("available above what is taken", lower, floors(standing("30.01")), chart),
+        commit("available that is all taken", lower, floors(standing("30.00")), chart),
+        commit("available below what is taken", lower, floors(standing("29.99")), chart),
+        commit("a hold on too little", holding, floors(standing("29.99")), chart),
+        commit("a hold on enough", holding, floors(standing("30.00")), chart),
+        commit("available of zero", lower, floors(standing("0")), chart),
+        commit("available is missing", lower, floors(), chart),
+        commit("available is left out", lower, able(both), chart),
+        commit("available is missing for a retry too", lower, floors(byKey=lower, byId=lower), chart),
+        commit("a retry below the floor", lower, floors(standing("0.00"), byKey=lower, byId=lower), chart),
+        commit("available for a pair that needs none", lower, floors(standing("30.00"), standing("-5.00", sales)), chart),
+        commit("available for a raise is ignored", raising, floors(standing("-500.00")), chart),
+        commit("available of another account", lower, floors(standing("30.00"), standing("1.00", "assets:other")), chart),
+        commit("available of another currency", lower, floors(standing("30.00"), standing("1.00", currency="USD")), chart),
+        commit("available twice", lower, floors(standing("30.00"), standing("30.00")), chart),
+        commit("available of the parent is another account", lower, floors(standing("30.00", "assets")), chart),
+        commit("available with no floors in the chart", lower, able(both, available=[standing("0.00")])),
+        commit("available that is no list", lower, held(supports=both, available={}), chart),
+        commit("available without an amount", lower, floors({"account": bank}), chart),
+        commit("available with another field", lower, floors(standing("30.00") | {"at": NINE}), chart),
+        commit("available of an account that is no name", lower, floors(standing("30.00", "assets:")), chart),
+        commit("a capture needs no available", capture, floors(target=holding), chart),
+        commit("a void needs no available", void, floors(target=holding), chart),
+        commit("a reversal needs no available", undo("b4", raising), floors(target=raising), chart),
+        commit("follows comes before the floor", lower | {"follows": {"kind": "reverses", "id": "no"}}, floors(), chart),
+        commit("recorded before the floor", lower | {"recorded": "2026-01-01T00:00:00.000Z"}, floors(standing("0.00")), chart),
+    ]
+    two = tx("two", pair(sales, bank, "1.00") + pair(sales, "assets:spare", "1.00", "USD"), key="k2")
+    enough = standing("1.00")
+    rows += [
+        commit("the second pair is below", two, floors(enough, standing("0.99", "assets:spare", "USD")), chart),
+        commit("the second pair is missing", two, floors(enough), chart),
+        commit("both pairs are enough", two, floors(enough, standing("1.00", "assets:spare", "USD")), chart),
+    ]
+    charts = (
+        ("a chart entry with neither type nor floor", {"shop": {}}),
+        ("a chart entry with another field", {"shop": {"floor": [], "ceiling": []}}),
+        ("a floor that is no list", {"shop": {"floor": {}}}),
+        ("a floor of something that is no Money", {"shop": {"floor": [5]}}),
+        ("two floors of one currency", {"shop": floored(("1", "EUR"), ("2", "EUR"))}),
+        ("floors of two currencies, any sign", {"shop": floored(("-1", "EUR"), ("0", "USD"))}),
+    )
+    for name, entry in charts:
+        rows.append(commit(name, plain, able(["floors"]), entry))
+    return rows
+
+
 def build_commit() -> str:
     return file_text(
         "ledger",
@@ -2217,6 +2906,13 @@ def build() -> str:
             "op": "ledger.journal",
             "description": "Random sequences of exchanges, settlements and reversals.",
             "rows": [converted_row(random.Random(SEED + 100 + number), number) for number in range(40)],
+        },
+        {"op": "ledger.journal", "description": "Holds, captures, voids and expiries.", "rows": held_rows()},
+        {"op": "ledger.journal", "description": "Floors.", "rows": floor_rows()},
+        {
+            "op": "ledger.journal",
+            "description": "Random sequences of holds, what resolves them and reversals, with floors.",
+            "rows": [random_held_row(random.Random(SEED + 200 + number), number) for number in range(80)],
         },
     ]
     return file_text(

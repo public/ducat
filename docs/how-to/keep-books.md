@@ -133,7 +133,76 @@ change.residuals?.map((note) => String(note.amount)); // → ['1/500 USD']
 change.rates?.[0]?.rate; // → '1.083712'
 ```
 
-A customer's balance is a liability: convert it with a negative `amount` ([the sign](../reference/ledger.md#the-sign-of-the-amount)). The transaction keeps the rate, so a database store lists `supports: ['residuals', 'rates']` once it keeps both.
+A customer's balance is a liability: convert it with a negative `amount` ([the sign](../reference/ledger.md#the-sign-of-the-amount)). The transaction keeps the rate, so a database store lists `'residuals'` and `'rates'` in `supports` once it keeps both.
+
+## Authorise now, capture later
+
+A hold reserves money that hasn't moved: a card authorisation, a deposit for a booking, an order not yet shipped. It is a transaction marked `pending`, which is stored and not posted: it lowers what is [`available`](../reference/ledger.md#holds) and leaves every balance as it was. Later you capture it, all or part, or void it. The names and figures here are illustrations.
+
+```ts
+import { money } from '@ducatjs/money';
+import { credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+
+const books = journal();
+const date = { effective: '2026-03-01', recorded: '2026-03-01T09:00:00.000Z' };
+const move = (to: string, from: string, amount: string) => [
+  debit(to, money(amount, 'EUR')),
+  credit(from, money(amount, 'EUR')),
+];
+books.post(transaction(move('assets:bank', 'income:sales', '100'), { id: 'sale', ...date }));
+
+// the hotel may take up to 60 EUR
+books.post(
+  transaction(move('expenses:hotel', 'assets:bank', '60'), { id: 'auth', ...date, pending: {} }),
+);
+books.balance('assets:bank').get('EUR'); // → 100.00 EUR
+books.available('assets:bank').get('EUR'); // → 40.00 EUR
+
+// it takes 45: a partial capture, which releases the other 15
+books.post(
+  transaction(move('expenses:hotel', 'assets:bank', '45'), {
+    id: 'capture',
+    ...date,
+    follows: { kind: 'captures', id: 'auth' },
+  }),
+);
+books.balance('assets:bank').get('EUR'); // → 55.00 EUR
+books.available('assets:bank').get('EUR'); // → 55.00 EUR
+books.holds(); // → []
+```
+
+To give a hold up, post `transaction([], { follows: { kind: 'voids', id } })`. A hold may carry `pending: { expires }`, but **ducat reads no clock**: it keeps reserving until you post its expiry or void. Find what to expire with `books.holds()`.
+
+## Allow an overdraft, up to a limit
+
+A [floor](../reference/ledger.md#floors) in the chart is the least that may be available in an account; a negative one is an overdraft limit. A payment or a hold that would lower the account to below it is refused. The limit here is an illustration.
+
+```ts
+import { money } from '@ducatjs/money';
+import { credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+
+const books = journal({ chart: { 'assets:bank': { floor: [money('-100', 'EUR')] } } });
+const pay = (id: string, amount: string) =>
+  transaction(
+    [debit('expenses:rent', money(amount, 'EUR')), credit('assets:bank', money(amount, 'EUR'))],
+    { id, effective: '2026-03-01', recorded: '2026-03-01T09:00:00.000Z' },
+  );
+books.post(pay('a', '80'));
+books.balance('assets:bank').get('EUR'); // → -80.00 EUR
+
+const refused = (id: string, amount: string) => {
+  try {
+    books.post(pay(id, amount));
+    return 'stored';
+  } catch (error) {
+    return (error as { reason: string }).reason;
+  }
+};
+refused('b', '20.01'); // → 'floor'
+refused('c', '20'); // → 'stored'
+```
+
+A floor holds for the account a leg names, not for what is under it, and captures and reversals are not asked: see [the rules](../reference/ledger.md#floors).
 
 ## Before you rely on it
 

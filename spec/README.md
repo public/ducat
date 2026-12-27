@@ -52,8 +52,8 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |   422 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, balances and trial balances  |
-| `ledger`     | `commit.json`           |   112 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `journal.json`          |   642 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
+| `ledger`     | `commit.json`           |   170 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
 | `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
 | `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
@@ -853,36 +853,39 @@ What the strategies mean:
 
 Four table operations, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
 
-| field            | holds                                                                                                                                   |
-| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
-| `description`    | what the row shows                                                                                                                      |
-| `chart`          | optional: types added to, or replacing, the five default prefixes                                                                       |
-| `post`           | transactions in the version 1 JSON form, posted in this order; a refused one changes nothing                                            |
-| `outcomes`       | for each: `stored`, `duplicate`, `type`, `range`, or the reason of a conflict: `id`, `key`, `recorded`, `account`, `follows`, `carried` |
-| `returned`       | for each: the id of the transaction returned (for a `duplicate`, the stored one), or `null` for a refused one                           |
-| `stored`         | the ids stored, in order                                                                                                                |
-| `keys`           | the effective key of each stored one, `key ?? id`: each finds it                                                                        |
-| `lastRecorded`   | the last stored `recorded`, or `null`                                                                                                   |
-| `balanceQueries` | each an `account` and optional `effective` and `recorded` bounds; other fields are there to be refused                                  |
-| `balances`       | for each query, the money per currency in the order the currencies first appear, or `{ "error": kind }`                                 |
-| `trialQueries`   | each the optional bounds of a trial balance                                                                                             |
-| `expects`        | optional: for each post, what it expects (`null` for none), each amount written as a residual's is                                      |
-| `carriedQueries` | optional: each an `on`, `account` and `currency`; a value of another type is there to be refused                                        |
-| `carried`        | for each, what is carried after all the posts, `'numerator/denominator'`, or `{ "error": kind }`                                        |
-| `trialBalances`  | for each, `rows` (`account`, `currency`, `debit`, `credit`) and `totals`, in order, or `{ "error": kind }`                              |
+| field                              | holds                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `description`                      | what the row shows                                                                                                                               |
+| `chart`                            | optional: types and floors by prefix, over the five default prefixes; a floor's amounts are Money's JSON                                         |
+| `history`                          | optional: transactions the journal starts with, none of which is asked about floors                                                              |
+| `post`                             | transactions in the version 1 JSON form, posted in this order; a refused one changes nothing                                                     |
+| `outcomes`                         | for each: `stored`, `duplicate`, `type`, `range`, or the reason of a conflict: `id`, `key`, `recorded`, `account`, `follows`, `carried`, `floor` |
+| `returned`                         | for each: the id of the transaction returned (for a `duplicate`, the stored one), or `null` for a refused one                                    |
+| `stored`                           | the ids stored, in order                                                                                                                         |
+| `keys`                             | the effective key of each stored one, `key ?? id`: each finds it                                                                                 |
+| `lastRecorded`                     | the last stored `recorded`, or `null`                                                                                                            |
+| `balanceQueries`                   | each an `account` and optional `effective` and `recorded` bounds; other fields are there to be refused                                           |
+| `balances`                         | for each query, the money per currency in the order the currencies first appear, or `{ "error": kind }`                                          |
+| `trialQueries`                     | each the optional bounds of a trial balance                                                                                                      |
+| `expects`                          | optional: for each post, what it expects (`null` for none), each amount written as a residual's is                                               |
+| `carriedQueries`                   | optional: each an `on`, `account` and `currency`; a value of another type is there to be refused                                                 |
+| `carried`                          | for each, what is carried after all the posts, `'numerator/denominator'`, or `{ "error": kind }`                                                 |
+| `availableQueries`, `holdsQueries` | optional, with `steps`: accounts to ask what is available in, and bounds to ask the open holds at                                                |
+| `steps`                            | after each post, `available` (as `balances`, for each account) and `holds` (for each pair of bounds, the ids in order)                           |
+| `trialBalances`                    | for each, `rows` (`account`, `currency`, `debit`, `credit`) and `totals`, in order, or `{ "error": kind }`                                       |
 
-A transaction in `post` may break a transaction's own rules: reading or posting it gives that error. Lists are compared in order. A second journal made from the first one's stored transactions (its history) must give the same `stored`, `keys`, `lastRecorded`, `balances`, `trialBalances` and `carried`.
+A transaction in `post` may break a transaction's own rules: reading or posting it gives that error. Lists are compared in order. A second journal made from the first one's stored transactions (its history) must give the same `stored`, `keys`, `lastRecorded`, `balances`, `trialBalances` and `carried`, and after it the last of `steps`.
 
 A row of `ledger.checkCommit` is one call of [`checkCommit`](../docs/explanation/ledger-design.md#storage):
 
-| field         | holds                                                                                                                          |
-| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
-| `description` | what the row shows                                                                                                             |
-| `chart`       | optional, as above                                                                                                             |
-| `expect`      | optional: what is expected to be carried                                                                                       |
-| `transaction` | the one to commit, in the version 1 JSON form                                                                                  |
-| `found`       | what the store answers: `byKey`, `byId`, `target`, `targetFollowedBy` (in that form), `lastRecorded`, `carried` and `supports` |
-| `result`      | `write`, `duplicate`, `type`, `range`, or the reason of a conflict. A rule that a found one breaks is such an error            |
+| field         | holds                                                                                                                                       |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
+| `description` | what the row shows                                                                                                                          |
+| `chart`       | optional, as above                                                                                                                          |
+| `expect`      | optional: what is expected to be carried                                                                                                    |
+| `transaction` | the one to commit, in the version 1 JSON form                                                                                               |
+| `found`       | what the store answers: `byKey`, `byId`, `target`, `targetFollowedBy` (in that form), `lastRecorded`, `carried`, `supports` and `available` |
+| `result`      | `write`, `duplicate`, `type`, `range`, or the reason of a conflict. A rule that a found one breaks is such an error                         |
 
 A residual is `{ "on", "account", "amount": { "amount": "numerator/denominator", "currency" } }`, and so is an entry of `expect.carried` and `found.carried`. A row of `ledger.settle` is one call of [`settle`](../docs/explanation/ledger-design.md#rounding-residuals-bead-6): `carried` (an exact amount of that form), `on`, `account`, the other `fields`, and the `result`: `{ "transaction", "expect" }`, `null` when there is nothing to post, or `{ "error": kind }`.
 

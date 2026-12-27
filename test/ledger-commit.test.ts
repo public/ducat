@@ -175,8 +175,8 @@ describe('reversal', () => {
     expect(refusal(() => reversal({ ...paid, id: '' }, fields))).toBe(RangeError);
     expect(refusal(() => reversal(null as never, fields))).toBe(TypeError);
     // a field of a later ducat, which the reversal would not undo
-    const pending = { ...paid, pending: true } as Transaction;
-    expect(refusal(() => reversal(pending, fields))).toBe(TypeError);
+    const later = { ...paid, output: true } as unknown as Transaction;
+    expect(refusal(() => reversal(later, fields))).toBe(TypeError);
     expect(refusal(() => reversal(paid, { ...fields, effective: 'soon' }))).toBe(RangeError);
     expect(refusal(() => reversal(paid, undefined as never))).toBe(TypeError);
   });
@@ -209,7 +209,7 @@ describe('reversal', () => {
 
 describe('follows', () => {
   it.each([
-    ['another kind', { kind: 'captures', id: 'a' }, RangeError],
+    ['another kind', { kind: 'settles', id: 'a' }, RangeError],
     ['an empty id', { kind: 'reverses', id: '' }, RangeError],
     ['no kind', { id: 'a' }, TypeError],
     ['no id', { kind: 'reverses' }, TypeError],
@@ -355,7 +355,7 @@ describe('checkCommit', () => {
       },
     );
     expect(checkCommit(sale, counted)).toBe('duplicate');
-    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1]);
+    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
   });
 });
 
@@ -482,10 +482,12 @@ describe('the books', () => {
   it('have no function that edits or deletes, and nothing returned changes them', () => {
     const books = journal();
     expect(Object.keys(books).sort()).toEqual([
+      'available',
       'balance',
       'byId',
       'carried',
       'get',
+      'holds',
       'lastRecorded',
       'post',
       'transactions',

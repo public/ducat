@@ -47,7 +47,7 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
     ("excel", 2878),
     ("finance", 2720),
     ("fixed", 28),
-    ("ledger", 789),
+    ("ledger", 1067),
     ("levies", 1781),
     ("format", 8390),
     ("math", 750),

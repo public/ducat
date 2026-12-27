@@ -5,7 +5,7 @@
     "@ducatjs/money/dev": 0.58,
     "@ducatjs/money/allocate": 1.55,
     "@ducatjs/money/tax": 0.3,
-    "@ducatjs/money/ledger": 8.3,
+    "@ducatjs/money/ledger": 9.9,
     "@ducatjs/money/levies": 9.73,
     "@ducatjs/money/math": 0.56,
     "@ducatjs/money/convert": 5.14,

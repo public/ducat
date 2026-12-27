@@ -2025,6 +2025,26 @@ describe('the example rule named for Japan: yen, rounded once per rate', () => {
     String(gross),
   ];
 
+  // none of them is zero on this invoice, so that each has a sign to lose
+  const everyFigure = (result: Assessment) =>
+    [
+      result.net,
+      result.gross,
+      result.payable,
+      ...result.totals.flatMap((total) => [total.amount, total.base, total.exact]),
+      ...result.lines.flatMap((row) => [
+        row.net,
+        ...row.levies.flatMap((cell) => [cell.amount, cell.base, cell.exact]),
+      ]),
+    ].map(String);
+  // these may be zero, so they are compared as amounts
+  const leftOvers = (result: Assessment) => [
+    result.adjustment,
+    ...result.totals.map((total) => total.residual),
+    ...result.lines.map((row) => row.netResidual),
+    ...result.lines.flatMap((row) => row.levies.map((cell) => cell.residual)),
+  ];
+
   it.each([
     // 3 × 10 and 2 × 9
     ['line', 'trunc', 30, 18, 603],
@@ -2039,8 +2059,14 @@ describe('the example rule named for Japan: yen, rounded once per rate', () => {
       `${reduced} JPY on 240 JPY`,
       `${gross} JPY`,
     ]);
-    // the credit note mirrors it
-    expect(printed(invoice(level, mode, -1))).toEqual([
+    // the credit note mirrors every figure
+    const debit = invoice(level, mode);
+    const credit = invoice(level, mode, -1);
+    expect(everyFigure(credit)).toEqual(everyFigure(debit).map((figure) => `-${figure}`));
+    expect(leftOvers(credit).map(String)).toEqual(
+      leftOvers(debit).map((amount) => String(amount.negate())),
+    );
+    expect(printed(credit)).toEqual([
       `-${standard} JPY on -315 JPY`,
       `-${reduced} JPY on -240 JPY`,
       `-${gross} JPY`,

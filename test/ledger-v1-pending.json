@@ -1,0 +1,170 @@
+[
+  {
+    "version": 1,
+    "id": "pay-1",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "100.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "-100.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "auth-1",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "pending": {
+      "expires": "2026-03-08T09:00:00.000Z"
+    },
+    "legs": [
+      {
+        "account": "liabilities:card",
+        "amount": {
+          "amount": "30.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "-30.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "cap-1",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "follows": {
+      "kind": "captures",
+      "id": "auth-1"
+    },
+    "legs": [
+      {
+        "account": "liabilities:card",
+        "amount": {
+          "amount": "25.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "-25.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "auth-2",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "pending": {},
+    "legs": [
+      {
+        "account": "liabilities:card",
+        "amount": {
+          "amount": "10.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "-10.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "void-2",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "follows": {
+      "kind": "voids",
+      "id": "auth-2"
+    },
+    "legs": []
+  },
+  {
+    "version": 1,
+    "id": "auth-3",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "pending": {
+      "expires": "2026-03-02T00:00:00.000Z"
+    },
+    "legs": [
+      {
+        "account": "liabilities:card",
+        "amount": {
+          "amount": "7.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "-7.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "exp-3",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-02T00:00:00.000Z",
+    "follows": {
+      "kind": "expires",
+      "id": "auth-3"
+    },
+    "legs": []
+  },
+  {
+    "version": 1,
+    "id": "auth-4",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-02T00:00:00.000Z",
+    "pending": {
+      "expires": "2026-03-09T00:00:00.000Z"
+    },
+    "legs": [
+      {
+        "account": "liabilities:card",
+        "amount": {
+          "amount": "5.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "-5.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  }
+]

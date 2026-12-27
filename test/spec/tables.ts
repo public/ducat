@@ -1200,6 +1200,46 @@ function ledgerExact(value: unknown): ExactMoney {
   return exact(fromMinor(BigInt(num), currency, 0)).divide(BigInt(den));
 }
 
+// Money of a row's JSON, at the decimals written or the currency's exponent; other shapes go through
+function ledgerMoney(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const { amount, currency } = value as { amount?: unknown; currency?: unknown };
+  if (typeof amount !== 'string' || typeof currency !== 'string') {
+    return value;
+  }
+  const scale = Math.max(currencyExponent(currency), amount.split('.')[1]?.length ?? 0);
+  return money(amount, currency, { scale });
+}
+
+// a row's chart with each floor's amounts built
+function ledgerChart(value: unknown): Parameters<typeof checkCommit>[2] {
+  if (value === undefined) {
+    return undefined;
+  }
+  return Object.fromEntries(
+    Object.entries(value as Row).map(([name, entry]) => {
+      const { floor } = entry as { floor?: unknown };
+      return [
+        name,
+        Array.isArray(floor) ? { ...(entry as Row), floor: floor.map(ledgerMoney) } : entry,
+      ];
+    }),
+  ) as Parameters<typeof checkCommit>[2];
+}
+
+// what stands before a commit, with each amount built
+function ledgerAvailable(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map((item: unknown) =>
+        typeof item === 'object' && item !== null && 'amount' in item
+          ? { ...item, amount: ledgerMoney(item.amount) }
+          : item,
+      )
+    : value;
+}
+
 // what a row expects or found, with each amount built; other shapes go through as they are
 function ledgerEntries(value: unknown): unknown {
   return Array.isArray(value)
@@ -1279,19 +1319,35 @@ function journalResults(books: Journal, row: Row): Row {
   };
 }
 
+// what is available in each account asked for, and the open holds at each pair of bounds
+function journalStep(books: Journal, row: Row): Row {
+  return {
+    available: (row['availableQueries'] as readonly string[]).map((account) =>
+      ledgerOutcome(() => books.available(account).values().map(specMoney)),
+    ),
+    holds: (row['holdsQueries'] as readonly Row[]).map((at) =>
+      ledgerOutcome(() => books.holds(at).map((entry) => entry.id)),
+    ),
+  };
+}
+
 function checkJournal(row: Row): string[] {
-  const chart = row['chart'] as Parameters<typeof journal>[0] extends infer O
-    ? O extends { chart?: infer C }
-      ? C
-      : never
-    : never;
-  const books = journal({ chart });
+  const chart = ledgerChart(row['chart']);
+  const history = (row['history'] as readonly unknown[] | undefined)?.map((json) =>
+    transactionFromJSON(json),
+  );
+  const books = journal({ ...(chart && { chart }), ...(history && { history }) });
   const returned: (string | null)[] = [];
+  const steps: Row[] = [];
+  const stepped = row['steps'] !== undefined;
   const expects = (row['expects'] ?? []) as readonly unknown[];
   const outcomes = (row['post'] as readonly unknown[]).map((json, index) => {
     const posted = ledgerOutcome(() =>
       books.post(transactionFromJSON(json), ledgerExpect(expects[index])),
     );
+    if (stepped) {
+      steps.push(journalStep(books, row));
+    }
     if ('error' in posted) {
       returned.push(null);
       return posted.error;
@@ -1303,11 +1359,22 @@ function checkJournal(row: Row): string[] {
     }
     return posted.duplicate ? 'duplicate' : 'stored';
   });
-  const replayed = journal({ chart, history: books.transactions() });
-  const expected: Row = { ...row, found: row['stored'] };
+  const replayed = journal({ ...(chart && { chart }), history: books.transactions() });
+  const expected: Row = {
+    ...row,
+    found: row['stored'],
+    // a replay ends where the journal did
+    last: (row['steps'] as readonly Row[] | undefined)?.at(-1),
+  };
   const results: [string, Row][] = [
-    ['', { outcomes, returned, ...journalResults(books, row) }],
-    ['replayed: ', journalResults(replayed, row)],
+    ['', { outcomes, returned, ...(stepped ? { steps } : {}), ...journalResults(books, row) }],
+    [
+      'replayed: ',
+      {
+        ...(stepped ? { last: journalStep(replayed, row) } : {}),
+        ...journalResults(replayed, row),
+      },
+    ],
   ];
   return results.flatMap(([prefix, result]) =>
     Object.entries(result)
@@ -1321,7 +1388,7 @@ function checkJournal(row: Row): string[] {
 
 // the found transactions of a row are JSON, which is how a store holds them
 function checkCommitRow(row: Row): string[] {
-  const { lastRecorded, carried, supports, ...stored } = row['found'] as Row;
+  const { lastRecorded, carried, supports, available, ...stored } = row['found'] as Row;
   const decided = ledgerOutcome(() => {
     const found = Object.fromEntries(
       Object.entries(stored).map(([name, json]) => [name, transactionFromJSON(json)]),
@@ -1333,8 +1400,9 @@ function checkCommitRow(row: Row): string[] {
         ...(lastRecorded === undefined ? {} : { lastRecorded: lastRecorded as string }),
         ...(carried === undefined ? {} : { carried: ledgerEntries(carried) as Carried[] }),
         ...(supports === undefined ? {} : { supports: supports as ('residuals' | 'rates')[] }),
+        ...(available === undefined ? {} : { available: ledgerAvailable(available) as never }),
       },
-      row['chart'] as Parameters<typeof checkCommit>[2],
+      ledgerChart(row['chart']),
       ledgerExpect(row['expect']),
     );
   });

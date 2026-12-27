@@ -49,7 +49,7 @@ export interface Carried {
 /** The fields of a settlement: those of its transaction, and what is settled. */
 export interface SettlementFields extends Omit<
   TransactionFields,
-  'follows' | 'residuals' | 'rates'
+  'follows' | 'pending' | 'residuals' | 'rates'
 > {
   readonly on: string;
   readonly account: string;
@@ -58,7 +58,10 @@ export interface SettlementFields extends Omit<
 }
 
 /** The fields of an exchange: those of its transaction, and what is converted. */
-export interface ExchangeFields extends Omit<TransactionFields, 'follows' | 'residuals' | 'rates'> {
+export interface ExchangeFields extends Omit<
+  TransactionFields,
+  'follows' | 'pending' | 'residuals' | 'rates'
+> {
   /** The account that gives, for a positive `amount`. */
   readonly from: string;
   /** The account that receives. It may be `from`. */
@@ -88,8 +91,20 @@ export interface TransactionFields {
   readonly recorded?: string;
   /** Idempotency key: a journal holds one transaction for each. Without one, the id is the key. */
   readonly key?: string;
-  /** What this transaction does to a stored one, named by its id. `reversal` writes it. */
-  readonly follows?: { readonly kind: 'reverses'; readonly id: string };
+  /**
+   * What this transaction does to a stored one, named by its id: reverses it (`reversal` writes
+   * that), or captures, voids or expires a hold.
+   */
+  readonly follows?: {
+    readonly kind: 'reverses' | 'captures' | 'voids' | 'expires';
+    readonly id: string;
+  };
+  /**
+   * Marks a hold, which is stored and not posted: it keeps what its legs lower from being available
+   * until a capture, void or expiry of it is stored. It keeps reserving after it `expires`, until
+   * the caller posts one: ducat reads no clock.
+   */
+  readonly pending?: { readonly expires?: string };
   readonly description?: string;
   readonly metadata?: Readonly<Record<string, string>>;
   /** Notes of what rounding left out. An empty list is left out. */
@@ -140,12 +155,19 @@ type Values = Readonly<Record<string, unknown>>;
 const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
 const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
 const EXCHANGE = [...REVERSAL, 'from', 'to', 'trading', 'account', 'amount', 'rate', 'rounding'];
-const FIELDS = [...REVERSAL, 'follows', 'residuals', 'rates'];
+const FIELDS = [...REVERSAL, 'follows', 'pending', 'residuals', 'rates'];
 const TRANSACTION = [...FIELDS, 'legs'];
 const LEG = ['account', 'amount'];
 const NOTE = ['account', 'on', 'amount'];
-// what a store can list in found.supports, each named as the field it keeps
-const FEATURES = ['residuals', 'rates'] as const;
+// what a store can list in found.supports
+const FEATURES = ['residuals', 'rates', 'pending', 'floors'] as const;
+// what `follows` can do, each with what a message calls it
+const KINDS = {
+  reverses: 'a reversal',
+  captures: 'a capture',
+  voids: 'a void',
+  expires: 'an expiry',
+};
 const RATE = [
   'from',
   'to',
@@ -369,27 +391,61 @@ function followsCopy(value: unknown): NonNullable<Transaction['follows']> {
   const { kind, id } = fields(value, 'follows', ['kind', 'id']);
   const given = string(kind, 'follows.kind');
   const target = string(id, 'follows.id');
-  if (given !== 'reverses') {
+  if (!Object.hasOwn(KINDS, given)) {
     throw new RangeError(`Unknown follows.kind ${JSON.stringify(given)}`);
   }
   if (target === '') {
     throw new RangeError('follows.id is empty');
   }
-  return Object.freeze({ kind: given, id: target });
+  return Object.freeze({ kind: given as keyof typeof KINDS, id: target });
+}
+
+/** Whether `entry` voids or expires a hold: it has nothing but its header. */
+function releases({ follows }: Transaction): boolean {
+  return follows?.kind === 'voids' || follows?.kind === 'expires';
+}
+
+function pendingCopy(value: unknown): NonNullable<Transaction['pending']> {
+  // plain, or a Date or a Map would make a hold that never expires
+  const { expires } = fields(plain(value, 'pending'), 'pending', ['expires']);
+  return Object.freeze(
+    expires === undefined ? {} : { expires: instant(expires, 'pending.expires') },
+  );
+}
+
+/** A number of units at a scale: a sum of amounts of one currency. */
+interface Sum {
+  readonly units: bigint;
+  readonly scale: number;
+}
+
+const NOTHING: Sum = { units: 0n, scale: 0 };
+
+/** `units` at `scale`, at the larger one. */
+function rescaled({ units, scale: from }: Sum, scale: number): bigint {
+  return units * 10n ** BigInt(scale - from);
+}
+
+function plus(left: Sum, right: Sum): Sum {
+  const scale = Math.max(left.scale, right.scale);
+  return { units: rescaled(left, scale) + rescaled(right, scale), scale };
+}
+
+function less(left: Sum, right: Sum): boolean {
+  const scale = Math.max(left.scale, right.scale);
+  return rescaled(left, scale) < rescaled(right, scale);
+}
+
+/** An amount as a sum, times `sign`. */
+function sumOf(amount: Money, sign = 1n): Sum {
+  return { units: sign * toScaledUnits(amount), scale: amount.scale };
 }
 
 /** Throws unless every currency sums to zero, legs of different scales summed exactly. */
 function checkBalance(legs: readonly Leg[]): void {
-  const sums = new Map<string, { units: bigint; scale: number }>();
+  const sums = new Map<string, Sum>();
   for (const { amount } of legs) {
-    const sum = sums.get(amount.currency) ?? { units: 0n, scale: 0 };
-    const scale = Math.max(sum.scale, amount.scale);
-    sums.set(amount.currency, {
-      units:
-        sum.units * 10n ** BigInt(scale - sum.scale) +
-        toScaledUnits(amount) * 10n ** BigInt(scale - amount.scale),
-      scale,
-    });
+    sums.set(amount.currency, plus(sums.get(amount.currency) ?? NOTHING, sumOf(amount)));
   }
   const imbalances: Money[] = [];
   for (const [currency, { units, scale }] of sums) {
@@ -487,7 +543,7 @@ function rateCopy(value: unknown, depth: number): RateJSON {
 
 /** The fields of a transaction without its legs and notes, checked. */
 function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates'> {
-  const { id, effective, recorded, key, follows, description, metadata } = source;
+  const { id, effective, recorded, key, follows, description, metadata, pending } = source;
   const result: {
     -readonly [K in keyof Omit<Transaction, 'legs' | 'residuals' | 'rates'>]: Transaction[K];
   } = { id: string(id, 'id'), effective: day(effective, 'effective') };
@@ -505,6 +561,14 @@ function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates
   }
   if (follows !== undefined) {
     result.follows = followsCopy(follows);
+  }
+  if (pending !== undefined) {
+    result.pending = pendingCopy(pending);
+    const { expires } = result.pending;
+    // both are toISOString's form, which sorts as time does
+    if (expires !== undefined && result.recorded !== undefined && expires <= result.recorded) {
+      throw new RangeError('A hold must expire after it is recorded');
+    }
   }
   if (description !== undefined && string(description, 'description') !== '') {
     result.description = description as string;
@@ -535,8 +599,18 @@ function check(value: unknown): Transaction {
   if (used.length > 0 && head.follows?.kind === 'reverses') {
     throw new RangeError('A reversal has no rates');
   }
-  if (lines.length === 0 && notes.length === 0) {
-    throw new RangeError('A transaction needs a leg or a residual');
+  const kind = head.follows?.kind;
+  if (head.pending && (head.follows || notes.length > 0)) {
+    throw new RangeError('A hold follows nothing and has no residuals');
+  }
+  if (releases(head as Transaction)) {
+    if (lines.length > 0 || notes.length > 0 || used.length > 0) {
+      throw new RangeError('A void or expiry has no legs, residuals or rates');
+    }
+  } else if (lines.length === 0 && (notes.length === 0 || kind === 'captures')) {
+    throw new RangeError(
+      kind === 'captures' ? 'A capture needs a leg' : 'A transaction needs a leg or a residual',
+    );
   }
   checkBalance(lines);
   return Object.freeze({
@@ -567,12 +641,10 @@ export function credit(account: string, amount: Money): Leg {
  * zero. The result is a copy, frozen at every depth.
  */
 export function transaction(legs: readonly Leg[], about: TransactionFields): Transaction {
-  const { id, effective, recorded, key, follows, description, metadata, residuals, rates } = fields(
-    about,
-    'the fields',
-    FIELDS,
-  );
-  const given = { id, effective, recorded, key, follows, description, metadata };
+  const source = fields(about, 'the fields', FIELDS);
+  const { id, effective, recorded, key, follows, description, metadata } = source;
+  const { pending, residuals, rates } = source;
+  const given = { id, effective, recorded, key, follows, description, metadata, pending };
   return check({ ...given, residuals, rates, legs });
 }
 
@@ -584,9 +656,12 @@ export function transaction(legs: readonly Leg[], about: TransactionFields): Tra
  */
 export function reversal(
   entry: Transaction,
-  about: Omit<TransactionFields, 'follows' | 'residuals' | 'rates'>,
+  about: Omit<TransactionFields, 'follows' | 'pending' | 'residuals' | 'rates'>,
 ): Transaction {
   const target = check(entry);
+  if (target.pending !== undefined || releases(target)) {
+    throw new RangeError("A hold, void or expiry can't be reversed");
+  }
   const { id, effective, recorded, key, description, metadata } = fields(
     about,
     'the fields',
@@ -700,11 +775,12 @@ export function exchange(about: ExchangeFields): Transaction {
 
 /** The JSON form of a transaction, which is checked first. */
 export function transactionToJSON(entry: Transaction): TransactionJSON {
-  const { legs, residuals, rates, follows, metadata, ...rest } = check(entry);
+  const { legs, residuals, rates, follows, pending, metadata, ...rest } = check(entry);
   return {
     version: 1,
     ...rest,
     ...(follows === undefined ? {} : { follows: { ...follows } }),
+    ...(pending === undefined ? {} : { pending: { ...pending } }),
     ...(metadata === undefined ? {} : { metadata: { ...metadata } }),
     legs: legs.map(({ account, amount }) => ({ account, amount: amount.toJSON() })),
     ...(residuals === undefined
@@ -754,9 +830,11 @@ export function transactionFromJSON(json: unknown): Transaction {
   if (version !== 1) {
     throw new RangeError(`Unknown version ${version} of a transaction's JSON`);
   }
-  const { id, effective, recorded, key, follows, description, metadata, legs, residuals, rates } =
-    fields(parsed, 'the JSON', JSON_TRANSACTION);
+  const source = fields(parsed, 'the JSON', JSON_TRANSACTION);
+  const { id, effective, recorded, key, follows, description, metadata } = source;
+  const { pending, legs, residuals, rates } = source;
   return check({
+    pending,
     rates,
     id,
     effective,
@@ -817,13 +895,24 @@ export interface Journal {
    * and not the ones under them.
    */
   carried(on: string, account: string, currency: string): ExactMoney;
+  /**
+   * The balance less the legs of open holds that lower it, those against the normal side of
+   * `account`, each in full: what a capture may still take. A hold that has expired counts until
+   * its expiry or void is posted.
+   */
+  available(account: string): MoneyBag;
+  /**
+   * The holds with no capture, void or expiry, in the order stored, expired ones included. With
+   * `at`, as the books stood.
+   */
+  holds(at?: Bounds): readonly Transaction[];
   /** By effective key: `key`, or the id of a transaction without one. */
   get(key: string): Transaction | undefined;
   byId(id: string): Transaction | undefined;
-  /** In the order stored. */
+  /** In the order stored, holds, voids and expiries among them. */
   transactions(): readonly Transaction[];
   lastRecorded(): string | undefined;
-  /** In the normal sign of `account`, with everything under it. */
+  /** In the normal sign of `account`, with everything under it. Holds are left out. */
   balance(account: string, at?: Bounds): MoneyBag;
   trialBalance(at?: Bounds): TrialBalance;
 }
@@ -843,11 +932,8 @@ export interface LedgerStore {
 /** Thrown when a journal or `checkCommit` refuses a transaction because of what is stored. */
 export class LedgerConflictError extends Error {
   override name = 'LedgerConflictError';
-  readonly reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried';
-  constructor(
-    reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried',
-    message: string,
-  ) {
+  readonly reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried' | 'floor';
+  constructor(reason: LedgerConflictError['reason'], message: string) {
     super(message);
     this.reason = reason;
   }
@@ -862,39 +948,65 @@ const DEFAULT_CHART: readonly (readonly [string, AccountType])[] = [
 ];
 const ACCOUNT_TYPES: readonly string[] = DEFAULT_CHART.map(([, type]) => type);
 
+/** What a chart gives the accounts under a prefix; at least one of the two. */
+export interface ChartEntry {
+  readonly type?: AccountType;
+  /**
+   * The least that may be available in each account, in its normal sign; a currency not listed is
+   * floored at zero. A negative figure allows an overdraft.
+   */
+  readonly floor?: readonly Money[];
+}
+
+type Floor = ReadonlyMap<string, Money>;
+
 /**
  * The chart as a tree of segments, so that looking an account up takes time in proportion to its
  * name: cutting and hashing each of its prefixes would be quadratic in the segments.
  */
 interface ChartNode {
-  type?: AccountType;
+  readonly has: { type?: AccountType; floor?: Floor };
   readonly under: Map<string, ChartNode>;
 }
 
-/** Sets the type of the prefix `name`. */
-function setType(root: ChartNode, name: string, type: AccountType): void {
+interface Chart {
+  readonly root: ChartNode;
+  /** Whether any entry has a floor. */
+  readonly floored: boolean;
+}
+
+/** The node of the prefix `name`, made if it isn't there. */
+function nodeOf(root: ChartNode, name: string): ChartNode {
   let node = root;
   for (const segment of name.split(':')) {
     let next = node.under.get(segment);
     if (next === undefined) {
-      next = { under: new Map() };
+      next = { has: {}, under: new Map() };
       node.under.set(segment, next);
     }
     node = next;
   }
-  node.type = type;
+  return node;
 }
 
-/** The types by prefix: the default ones, with the caller's added or in their place. */
-function chartTypes(chart: unknown): ChartNode {
-  const root: ChartNode = { under: new Map() };
+/** A frozen copy of a floor, one amount for a currency. */
+function floorCopy(value: unknown, what: string): Floor {
+  const amounts = list(value, what).map(amountCopy);
+  const floor = new Map(amounts.map((amount) => [amount.currency, amount]));
+  if (floor.size !== amounts.length) {
+    throw new RangeError(`${what} has a currency twice`);
+  }
+  return floor;
+}
+
+/** The default prefixes with the caller's added, each property in the place of theirs. */
+function chartTree(chart: unknown): Chart {
+  const root: ChartNode = { has: {}, under: new Map() };
+  let floored = false;
   for (const [name, type] of DEFAULT_CHART) {
-    setType(root, name, type);
+    nodeOf(root, name).has.type = type;
   }
-  if (chart === undefined) {
-    return root;
-  }
-  const source = plain(chart, 'chart');
+  const source = chart === undefined ? {} : plain(chart, 'chart');
   for (const name of Object.keys(source)) {
     const entry = source[name];
     if (entry === undefined) {
@@ -902,29 +1014,95 @@ function chartTypes(chart: unknown): ChartNode {
     }
     accountName(name);
     const what = `chart entry ${JSON.stringify(name)}`;
-    const { type } = fields(entry, what, ['type']);
-    const given = string(type, `the type of ${what}`);
-    if (!ACCOUNT_TYPES.includes(given)) {
-      throw new RangeError(`Unknown account type ${JSON.stringify(given)} of ${what}`);
+    const { type, floor } = fields(entry, what, ['type', 'floor']);
+    if (type === undefined && floor === undefined) {
+      throw new TypeError(`${what} needs a type or a floor`);
     }
-    setType(root, name, given as AccountType);
+    const node = nodeOf(root, name);
+    if (type !== undefined) {
+      const given = string(type, `the type of ${what}`);
+      if (!ACCOUNT_TYPES.includes(given)) {
+        throw new RangeError(`Unknown account type ${JSON.stringify(given)} of ${what}`);
+      }
+      node.has.type = given as AccountType;
+    }
+    if (floor !== undefined) {
+      node.has.floor = floorCopy(floor, `the floor of ${what}`);
+      floored = true;
+    }
   }
-  return root;
+  return { root, floored };
 }
 
-/** The type of the longest prefix of whole segments that has one. */
-function typeOf(chart: ChartNode, account: string): AccountType | undefined {
-  let node = chart;
-  let type: AccountType | undefined;
+/** For each property, what the longest prefix of whole segments that has it gives. */
+function lookUp({ root }: Chart, account: string): ChartNode['has'] {
+  let node = root;
+  const found: ChartNode['has'] = {};
   for (const segment of account.split(':')) {
     const next = node.under.get(segment);
     if (next === undefined) {
       break;
     }
     node = next;
-    type = node.type ?? type;
+    Object.assign(found, node.has);
   }
-  return type;
+  return found;
+}
+
+/** 1 for a debit-normal type, -1 for a credit-normal one. */
+function signOf(type: AccountType): bigint {
+  return type === 'asset' || type === 'expense' ? 1n : -1n;
+}
+
+/** Whether a leg is against the normal side of `type`. */
+function lowers(type: AccountType, { amount }: Leg): boolean {
+  return signOf(type) * toScaledUnits(amount) < 0n;
+}
+
+/** What one account has of one currency. */
+interface Share {
+  readonly account: string;
+  readonly currency: string;
+  /** In the account's normal sign. */
+  readonly sum: Sum;
+  readonly floor: Floor;
+}
+
+/**
+ * What `entry` adds to what is available in each account that has a floor, by its exact name: its
+ * net there, or, for a hold, its lowering legs alone.
+ */
+function shares(chart: Chart, entry: Transaction): Map<string, Share> {
+  const found = new Map<string, Share>();
+  if (!chart.floored) {
+    return found;
+  }
+  for (const line of entry.legs) {
+    const { account, amount } = line;
+    const { type, floor } = lookUp(chart, account);
+    if (
+      type === undefined ||
+      floor === undefined ||
+      (entry.pending !== undefined && !lowers(type, line))
+    ) {
+      continue;
+    }
+    const { currency } = amount;
+    const key = JSON.stringify([account, currency]);
+    const sum = plus(found.get(key)?.sum ?? NOTHING, sumOf(amount, signOf(type)));
+    found.set(key, { account, currency, sum, floor });
+  }
+  return found;
+}
+
+/**
+ * The shares that lower what is available, which floors are asked about: none for what follows
+ * another transaction, which corrects or completes what was already asked about.
+ */
+function taken(chart: Chart, entry: Transaction): [string, Share][] {
+  return entry.follows === undefined
+    ? Array.from(shares(chart, entry)).filter(([, { sum }]) => sum.units < 0n)
+    : [];
 }
 
 /** The key a transaction is stored under. */
@@ -940,6 +1118,9 @@ function sameContent(stored: Transaction, given: Transaction): boolean {
   return (
     stored.effective === given.effective &&
     stored.follows?.id === given.follows?.id &&
+    stored.follows?.kind === given.follows?.kind &&
+    (stored.pending === undefined) === (given.pending === undefined) &&
+    stored.pending?.expires === given.pending?.expires &&
     stored.description === given.description &&
     names.length === Object.keys(after).length &&
     names.every((name) => Object.hasOwn(after, name) && after[name] === before[name]) &&
@@ -986,26 +1167,67 @@ interface Found {
   readonly lastRecorded?: string | undefined;
 }
 
-/** Throws unless `given`, which `follows` something, reverses what was found for it. */
+/** Whether, for each account, currency and side, `capture` takes no more than `hold` has. */
+function within(capture: Transaction, hold: Transaction): boolean {
+  const totals = ({ legs }: Transaction) => {
+    const sums = new Map<string, Sum>();
+    for (const { account, amount } of legs) {
+      const owed = toScaledUnits(amount) > 0n;
+      const key = JSON.stringify([account, amount.currency, owed]);
+      sums.set(key, plus(sums.get(key) ?? NOTHING, sumOf(amount, owed ? 1n : -1n)));
+    }
+    return sums;
+  };
+  const held = totals(hold);
+  return Array.from(totals(capture)).every(([key, sum]) => !less(held.get(key) ?? NOTHING, sum));
+}
+
+/** Why `given` doesn't reverse `target`, or resolve it as a hold. */
+function objection(given: Transaction, target: Transaction, named: string): string | undefined {
+  const { kind } = given.follows!;
+  if (kind === 'reverses') {
+    const reversed =
+      given.legs.length === target.legs.length &&
+      given.legs.every((line, index) => {
+        const other = target.legs[index]!;
+        return line.account === other.account && equals(line.amount, negate(other.amount));
+      });
+    if (!reversed) {
+      return `The legs are not those of ${named} reversed`;
+    }
+    return sameNotes(target.residuals, given.residuals, (amount) => amount.negate())
+      ? undefined
+      : `The residuals are not those of ${named} reversed`;
+  }
+  const { expires } = target.pending!;
+  const late = expires !== undefined && given.recorded! >= expires;
+  if (kind === 'captures' && !within(given, target)) {
+    return `The capture takes more than ${named} holds`;
+  }
+  if (kind === 'captures' && late) {
+    return `${named} expired at ${expires}`;
+  }
+  return kind === 'expires' && !late ? `${named} doesn't expire by ${given.recorded}` : undefined;
+}
+
+/** Throws unless `given`, which `follows` something, may do to what was found what it says. */
 function checkFollows(given: Transaction, { target, targetFollowedBy }: Found): void {
-  const named = JSON.stringify(given.follows!.id);
+  const { kind, id } = given.follows!;
+  const named = JSON.stringify(id);
+  const reverses = kind === 'reverses';
   let why: string | undefined;
   if (target === undefined) {
     why = `No transaction ${named} is stored`;
+  } else if (reverses ? target.pending !== undefined || releases(target) : !target.pending) {
+    why = reverses
+      ? `A hold, void or expiry can't be reversed: ${named}`
+      : `Transaction ${named} is not a hold`;
   } else if (targetFollowedBy !== undefined) {
-    why = `Transaction ${named} is already reversed`;
+    why = `Transaction ${named} already has ${KINDS[targetFollowedBy.follows!.kind]}`;
   } else if (given.effective < target.effective) {
-    why = `A reversal of ${named} can't be effective before ${target.effective}`;
-  } else if (
-    given.legs.length !== target.legs.length ||
-    !given.legs.every((line, index) => {
-      const other = target.legs[index]!;
-      return line.account === other.account && equals(line.amount, negate(other.amount));
-    })
-  ) {
-    why = `The legs are not those of ${named} reversed`;
-  } else if (!sameNotes(target.residuals, given.residuals, (amount) => amount.negate())) {
-    why = `The residuals are not those of ${named} reversed`;
+    why = `Transaction ${named} can't have ${KINDS[kind]} effective before ${target.effective}`;
+  } else {
+    why = objection(given, target, named);
   }
   if (why !== undefined) {
     throw new LedgerConflictError('follows', why);
@@ -1014,14 +1236,16 @@ function checkFollows(given: Transaction, { target, targetFollowedBy }: Found): 
 
 /**
  * What a commit of the checked `given` does: the rules `journal()` and `checkCommit` share.
- * `carried` says what is stored for the pair and currency of an expectation.
+ * `carried` says what is stored for the pair and currency of an expectation, and `standing` what is
+ * available in a share's account, in its normal sign; without it, as in a replay, no floor is asked.
  */
 function decide(
-  chart: ChartNode,
+  chart: Chart,
   given: Transaction,
   found: Found,
   expected: readonly Carried[],
   carried: (of: Carried) => ExactMoney,
+  standing: ((key: string, of: Share) => Sum) | undefined,
 ): 'write' | 'duplicate' {
   const { byKey, byId, lastRecorded } = found;
   // idempotency first, so that a retry is never refused for what its first attempt did
@@ -1049,7 +1273,7 @@ function decide(
     accounts.push(on, account);
   }
   for (const account of accounts) {
-    if (typeOf(chart, account) === undefined) {
+    if (lookUp(chart, account).type === undefined) {
       throw new LedgerConflictError('account', `No prefix of the chart types ${account}`);
     }
   }
@@ -1065,6 +1289,20 @@ function decide(
       );
     }
   }
+  if (standing !== undefined) {
+    for (const [key, share] of taken(chart, given)) {
+      const { account, currency, sum, floor } = share;
+      const left = plus(standing(key, share), sum);
+      const least = floor.get(currency) ?? fromMinor(0, currency);
+      if (less(left, sumOf(least))) {
+        const would = fromMinor(left.units, currency, left.scale);
+        throw new LedgerConflictError(
+          'floor',
+          `${account} would have ${would} available, below its floor of ${least}`,
+        );
+      }
+    }
+  }
   return 'write';
 }
 
@@ -1074,15 +1312,26 @@ function decide(
  * is read once.
  */
 function foundCopy(
+  chart: Chart,
   given: Transaction,
   value: unknown,
   expected: readonly Carried[],
-): Found & { readonly carried: ReadonlyMap<string, ExactMoney> } {
-  const { byKey, byId, target, targetFollowedBy, lastRecorded, carried, supports } = fields(
-    value,
-    'found',
-    ['byKey', 'byId', 'target', 'targetFollowedBy', 'lastRecorded', 'carried', 'supports'],
-  );
+): Found & {
+  readonly carried: ReadonlyMap<string, ExactMoney>;
+  readonly available: ReadonlyMap<string, Sum>;
+} {
+  const source = fields(value, 'found', [
+    'byKey',
+    'byId',
+    'target',
+    'targetFollowedBy',
+    'lastRecorded',
+    'carried',
+    'supports',
+    'available',
+  ]);
+  const { byKey, byId, target, targetFollowedBy, lastRecorded, carried, supports } = source;
+  const { available } = source;
   const features =
     supports === undefined
       ? []
@@ -1107,17 +1356,24 @@ function foundCopy(
         one.amount,
       ]),
     ),
+    available: new Map<string, Sum>(),
   };
   const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
     (entry) => entry !== undefined,
   );
+  const entries = [given, ...held];
+  const needs = {
+    residuals: expected.length > 0 || entries.some((entry) => entry.residuals !== undefined),
+    rates: entries.some((entry) => entry.rates !== undefined),
+    pending: entries.some(
+      ({ pending, follows }) =>
+        pending !== undefined || (follows !== undefined && follows.kind !== 'reverses'),
+    ),
+    floors: chart.floored,
+  };
   // a store that does not list a feature would drop what it names, or check no expectation
   for (const feature of FEATURES) {
-    if (
-      !features.includes(feature) &&
-      ((feature === 'residuals' && expected.length > 0) ||
-        [given, ...held].some((entry) => entry[feature] !== undefined))
-    ) {
+    if (needs[feature] && !features.includes(feature)) {
       throw new RangeError(
         `The store does not support '${feature}': list it in found.supports once it does`,
       );
@@ -1126,6 +1382,25 @@ function foundCopy(
   const refuse = (what: string): never => {
     throw new RangeError(`found ${what}`);
   };
+  // by exact account and currency, one for each at most, and only for those of the legs
+  const pairs = new Set(
+    given.legs.map(({ account, amount }) => JSON.stringify([account, amount.currency])),
+  );
+  for (const item of available === undefined ? [] : list(available, 'found.available')) {
+    const { account, amount } = fields(item, 'an entry of found.available', LEG);
+    const name = accountName(account);
+    const stands = amountCopy(amount);
+    const key = JSON.stringify([name, stands.currency]);
+    if (!pairs.delete(key)) {
+      refuse(`available has ${name} in ${stands.currency} twice, or for no leg`);
+    }
+    found.available.set(key, sumOf(stands));
+  }
+  for (const [key, { account, currency }] of taken(chart, given)) {
+    if (!found.available.has(key)) {
+      refuse(`available lacks ${account} in ${currency}`);
+    }
+  }
   const named = given.follows?.id;
   if (found.byKey !== undefined && keyOf(found.byKey) !== keyOf(given)) {
     refuse('has a byKey with another key');
@@ -1187,7 +1462,9 @@ function foundCopy(
  *
  * A store that keeps residuals says so with `supports: ['residuals']`, loads into `carried` what is
  * stored for each pair and currency of `expect`, and passes `expect` on. One that keeps the rates
- * lists 'rates'.
+ * lists 'rates', and one that keeps `pending` and lets one transaction follow a hold lists
+ * 'pending'. For a chart with floors it lists 'floors' and loads into `available` what stands, by
+ * exact account name, in each account and currency whose available `entry` lowers.
  */
 export function checkCommit(
   entry: Transaction,
@@ -1198,16 +1475,27 @@ export function checkCommit(
     readonly targetFollowedBy?: Transaction | undefined;
     readonly lastRecorded?: string | undefined;
     readonly carried?: readonly Carried[] | undefined;
-    readonly supports?: readonly ('residuals' | 'rates')[] | undefined;
+    readonly supports?: readonly ('residuals' | 'rates' | 'pending' | 'floors')[] | undefined;
+    /** By exact account name, in its normal sign, as it stands before `entry`. */
+    readonly available?:
+      | readonly { readonly account: string; readonly amount: Money }[]
+      | undefined;
   },
-  chart?: Readonly<Record<string, { readonly type: AccountType }>>,
+  chart?: Readonly<Record<string, ChartEntry>>,
   expect?: Expectations,
 ): 'write' | 'duplicate' {
-  const types = chartTypes(chart);
+  const tree = chartTree(chart);
   const given = check(entry);
   const expected = expectedCarried(expect);
-  const held = foundCopy(given, found, expected);
-  return decide(types, given, held, expected, (one) => held.carried.get(pairKey(one))!);
+  const held = foundCopy(tree, given, found, expected);
+  return decide(
+    tree,
+    given,
+    held,
+    expected,
+    (one) => held.carried.get(pairKey(one))!,
+    (key) => held.available.get(key)!,
+  );
 }
 
 /**
@@ -1253,22 +1541,35 @@ function carriedSum(sums: Sums, one: Carried): ExactMoney {
  * assets, liabilities, equity, income and expenses.
  */
 export function journal(options?: {
-  readonly chart?: Readonly<Record<string, { readonly type: AccountType }>>;
+  readonly chart?: Readonly<Record<string, ChartEntry>>;
   readonly history?: readonly Transaction[];
 }): Journal {
   const { chart, history } =
     options === undefined ? {} : fields(options, 'the options', ['chart', 'history']);
-  const types = chartTypes(chart);
+  const tree = chartTree(chart);
   const stored: Transaction[] = [];
   const ids = new Map<string, Transaction>();
   const keys = new Map<string, Transaction>();
   // by the id followed, so that posting a reversal does not search the history
   const followers = new Map<string, Transaction>();
   const carriedSums: Sums = new Map();
+  // by id, in the order stored
+  const open = new Map<string, Transaction>();
+  // what is available in each account with a floor, in its normal sign, kept as entries are stored
+  const standing = new Map<string, Sum>();
 
-  function post(
+  /** Adds what `entry` adds to `standing`, or takes it off. */
+  function count(entry: Transaction, times: 1n | -1n): void {
+    for (const [key, { sum }] of shares(tree, entry)) {
+      const added = { units: times * sum.units, scale: sum.scale };
+      standing.set(key, plus(standing.get(key) ?? NOTHING, added));
+    }
+  }
+
+  function store(
     entry: Transaction,
-    expect?: Expectations,
+    expect: Expectations | undefined,
+    replay: boolean,
   ): { transaction: Transaction; duplicate: boolean } {
     const given = check(entry);
     const expected = expectedCarried(expect);
@@ -1281,9 +1582,15 @@ export function journal(options?: {
       targetFollowedBy: named === undefined ? undefined : followers.get(named),
       lastRecorded: stored.at(-1)?.recorded,
     };
-    if (
-      decide(types, given, found, expected, (one) => carriedSum(carriedSums, one)) === 'duplicate'
-    ) {
+    const decided = decide(
+      tree,
+      given,
+      found,
+      expected,
+      (one) => carriedSum(carriedSums, one),
+      replay ? undefined : (key) => standing.get(key) ?? NOTHING,
+    );
+    if (decided === 'duplicate') {
       return { transaction: byKey!, duplicate: true };
     }
     stored.push(given);
@@ -1292,24 +1599,38 @@ export function journal(options?: {
     if (named !== undefined) {
       followers.set(named, given);
     }
+    count(given, 1n);
+    if (given.pending !== undefined) {
+      open.set(given.id, given);
+    } else if (named !== undefined && given.follows!.kind !== 'reverses') {
+      count(found.target!, -1n);
+      open.delete(named);
+    }
     for (const note of given.residuals ?? []) {
       addNote(carriedSums, note);
     }
     return { transaction: given, duplicate: false };
   }
 
-  /** The legs of the transactions within the bounds, in the order stored. */
-  function legsAt(at: unknown): Leg[] {
+  /** Which transactions the bounds include; `undefined` if there is none. */
+  function boundsOf(bounds: unknown): ((entry: Transaction) => boolean) | undefined {
     const { effective, recorded } =
-      at === undefined ? {} : fields(at, 'at', ['effective', 'recorded']);
+      bounds === undefined ? {} : fields(bounds, 'at', ['effective', 'recorded']);
     const upTo = effective === undefined ? undefined : day(effective, 'at.effective');
     const known = recorded === undefined ? undefined : instant(recorded, 'at.recorded');
+    return upTo === undefined && known === undefined
+      ? undefined
+      : (entry) =>
+          (upTo === undefined || entry.effective <= upTo) &&
+          (known === undefined || entry.recorded! <= known);
+  }
+
+  /** The posted legs within the bounds, in the order stored. */
+  function legsAt(bounds: unknown): Leg[] {
+    const included = boundsOf(bounds);
     const legs: Leg[] = [];
     for (const entry of stored) {
-      if (
-        (upTo === undefined || entry.effective <= upTo) &&
-        (known === undefined || entry.recorded! <= known)
-      ) {
+      if (entry.pending === undefined && (included === undefined || included(entry))) {
         for (const line of entry.legs) {
           legs.push(line);
         }
@@ -1318,18 +1639,24 @@ export function journal(options?: {
     return legs;
   }
 
-  function balance(account: string, at?: Bounds): MoneyBag {
-    const type = typeOf(types, accountName(account));
+  /** The type of an account asked for. */
+  function typed(account: unknown): AccountType {
+    const { type } = lookUp(tree, accountName(account));
     if (type === undefined) {
-      throw new RangeError(`No prefix of the chart types ${account}`);
+      throw new RangeError(`No prefix of the chart types ${account as string}`);
     }
+    return type;
+  }
+
+  /** The legs on `account` and under it, summed in the normal sign of `type`. */
+  function summed(account: string, type: AccountType, legs: readonly Leg[]): MoneyBag {
     const under = `${account}:`;
     const sums = sumByCurrency(
-      legsAt(at)
+      legs
         .filter((line) => line.account === account || line.account.startsWith(under))
         .map((line) => line.amount),
     );
-    if (type !== 'asset' && type !== 'expense') {
+    if (signOf(type) < 0n) {
       for (const [currency, sum] of sums) {
         sums.set(currency, negate(sum));
       }
@@ -1337,11 +1664,43 @@ export function journal(options?: {
     return new MoneyBag(sums);
   }
 
+  function balance(account: string, bounds?: Bounds): MoneyBag {
+    const type = typed(account);
+    return summed(account, type, legsAt(bounds));
+  }
+
+  function available(account: string): MoneyBag {
+    const type = typed(account);
+    const legs = legsAt(undefined);
+    for (const hold of open.values()) {
+      for (const line of hold.legs) {
+        if (lowers(type, line)) {
+          legs.push(line);
+        }
+      }
+    }
+    return summed(account, type, legs);
+  }
+
+  function holds(bounds?: Bounds): readonly Transaction[] {
+    const included = boundsOf(bounds);
+    return Object.freeze(
+      included === undefined
+        ? [...open.values()]
+        : stored.filter((entry) => {
+            const resolved = followers.get(entry.id);
+            return (
+              entry.pending !== undefined &&
+              included(entry) &&
+              (resolved === undefined || !included(resolved))
+            );
+          }),
+    );
+  }
+
   function carried(on: string, account: string, currency: string): ExactMoney {
     for (const name of [on, account]) {
-      if (typeOf(types, accountName(name)) === undefined) {
-        throw new RangeError(`No prefix of the chart types ${name}`);
-      }
+      typed(name);
     }
     const code = string(currency, 'currency');
     currencyExponent(code);
@@ -1384,7 +1743,9 @@ export function journal(options?: {
   }
 
   const made: Journal = {
-    post,
+    post: (entry, expect) => store(entry, expect, false),
+    available,
+    holds,
     get: (key) => keys.get(string(key, 'key')),
     byId: (id) => ids.get(string(id, 'id')),
     transactions: () => Object.freeze([...stored]),
@@ -1402,9 +1763,9 @@ export function journal(options?: {
       { length: history.length },
       (_, index) => (history as Transaction[])[index]!,
     );
-    // no expectations: they held, or did not, when each was first stored
+    // no expectations and no floors: they held, or did not, when each was first stored
     for (const entry of entries) {
-      post(entry);
+      store(entry, undefined, true);
     }
   }
   return made;

@@ -8672,11 +8672,17 @@
             "type": "object",
             "additionalProperties": {
               "type": "object",
-              "required": ["type"],
               "additionalProperties": false,
+              "minProperties": 1,
               "properties": {
                 "type": {
                   "enum": ["asset", "liability", "equity", "income", "expense"]
+                },
+                "floor": {
+                  "type": "array",
+                  "items": {
+                    "type": "object"
+                  }
                 }
               }
             }
@@ -8700,12 +8706,47 @@
                 "recorded",
                 "account",
                 "follows",
-                "carried"
+                "carried",
+                "floor"
               ]
             }
           },
           "expects": {
             "type": "array"
+          },
+          "history": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/ledgerTransaction"
+            }
+          },
+          "availableQueries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "holdsQueries": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          },
+          "steps": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["available", "holds"],
+              "additionalProperties": false,
+              "properties": {
+                "available": {
+                  "type": "array"
+                },
+                "holds": {
+                  "type": "array"
+                }
+              }
+            }
           },
           "carriedQueries": {
             "type": "array",
@@ -8984,14 +9025,7 @@
           "chart": {
             "type": "object",
             "additionalProperties": {
-              "type": "object",
-              "required": ["type"],
-              "additionalProperties": false,
-              "properties": {
-                "type": {
-                  "enum": ["asset", "liability", "equity", "income", "expense"]
-                }
-              }
+              "type": "object"
             }
           },
           "expect": {
@@ -9018,7 +9052,8 @@
               },
               "lastRecorded": {},
               "carried": {},
-              "supports": {}
+              "supports": {},
+              "available": {}
             }
           },
           "result": {
@@ -9032,7 +9067,8 @@
               "recorded",
               "account",
               "follows",
-              "carried"
+              "carried",
+              "floor"
             ]
           }
         }
@@ -9500,6 +9536,7 @@
         },
         "key": {},
         "follows": {},
+        "pending": {},
         "description": {
           "type": "string"
         },

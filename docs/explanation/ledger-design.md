@@ -1,6 +1,6 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), and `exchange` with the rates a transaction keeps (ducat-523.5). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), and holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
@@ -45,7 +45,8 @@ interface TransactionFields {
   effective: string; // 'YYYY-MM-DD': the day it counts in the books
   recorded?: string; // 'YYYY-MM-DDTHH:mm:ss.sssZ': when the books learned of it
   key?: string; // idempotency key
-  follows?: { kind: 'reverses'; id: string };
+  follows?: { kind: 'reverses' | 'captures' | 'voids' | 'expires'; id: string };
+  pending?: { expires?: string }; // a hold; an instant
   description?: string;
   metadata?: Readonly<Record<string, string>>;
   residuals?: readonly Residual[]; // notes of what rounding left out
@@ -57,17 +58,17 @@ interface Transaction extends Readonly<TransactionFields> {
 ```
 
 - `transaction()` throws `UnbalancedTransactionError` (a `RangeError`) when a currency doesn't sum to zero. Its `imbalances: Money[]` holds each non-zero sum, at the largest scale of that currency's legs, in the order the currencies first appear among the legs, and its message names them: `Unbalanced transaction: EUR 1.00, USD -0.50`.
-- It throws `RangeError` for neither a leg nor a note, a zero amount, a note whose `on` is its `account`, an account name that isn't valid, an empty `id` or `key`, or a date that isn't one of the two forms above and a real day and time. A wrong type, `null` included, is a `TypeError`, a missing `id` or `effective` among them. When several rules are broken, which error is thrown isn't promised; the sums are checked last.
+- It throws `RangeError` for neither a leg nor a note (a [void or expiry](#pending-transactions-bead-7) alone has neither), a hold or resolution that breaks [its rules](#pending-transactions-bead-7), a zero amount, a note whose `on` is its `account`, an account name that isn't valid, an empty `id` or `key`, or a date that isn't one of the two forms above and a real day and time. A wrong type, `null` included, is a `TypeError`, a missing `id` or `effective` among them. When several rules are broken, which error is thrown isn't promised; the sums are checked last.
 - The result is frozen all the way down: the transaction, its legs array, each leg, its `Money`, the notes and their `ExactMoney`, `follows` and `metadata`, all copies of the caller's. `Money` instances are otherwise unfrozen, because freezing costs construction time (`src/money.ts`), so JavaScript could change one the caller still holds; a ledger leg can afford the cost. The caller's own `Money` stays unfrozen.
 - An empty `key` is a `RangeError`. One equal to the id is allowed: it is the same key as none, and is stored and written as given.
-- `follows` is an object of `kind` and `id` and nothing else. A wrong shape or type, or an unknown field, is a `TypeError`; another `kind` or an empty `id` is a `RangeError`.
-- `transaction()` and `checkCommit` refuse an unknown field of the fields, a leg, a note or `follows` (`TypeError`; one set to `undefined` counts as absent) and an unknown `follows.kind` (`RangeError`), so a JavaScript caller's `pending` is not dropped without a word.
+- `follows` is an object of `kind` and `id` and nothing else. A wrong shape or type, or an unknown field, is a `TypeError`; another `kind` or an empty `id` is a `RangeError`. `pending` is a plain object, as `metadata` is, of `expires` or nothing, and `{}` is kept: it marks a hold.
+- `transaction()` and `checkCommit` refuse an unknown field of the fields, a leg, a note or `follows` (`TypeError`; one set to `undefined` counts as absent) and an unknown `follows.kind` (`RangeError`), so a JavaScript caller's misspelt field, or one from a later ducat, is not dropped without a word.
 - An **unknown field** is an enumerable name that isn't listed, own or inherited, whose value isn't `undefined`. A name only inherited from `Object.prototype` (of any realm) is not one, or a library that extends it would make every transaction throw. Listed fields are read once each, so getters and inherited ones work. Symbol and non-enumerable keys are ignored.
 - `metadata` must be a plain object: its prototype is `null`, or has a `null` prototype, so objects of another realm count. A `Map`, a `Date`, an array or a class instance is a `TypeError`, since it would be emptied without a word. Its own enumerable string keys are copied, `__proto__` as an ordinary one, and their values are strings.
 - `id` is the caller's. A generated one would make every retry a new transaction, and the second argument is required for that reason. `effective` is a date string only: a `Date` would need a time zone to say which day it is.
 - An absent `description`, `metadata`, `residuals` or `rates`, `''`, `{}` and `[]` are the same, and are left out.
 
-**Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried'`; later beads add reasons. A release declares only those it can throw: ducat-523.3 brings `key`, `recorded` and `account`, and ducat-523.8 adds `id` and `follows` with `key` and `follows` themselves, and ducat-523.6 `carried` with expectations.
+**Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried'`; later beads add reasons. A release declares only those it can throw: ducat-523.3 brings `key`, `recorded` and `account`, and ducat-523.8 adds `id` and `follows` with `key` and `follows` themselves, ducat-523.6 `carried` with expectations, and ducat-523.7 `floor` with floors.
 
 **JSON.** `transactionToJSON` applies every rule to what it is given, so it never writes in part a value built by hand. `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader takes an object or a string. A value that is no object is a `TypeError`; then the version is looked at, before any other field (a missing or non-number one is a `TypeError`, another number a `RangeError`, so a newer file is refused for its version). Then it refuses any unknown field at every level and an unknown `follows.kind`. The decimals written count as `money()` counts them, after any exponent. A leg coarser than its currency's exponent reads back at the exponent, equal in value. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
 
@@ -106,7 +107,7 @@ No two stored transactions have the same id, or the same key. A transaction's ke
 2. A stored transaction has the same key and other content: `LedgerConflictError`, `key`.
 3. A stored transaction has the same key and content: nothing is written, and the **stored** one is returned, with `duplicate: true`. The caller must use it.
 
-Content is every field except `id`, `recorded` and `key`, since a retry often makes a new id and time. It includes `follows`, so a retry of a reversal without it is refused (`key`), the notes in order, by `on`, `account`, currency and value, the [rates](#the-rates-a-transaction-keeps) in order, as text, and every field of every leg, those later beads add too. Without a `key`, a new id is a new transaction. Legs are compared in order, by account, currency and value (`1.5` and `1.50` EUR are equal); metadata as a set of pairs.
+Content is every field except `id`, `recorded` and `key`, since a retry often makes a new id and time. It includes `pending` (whether it is there, and `expires` as text) and `follows`, by kind and id, so a void sent again as a capture, or a reversal sent again without `follows`, is refused (`key`), the notes in order, by `on`, `account`, currency and value, the [rates](#the-rates-a-transaction-keeps) in order, as text, and every field of every leg, those later beads add too. Without a `key`, a new id is a new transaction. Legs are compared in order, by account, currency and value (`1.5` and `1.50` EUR are equal); metadata as a set of pairs.
 
 A retry must **send the same transaction again**, not compute it again: a settlement or revaluation computed after the first attempt landed has other figures, or nothing to post. `journal.get(key)` says what was stored. So `inv-7` with key `order-7`, sent again as `inv-8`, writes nothing and returns `inv-7`.
 
@@ -115,10 +116,10 @@ A retry must **send the same transaction again**, not compute it again: a settle
 <!-- doctest: skip (declarations) -->
 
 ```ts
-reversal(t: Transaction, fields: Omit<TransactionFields, 'follows' | 'residuals' | 'rates'>): Transaction;
+reversal(t: Transaction, fields: Omit<TransactionFields, 'follows' | 'pending' | 'residuals' | 'rates'>): Transaction;
 ```
 
-It returns `t`'s legs and notes negated, in order (an output and a spend also [swap](#utxo-beads-4-and-9)), with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted. It applies the rules of a transaction to `t` and to what it makes, and takes nothing else from `t`: the key, `recorded`, description and metadata are those of `fields`. `fields` with a `follows`, `residuals` or `rates` is a `TypeError`.
+It returns `t`'s legs and notes negated, in order (an output and a spend also [swap](#utxo-beads-4-and-9)), with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted. It applies the rules of a transaction to `t` and to what it makes, and takes nothing else from `t`: the key, `recorded`, description and metadata are those of `fields`. `fields` with a `follows`, `pending`, `residuals` or `rates` is a `TypeError`, and a hold, void or expiry as `t` a `RangeError`: no journal could take the result.
 
 - A journal checks that it has `t`, that the legs and the notes are its reversal exactly, in order, and that `t` has not been reversed already (`follows`). A transaction built by hand with `follows` passes the same checks. The legs are compared as a retry's are: by account, currency and value, the scale aside, since a leg coarser than its currency's exponent reads back from JSON at the exponent.
 - `follows.id` is an id, not a key.
@@ -141,7 +142,7 @@ An account is a name: non-empty segments joined by `:`, with no white space at a
 ```ts
 type AccountType = 'asset' | 'liability' | 'equity' | 'income' | 'expense';
 journal(options?: {
-  chart?: Record<string, { type: AccountType }>;
+  chart?: Record<string, { type?: AccountType; floor?: readonly Money[] }>; // at least one
   history?: readonly Transaction[];
 }): Journal;
 
@@ -154,6 +155,8 @@ interface Journal {
   transactions(): readonly Transaction[]; // in the order stored
   lastRecorded(): string | undefined;
   balance(account: string, at?: { effective?: string; recorded?: string }): MoneyBag;
+  available(account: string): MoneyBag;
+  holds(at?: { effective?: string; recorded?: string }): readonly Transaction[];
   trialBalance(at?: { effective?: string; recorded?: string }): TrialBalance;
 }
 interface TrialBalance {
@@ -162,17 +165,17 @@ interface TrialBalance {
 }
 ```
 
-- The chart starts with `assets` (asset), `liabilities` (liability), `equity` (equity), `income` (income) and `expenses` (expense). The caller's entries are added to these; one of the same name replaces that one only. The longest prefix that matches whole segments wins, for each property separately once later beads add more (`floor`, `outputs`): an entry without a `type` then takes it from a shorter one. `post` refuses a leg whose account no prefix types (`account`), so that `asset:bank` doesn't quietly open a second set of books. A type never changes the zero rule.
-- **The options, a chart entry and `at`** are refused for an unknown field as a transaction is (`TypeError`), and each of their values is read once; one set to `undefined` is absent. `options` and `at` may be left out or `{}`; `null` or a non-object is a `TypeError`. The `chart` is a plain object, as `metadata` is, since a `Map` would be read as empty; its own enumerable string keys are the prefixes, each an account name (`RangeError`). An entry set to `undefined` is absent; otherwise it is an object (`TypeError`) with a `type` (`TypeError` if missing or not a string, `RangeError` for another string). The chart is copied. `history` is an array (`TypeError`), read by its length and indexes.
+- The chart starts with `assets` (asset), `liabilities` (liability), `equity` (equity), `income` (income) and `expenses` (expense). The caller's entries are added to these; one of the same name replaces that one only. The longest prefix that matches whole segments and has a property gives it, each property separately (`type`, `floor`, and later `outputs`): an entry without a `type` takes it from a shorter one, so `{ assets: { floor: [] } }` leaves assets assets. `post` refuses a leg whose account no prefix types (`account`), so that `asset:bank` doesn't quietly open a second set of books. A type never changes the zero rule.
+- **The options, a chart entry and `at`** are refused for an unknown field as a transaction is (`TypeError`), and each of their values is read once; one set to `undefined` is absent. `options` and `at` may be left out or `{}`; `null` or a non-object is a `TypeError`. The `chart` is a plain object, as `metadata` is, since a `Map` would be read as empty; its own enumerable string keys are the prefixes, each an account name (`RangeError`). An entry set to `undefined` is absent; otherwise it is an object (`TypeError`) with a `type`, a `floor` or both (`TypeError` for neither). A `type` that is no string is a `TypeError`, another string a `RangeError`; a `floor` is a list of Money (`TypeError`), at most one for a currency (`RangeError`). The chart is copied. `history` is an array (`TypeError`), read by its length and indexes.
 - **A balance is in the account's normal sign**: debits less credits for assets and expenses, credits less debits for the rest. It includes the account and everything under it, summed as signed amounts first and then signed by the type of the account asked for. Asking for an account that isn't a valid name, or has no type, is a `RangeError`; the account, its form and then its type, is checked before `at`; a typed one with no legs gives an empty bag. The currencies are those of the legs summed, in the order they first appear among them in the order stored (not by effective date), and a zero total stays in. Each total has the largest scale among the legs summed.
 - `at` includes a transaction whose date is on or before the bound, for each bound given. `effective` takes a date only and `recorded` an instant only, in the forms above; anything else is a `RangeError` (`TypeError` for a non-string).
 - `get` and `byId` take a string (`TypeError`) and return `undefined` for one that names nothing. `transactions()` returns a new frozen array each time, and the stored, frozen transactions.
 - **The trial balance** has one row per account and currency among the legs `at` includes, not rolled up, sorted by account and then currency in UTF-16 code-unit order (the whole name, not segment by segment). The net is in `debit` or `credit`, never negative, the other being zero; a net of zero keeps its row. A row has the largest scale of its legs. `totals` are sorted by currency code; in each the two are equal, and have the largest scale of that currency's included legs.
-- `post` first applies every rule of `transaction()` to what it is given, since `Transaction` is a structural type, and keeps its own frozen copy. Then it checks, in this order: idempotency; `recorded` is there (`RangeError`) and not too early (`recorded`); every account is typed (`account`), those of legs, notes and expectations; `follows`; what is expected to be [carried](#rounding-residuals-bead-6) (`carried`); and, when later beads add them, outputs and then floors. It writes all or nothing.
+- `post` first applies every rule of `transaction()` to what it is given, since `Transaction` is a structural type, and keeps its own frozen copy. Then it checks, in this order: idempotency; `recorded` is there (`RangeError`) and not too early (`recorded`); every account is typed (`account`), those of legs, notes and expectations; `follows`; what is expected to be [carried](#rounding-residuals-bead-6) (`carried`); and, when a later bead adds them, outputs; and then [floors](#pending-transactions-bead-7) (`floor`). It writes all or nothing.
 
-**Cost.** `post` without expectations takes time in proportion to the transaction alone, however many are stored: the journal indexes them by id, by key and by the id followed. `balance` and `trialBalance` read every stored leg each time (the trial balance also sorts its accounts), and `transactions()` copies the list. A journal that holds running totals would not answer for past dates.
+**Cost.** `post` without expectations takes time in proportion to the transaction and the hold it resolves, however many are stored: the journal indexes them by id, by key and by the id followed. For a chart with floors it also keeps what is available in each account that has one. `balance` and `trialBalance` read every stored leg each time, and `available` the open holds' too (the trial balance also sorts its accounts), and `transactions()` copies the list. A journal that holds running totals would not answer for past dates.
 
-**Replay.** `journal({ chart, history: j.transactions() })` posts stored transactions in their order, applying every rule to them (but floors, from bead .7), and gives the same balances and reports. A repeat within `history` is treated as `post` treats it: the same key and content is a retry, the same key with other content is refused (`key`), and a stored id with another key is refused (`id`).
+**Replay.** `journal({ chart, history: j.transactions() })` posts stored transactions in their order, applying every rule to them but floors, and gives the same balances and reports. A repeat within `history` is treated as `post` treats it: the same key and content is a retry, the same key with other content is refused (`key`), and a stored id with another key is refused (`id`).
 
 A sale, its payment and the payment's reversal:
 
@@ -250,9 +253,10 @@ checkCommit(
     targetFollowedBy?: Transaction; // one that already follows the target
     lastRecorded?: string;
     carried?: readonly { on: string; account: string; amount: ExactMoney }[];
-    supports?: readonly ('residuals' | 'rates')[];
+    supports?: readonly ('residuals' | 'rates' | 'pending' | 'floors')[];
+    available?: readonly { account: string; amount: Money }[];
   },
-  chart?: Record<string, { type: AccountType }>,
+  chart?: Record<string, { type?: AccountType; floor?: readonly Money[] }>,
   expect?: Expectations,
 ): 'write' | 'duplicate'; // or throws LedgerConflictError
 ```
@@ -274,9 +278,15 @@ ducat promises no durability, concurrency control or access control. A store tha
 
 Outputs (bead .4) are created and spent by legs, so their store is this store: a second one could not commit atomically with it. Later beads add to `found` what their checks need.
 
-**Features.** `found.supports` lists the features a store handles. This release knows `'residuals'` and `'rates'`; later beads add `'book'`, `'pending'`, `'floors'` and `'outputs'`. An absent list means those of the first release, which are none of these. A store lists `'rates'` once it keeps them; without it, a `t` or a found transaction with rates is a `RangeError` that names the feature, before any conflict. Without `'residuals'`, `checkCommit` refuses a transaction with notes, an expectation, or a found transaction with notes (`RangeError`, naming the feature), before any conflict, so that a store written for the first release rejects notes from a newer ducat rather than dropping them. A store lists a feature only when it does all the feature needs: for this one it keeps the notes, loads `found.carried` and passes `expect` on. One that lists it and doesn't pass `expect` on can post a settlement twice, and `checkCommit` can't tell.
+**Features.** `found.supports` lists the features a store handles. This release knows `'residuals'`, `'rates'`, `'pending'` and `'floors'`; later beads add `'book'` and `'outputs'`. An absent list means those of the first release, which are none of these. A store lists `'rates'` once it keeps them; without it, a `t` or a found transaction with rates is a `RangeError` that names the feature, before any conflict. Without `'residuals'`, `checkCommit` refuses a transaction with notes, an expectation, or a found transaction with notes (`RangeError`, naming the feature), before any conflict, so that a store written for the first release rejects notes from a newer ducat rather than dropping them. A store lists a feature only when it does all the feature needs: for this one it keeps the notes, loads `found.carried` and passes `expect` on. One that lists it and doesn't pass `expect` on can post a settlement twice, and `checkCommit` can't tell.
 
 Two decisions about the list. A string it doesn't know is a `RangeError`, because a misspelt feature would otherwise look like a missing one and be reported as such. A value that is no array, or an entry that is no string, is a `TypeError`.
+
+A store lists `'pending'` once it keeps the field and lets one transaction follow a hold: without it, a hold, capture, void or expiry, as `t` or in `found`, is a `RangeError`. A reversal of a capture needs it too, since `found` holds the capture. It lists `'floors'` once it loads `found.available`: without it, a chart with any `floor`, `[]` too, is a `RangeError`.
+
+**`found.available`** holds what stands before `t` in an account and currency, by **exact account name**, in its normal sign, as the floors count it (D: the figure that `available()` would give for the account, without the accounts under it). It needs one for each account and currency whose available `t` lowers where the chart has a floor, which only a plain transaction or a hold is asked about; one missing is a `RangeError`, for a retry too. Another pair of `t`'s legs may be given and is ignored, so that a store may load one for each leg; a pair that no leg has, or one twice, is a `RangeError`. Zero is a value and must be given.
+
+A store needs a mark on holds and two queries, run after the locked row: the open holds (those that nothing follows) and, by exact account and currency, the posted legs plus the lowering legs of open holds. The unique constraint on the followed id already allows one resolution per hold.
 
 **`found.carried`** holds, for each pair and currency of `expect`, what is stored before `t` is written, zero included, and nothing else: one missing, one not asked for or one twice is a `RangeError`, for a retry too. A store sums the numerators of each denominator in the database, then adds those sums in pairs.
 
@@ -431,17 +441,22 @@ A missing `from`, `to` or `rate`, a wrong type or an unknown field at any depth 
 
 ## Pending transactions (bead .7)
 
-A **hold** is a balanced transaction marked `pending: { expires?: instant }`. It is stored but not posted.
+A **hold** is a balanced transaction marked `pending: { expires?: instant }`. It is stored but not posted. Its legs say what a capture may take.
 
-- `follows.kind` gains `'captures'`, `'voids'` and `'expires'`. A hold has at most one of them, and itself follows nothing and carries no notes. As for reversals, none may be effective before the hold.
-- A **capture** is a balanced, posted transaction. For each (account, currency, sign) its total is no larger than the hold's, and it has no group the hold lacks. Totals, because a hold may have two equal legs. It releases the rest. Of a hold that spends outputs, a capture has exactly the legs.
+- `follows.kind` gains `'captures'`, `'voids'` and `'expires'`. A hold has at most one of them, and itself follows nothing and carries no notes. It may have `rates`: they record what the reserve was reckoned with. With both `recorded` and `expires`, `expires` is the later (D: a hold recorded expired would be a mistake of its caller).
+- A **capture** is a balanced, posted transaction with a leg. For each (account, currency, sign) its total is no larger than the hold's, and it has no group the hold lacks. Totals, because a hold may have two equal legs. It releases the rest. It may have notes and rates of its own. Notes alone are refused (D: taking nothing is a void). Of a hold that spends outputs, a capture has exactly the legs.
 - One capture per hold is a choice, which keeps "how much is still held" out of the model. For several shipments, place one hold per shipment, or capture the first and hold the rest again; between the two the released funds are free, so the second hold can be refused.
-- **Void** and **expire** have no legs and no notes: `transaction()` allows no legs only for them and for [notes alone](#rounding-residuals-bead-6). An expiry needs a hold with `expires` and a `recorded` at or after it; a capture `recorded` at or after it is refused. A hold stays, reserving funds and locking outputs, until the caller posts one of the two: nothing happens by itself.
-- A hold can't be reversed (void it), nor can a void or expiry (neither legs nor notes). A transaction of notes alone can. A capture can, and its hold stays resolved.
-- `available` = the posted balance less the hold legs that lower it (those against the account's normal side). Pending increases don't count. `available(account)` takes no date: every posted transaction and every open hold counts, so a future-dated deposit can be spent now (post it as a hold if it can't). A list of the holds open at `at` includes one that `at` includes and whose resolution it doesn't.
-- **Floors.** A chart prefix may set `floor?: Money[]`, applied to each account under it, per currency in normal sign, a currency not listed being floored at zero. `available` and floors leave out legs that have `revalues`, which move no money, so a revaluation loss is never refused. A commit is refused when it **lowers** an account's available balance to below its floor. So a deposit is never refused, and a reversal, capture, void or expiry never is: they correct or complete something already recorded, and an account can be below its floor after one. [Replay](#accounts-balances-and-the-journal-bead-3) skips floors, so one added later doesn't refuse the past.
-
-The kinds side by side:
+- **Void** and **expire** have no legs, notes or rates: `transaction()` allows neither legs nor notes only for them. An expiry needs a hold with `expires` and a `recorded` at or after it; a capture `recorded` at or after it is refused. A void is allowed at any time. A hold stays, reserving funds and locking outputs, until the caller posts one of the two: nothing happens by itself, since ducat reads no clock.
+- D: there are **no builder functions**: `transaction(hold.legs, …)` with `follows` captures in full, `transaction([], …)` voids.
+- A hold can't be reversed (void it), nor can a void or expiry: they have nothing to reverse, and `reversal()` refuses all three at once. A transaction of notes alone can. A capture can, and its hold stays resolved.
+- What a journal refuses because of the hold has reason `follows`, and the message names the cause: the target isn't stored or isn't a hold; it already has a capture, void or expiry; the new one is effective before it; a capture takes more than it holds, or is `recorded` at or after `expires`; an expiry of a hold without `expires`, or before it; a reversal of a hold, void or expiry.
+- `available(account)` = the posted balance less the legs of open holds that lower it: those against the normal side of the account **asked for**, on it or under it. D: each lowering leg counts in full, also when the same hold has a raising leg on that account or beneath it, because a capture may take the one without the other; so a hold that moves money between two assets lowers what is available in `assets`. Pending increases don't count. It takes no date: every posted transaction and every open hold counts, so a future-dated deposit can be spent now (post it as a hold if it can't). Its currencies are those of the balance, then those that only lowering legs of holds bring, in the order stored.
+- D: `holds(at?)` gives the open holds in the order stored, expired ones included, so that a caller finds what to expire. With `at`, those that `at` includes and whose resolution it doesn't. Without it, its time is in proportion to the open holds.
+- `balance`, `trialBalance` and `carried` leave holds out altogether: a hold adds no row, no currency and no place in the order. `transactions()` includes holds, voids and expiries, so whoever sums it or a table of legs leaves out those with `pending`.
+- **Floors.** A chart prefix may set `floor?: Money[]`, of any sign, per currency in normal sign, a currency not listed being floored at zero. D: a deeper prefix's list replaces a shorter one's as a whole, and there is no lifting a floor below a prefix: put it on narrower prefixes.
+- D: a floor holds for each account by its **exact name**, counting only the legs that name it, not those beneath it. So money in `x:child` can't be spent from `x`, though `available('x')` shows both; a shared limit over several accounts isn't offered. One sum per leg, which a database can read by equality, is why.
+- A plain transaction changes an account's available by the net of its legs there, a hold by its lowering legs alone. It is refused (`floor`, checked after `follows` and `carried`) if that change is below zero and leaves the account below its floor, naming account, currency, what would be available and the floor. So a plain transaction that raises, or nets to zero, never is, also when the account is below already. A settlement and an exchange are plain transactions. A reversal, capture, void or expiry is never refused: they correct or complete something already recorded, and an account can be below its floor after a reversal. A capture, void or expiry never lowers what is available. [Replay](#accounts-balances-and-the-journal-bead-3) skips floors, so one added later doesn't refuse the past.
+- When bead .12 adds `revalues`, `available` and floors leave out the legs that have it, which move no money, so that a revaluation loss is never refused.
 
 | kind          | legs and notes      | must follow                     | floors  |
 | ------------- | ------------------- | ------------------------------- | ------- |
@@ -449,7 +464,7 @@ The kinds side by side:
 | hold          | legs, no notes      | nothing                         | checked |
 | capture       | legs, notes allowed | an open hold, before it expires | not     |
 | void, expiry  | neither             | an open hold                    | not     |
-| reversal      | the target's, back  | an unreversed posted one        | not     |
+| reversal      | the target's, back  | an unreversed one, not a hold   | not     |
 
 Only a hold is `pending`.
 
@@ -654,12 +669,12 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 - **Lean**, on a model with legs as (account, currency, integer): `post`, `capture` and `reversal` keep each currency's sum at zero; an output is spent at most once; inputs = outputs + fee. As for other [proved models](proofs.md), the TypeScript is checked against oracle fixtures in `spec/vectors`, not proved.
 - **Property tests**: random balanced legs build, and changing any one leg's amount or currency throws; the trial balance is zero after any sequence; replay; a reversed pair changes no balance; a repeat posts nothing; posted + carried = exact through settlements and reversals; available never goes below a floor through a hold or a payment; outputs unspent equal the balance.
 - **Fixtures**: the examples above, and the tables of the cycle and of the average-cost case.
-- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted. Bead .6 brought it to 7.30 kB, under a limit of 7.3 kB set for it: the 1.39 more are the notes, their JSON form, the sums, `settle` and the expectations. Bead .5 brought it to 8.28 kB, under a limit of 8.3 kB: the 0.98 more are `exchange` and the rates, mostly the rules of a rate.
+- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted. Bead .6 brought it to 7.30 kB, under a limit of 7.3 kB set for it: the 1.39 more are the notes, their JSON form, the sums, `settle` and the expectations. Bead .5 brought it to 8.28 kB, under a limit of 8.3 kB: the 0.98 more are `exchange` and the rates, mostly the rules of a rate. Bead .7 brought it to 9.89 kB, under a limit of 9.9 kB: the 1.61 more are holds and what resolves them (about 0.4), the chart with floors (0.3), the floor sums and checks (0.2), `available` and `holds` (0.15), and the new fields, idempotency and the store's check.
 - **Rust**: after the TypeScript API has been used and settled, with shared vectors. The JSON form is the common ground.
 
 ## Build order and changes to the beads
 
-**First release: .2, .3 and .8**: balanced transactions, a journal with balances and a trial balance, idempotency, reversals and both dates. It has no `pending`, `output`, `spends`, `book`, `revalues`, `residuals`, `rates` or other `follows` kinds, since each arrives with its behaviour. Then .6 and .5 (built), .7, .4, .9, .13, .12, .16, .11 (which takes an `Assessment` object and needs only ducat-eg3.4, which is built), .10, .14 and .15.
+**First release: .2, .3 and .8**: balanced transactions, a journal with balances and a trial balance, idempotency, reversals and both dates. It has no `pending`, `output`, `spends`, `book`, `revalues`, `residuals`, `rates` or other `follows` kinds, since each arrives with its behaviour. Then .6, .5 and .7 (built), .4, .9, .13, .12, .16, .11 (which takes an `Assessment` object and needs only ducat-eg3.4, which is built), .10, .14 and .15.
 
 | bead | change                                                                                                                                                                   |
 | ---- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |

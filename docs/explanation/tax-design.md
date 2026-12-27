@@ -577,11 +577,11 @@ If it did not fit (categories other than standard-rated have not been read), the
 
 **Built:** the guide [How to round tax on an invoice](../how-to/round-tax-on-an-invoice.md), with a test of each example. Its rates, directions and tolerance are inputs of the examples. No publication of Japan's National Tax Agency or China's State Taxation Administration has been read, so neither example has been checked against one; the left column below is what the bead reports of each country.
 
-| example                                  | said with                                                                              |
-| ---------------------------------------- | -------------------------------------------------------------------------------------- |
-| Japan: once per rate and invoice         | one levy per rate, level `rate`, and a `mode`                                          |
-| China: 2 decimals per line               | level `line`                                                                           |
-| China: a tolerance against the exact tax | the caller compares the absolute value of a total's `residual` with a figure of theirs |
+| example                                                          | said with                                                                              |
+| ---------------------------------------------------------------- | -------------------------------------------------------------------------------------- |
+| Japan: once per rate and invoice                                 | one levy per rate, level `rate`, and a `mode`                                          |
+| China: 2 decimals per line                                       | level `line`                                                                           |
+| China: a tolerance between the line taxes and the computed total | the caller compares the absolute value of a total's `residual` with a figure of theirs |
 
 ## Prior art
 

@@ -7,7 +7,9 @@ At which point is tax rounded, and how do you say it? With [`@ducatjs/money/levi
 | once on each line                 | `'line'` |
 | once for each rate on the invoice | `'rate'` |
 
-With tax-exclusive prices, `level: 'rate'` rounds once for each **levy**, over the lines that name it, so give each rate one levy (a levy with a [minimum or maximum per consignment](../reference/levies.md#minimum-and-maximum) is rounded once for each consignment). Tax-inclusive prices are [rounded differently](#with-tax-inclusive-prices-mode-rounds-the-net). There is also [`'document'`](../reference/levies.md#rounding), one rounding of the levies together. A levy with [a `rounding` of its own](../reference/levies.md#a-levys-own-rounding) takes that instead of the rule's.
+With tax-exclusive prices, `level: 'rate'` rounds once for each **levy**, over the lines that name it, so give each rate one levy (a levy with a [minimum or maximum per consignment](../reference/levies.md#minimum-and-maximum) is rounded once for each consignment). There is also [`'document'`](../reference/levies.md#rounding), one rounding of the levies together. A levy with [a `rounding` of its own](../reference/levies.md#a-levys-own-rounding) takes that instead of the rule's.
+
+Tax-inclusive prices are [rounded differently](#with-tax-inclusive-prices-mode-rounds-the-net): `'document'` is then the same as `'rate'`, and a `rounding` on a levy is a `RangeError`.
 
 `mode` is `'halfExpand'` unless you say otherwise. `'trunc'` rounds toward zero and `'expand'` away from zero; [the reference](../reference/levies.md#rounding) lists the others.
 
@@ -115,8 +117,10 @@ const invoice = (level: Rounding['level'], mode: Mode) =>
 
 invoice('rate', 'trunc').totals[0]!.amount; // → 101 JPY
 invoice('rate', 'trunc').net; // → 1009 JPY
+invoice('rate', 'trunc').totals[0]!.base; // → 1009 JPY, the taxable amount is the rounded net
 invoice('rate', 'expand').totals[0]!.amount; // → 100 JPY
 invoice('rate', 'expand').net; // → 1010 JPY
+invoice('rate', 'expand').totals[0]!.base; // → 1010 JPY
 invoice('line', 'trunc').totals[0]!.amount; // → 102 JPY
 invoice('line', 'expand').totals[0]!.amount; // → 100 JPY
 ```

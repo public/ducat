@@ -69,7 +69,7 @@ describe('post', () => {
       [{ ...good, legs: [] }, RangeError],
       // what a later ducat adds is refused, not dropped
       [{ ...move('b'), supports: [] }, TypeError],
-      [{ ...move('b'), follows: { kind: 'captures', id: 'a' } }, RangeError],
+      [{ ...move('b'), follows: { kind: 'settles', id: 'a' } }, RangeError],
       // and so for a retry: the rules of a transaction come before idempotency
       [{ ...move('a'), recorded: 'yesterday' }, RangeError],
       [{ ...move('a'), pending: true }, TypeError],

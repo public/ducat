@@ -17,6 +17,14 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- Holds in `@ducatjs/money/ledger`: a transaction with `pending: { expires? }` is stored and not
+  posted, and one that `follows` it `captures` it (all or part), `voids` or `expires` it.
+  `journal.available(account)` is the balance less what open holds lower, and `journal.holds()` lists
+  them. ducat reads no clock: an expired hold reserves until its expiry or void is posted. A chart
+  prefix may set a `floor`, the least that may be available in each account under it, which refuses a
+  posting or a hold that lowers it further (reason `floor`). A database store lists `'pending'` and
+  `'floors'` in `found.supports` and gives `found.available`. Version 1 of the JSON has the new fields,
+  and an older ducat refuses them.
 - A guide, [How to round tax on an invoice](docs/how-to/round-tax-on-an-invoice.md): per line or once
   per rate with `/levies`, with two example rules named for Japan and China that aren't checked
   against either country's regulations.
