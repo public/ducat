@@ -1,6 +1,6 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), and holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7), and [commodities](#the-other-beads), which need nothing new (ducat-523.13: [the how-to](../how-to/track-shares-crypto-and-points.md)). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
@@ -68,7 +68,7 @@ interface Transaction extends Readonly<TransactionFields> {
 - `id` is the caller's. A generated one would make every retry a new transaction, and the second argument is required for that reason. `effective` is a date string only: a `Date` would need a time zone to say which day it is.
 - An absent `description`, `metadata`, `residuals` or `rates`, `''`, `{}` and `[]` are the same, and are left out.
 
-**Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried'`; later beads add reasons. A release declares only those it can throw: ducat-523.3 brings `key`, `recorded` and `account`, and ducat-523.8 adds `id` and `follows` with `key` and `follows` themselves, ducat-523.6 `carried` with expectations, and ducat-523.7 `floor` with floors.
+**Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried' | 'floor'`; later beads may add reasons. A release declares only those it can throw: ducat-523.3 brings `key`, `recorded` and `account`, and ducat-523.8 adds `id` and `follows` with `key` and `follows` themselves, ducat-523.6 `carried` with expectations, and ducat-523.7 `floor` with floors.
 
 **JSON.** `transactionToJSON` applies every rule to what it is given, so it never writes in part a value built by hand. `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader takes an object or a string. A value that is no object is a `TypeError`; then the version is looked at, before any other field (a missing or non-number one is a `TypeError`, another number a `RangeError`, so a newer file is refused for its version). Then it refuses any unknown field at every level and an unknown `follows.kind`. The decimals written count as `money()` counts them, after any exponent. A leg coarser than its currency's exponent reads back at the exponent, equal in value. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
 
@@ -334,7 +334,7 @@ parts.map(String); // → ['42.85 EUR', '42.85 EUR', '14.28 EUR']
 parts.reduce((left, part) => left.subtract(part), total); // → 0.02 EUR (the remainder leg)
 ```
 
-`settle({ carried, on, account, ...fields })`, the fields those of a transaction but `follows`, `residuals` and `rates`, posts the whole minor units of that carried amount, toward zero: `w` to `on` and `−w` to `account`, with a note of `−w` on `on`, so the sum `posted + carried` doesn't change and less than one minor unit stays carried. It returns `{ transaction, expect }`, or `undefined` when `w` is zero and there is nothing to post. `expect` comes with it so that a settlement isn't posted by accident without its check; `undefined` is not an error, since a monthly run over many accounts often finds nothing. Every field is checked first, so a wrong one throws when `w` is zero too. **The caller chooses what to settle**: accruals and conversion differences can be; a billed tax is not one, since 2.43 invoiced is 2.43 owed.
+`settle({ carried, on, account, ...fields })`, the fields those of a transaction but `follows`, `pending`, `residuals` and `rates`, posts the whole minor units of that carried amount, toward zero: `w` to `on` and `−w` to `account`, with a note of `−w` on `on`, so the sum `posted + carried` doesn't change and less than one minor unit stays carried. It returns `{ transaction, expect }`, or `undefined` when `w` is zero and there is nothing to post. `expect` comes with it so that a settlement isn't posted by accident without its check; `undefined` is not an error, since a monthly run over many accounts often finds nothing. Every field is checked first, so a wrong one throws when `w` is zero too. **The caller chooses what to settle**: accruals and conversion differences can be; a billed tax is not one, since 2.43 invoiced is 2.43 owed.
 
 **Expectations.** A store commits a settlement only if the carried amount is still the one it was computed from, so two settlements can't post it twice. `post(t, expect?)`, `LedgerStore.commit(t, expect?)` and `checkCommit(t, found, chart?, expect?)` take `{ carried?: readonly { on, account, amount: ExactMoney }[] }`; an amount may be zero here. Two for one pair and currency are a `RangeError`, and `{}`, `{ carried: [] }` and `undefined` are none. The accounts named are typed by the chart, as a note's are (`account`), so that a misspelt one expecting zero doesn't pass. If what is carried differs in value, it is a `LedgerConflictError`, `carried`, checked last, after `follows`, and nothing is stored. Idempotency comes first, so the retry of a settlement that went through is a duplicate although the carried amount has changed. Replay has no expectations: they held, or did not, when each transaction was first stored.
 
@@ -458,13 +458,13 @@ A **hold** is a balanced transaction marked `pending: { expires?: instant }`. It
 - A plain transaction changes an account's available by the net of its legs there, a hold by its lowering legs alone. It is refused (`floor`, checked after `follows` and `carried`) if that change is below zero and leaves the account below its floor, naming account, currency, what would be available and the floor. So a plain transaction that raises, or nets to zero, never is, also when the account is below already. A settlement and an exchange are plain transactions. A reversal, capture, void or expiry is never refused: they correct or complete something already recorded, and an account can be below its floor after a reversal. A capture, void or expiry never lowers what is available. [Replay](#accounts-balances-and-the-journal-bead-3) skips floors, so one added later doesn't refuse the past.
 - When bead .12 adds `revalues`, `available` and floors leave out the legs that have it, which move no money, so that a revaluation loss is never refused.
 
-| kind          | legs and notes      | must follow                     | floors  |
-| ------------- | ------------------- | ------------------------------- | ------- |
-| plain posting | legs, notes or both | nothing                         | checked |
-| hold          | legs, no notes      | nothing                         | checked |
-| capture       | legs, notes allowed | an open hold, before it expires | not     |
-| void, expiry  | neither             | an open hold                    | not     |
-| reversal      | the target's, back  | an unreversed one, not a hold   | not     |
+| kind          | legs and notes      | must follow                                   | floors  |
+| ------------- | ------------------- | --------------------------------------------- | ------- |
+| plain posting | legs, notes or both | nothing                                       | checked |
+| hold          | legs, no notes      | nothing                                       | checked |
+| capture       | legs, notes allowed | an open hold, before it expires               | not     |
+| void, expiry  | neither             | an open hold                                  | not     |
+| reversal      | the target's, back  | an unreversed one, not a hold, void or expiry | not     |
 
 Only a hold is `pending`.
 
@@ -614,15 +614,22 @@ revalue(journal, { accounts, rates, date, income, ...fields }): Transaction;
 toBeancount(journal, { accountNames }): string;
 ```
 
-**Commodities** (bead .13) are currencies: `defineCurrency('ACME', 4)` makes a share a `Money`, and `rateHistory` over a table of its prices is its price history. A journal, trial balance and lots work on it unchanged. The definition is global and a code can't redefine an ISO one. Refused: a second quantity type, which every rule here would need twice.
+**Commodities** (bead .13, built as [a how-to](../how-to/track-shares-crypto-and-points.md)) are currencies: `defineCurrency('ACME', 4)` makes a share a `Money`, and a journal and its trial balance work on it unchanged; lots (.9) are to do the same. No function, type or entry was added. Its price history is a [`rateHistory`](../reference/rate-sources.md#ratehistory) of dated tables. A price is quoted commodity to money, but a table has one base and answers only from the base to the others, so each table has the money as its base, with `inverted: true`, and the history is asked through `reversed()`, or `via()` for other currencies too. An earlier draft said a history over a table of prices is enough; it answers commodity to money with `undefined`. The definition is global and a code can't redefine an ISO one. Refused: a second quantity type, which every rule here would need twice.
 
 ```ts
 import { defineCurrency, money } from '@ducatjs/money';
-import { convert, exchangeRate } from '@ducatjs/money/convert';
+import { reversed } from '@ducatjs/money/convert';
+import { quotedTable, rateHistory } from '@ducatjs/money/convert/history';
+import { journal } from '@ducatjs/money/ledger';
 
 defineCurrency('ACME', 4);
-const holding = money('12.5', 'ACME');
-convert(holding, exchangeRate('ACME', 'EUR', '20.40')); // → 255.00 EUR
+const prices = reversed(
+  rateHistory([
+    quotedTable({ base: 'EUR', inverted: true, asOf: '2026-03-06', rates: { ACME: '20.40' } }),
+  ]),
+);
+const held = journal().balance('assets').add(money('12.5', 'ACME'));
+held.total('EUR', prices, 'halfExpand', { asOf: '2026-03-06' }); // → 255.00 EUR
 ```
 
 An average rate for bead .16 is an exact mean of the rates' `ratio`s, simple or weighted as the caller states, rounded only when an amount is converted.
@@ -690,4 +697,4 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 - **The names are `@ducatjs/money/ledger` and `/ledger/utxo`** (Alex, 2026-12-26): one entry for the books and one for outputs, so that double entry doesn't pay for coin selection.
 - **Version 1 of the JSON form stays readable in later releases** (Alex, 2026-12-26). Stored books outlive the code that wrote them. A stored version 1 file is to be a fixture that every later release reads.
 - **A transaction recorded earlier than the last one is refused** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule later is compatible where tightening it would not be.
-- **Shares, points and other commodities live in the one global currency list** (Alex, 2026-12-26). A second quantity type would need every rule twice. The price, which the reference must say when commodities arrive, is a code clash: a code is defined once for the whole program and can't redefine an ISO one, so two commodities, or a commodity and a currency, can't share a code.
+- **Shares, points and other commodities live in the one global currency list** (Alex, 2026-12-26). A second quantity type would need every rule twice. The price, which the reference and the how-to say, is a code clash: a code is defined once for the whole program and can't redefine an ISO one, and a code defined twice with the same number of decimals is silently one currency, so two commodities under it are added together.

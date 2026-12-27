@@ -26,6 +26,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [How to round cash amounts](how-to/round-cash.md)
 - [How to split and allocate amounts](how-to/split-and-allocate.md)
 - [How to keep books](how-to/keep-books.md): a sale, a payment, a retry and a reversal
+- [How to track shares, crypto and points](how-to/track-shares-crypto-and-points.md): buy, sell, hold, and value on a day
 - [How to set prices](how-to/set-prices.md): price endings, tiered and volume pricing
 - [How to work in one currency](how-to/work-in-one-currency.md)
 - [How to use other currencies](how-to/use-other-currencies.md): your own codes, withdrawn codes, crypto

@@ -25,6 +25,8 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   posting or a hold that lowers it further (reason `floor`). A database store lists `'pending'` and
   `'floors'` in `found.supports` and gives `found.available`. Version 1 of the JSON has the new fields,
   and an older ducat refuses them.
+- A guide, [How to track shares, crypto and points](docs/how-to/track-shares-crypto-and-points.md):
+  commodities as currencies in `/ledger`, with a price history.
 - A guide, [How to round tax on an invoice](docs/how-to/round-tax-on-an-invoice.md): per line or once
   per rate with `/levies`, with two example rules named for Japan and China that aren't checked
   against either country's regulations.

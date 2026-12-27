@@ -52,8 +52,8 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |   642 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
-| `ledger`     | `commit.json`           |   170 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `journal.json`          |   643 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
+| `ledger`     | `commit.json`           |   172 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
 | `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
 | `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |

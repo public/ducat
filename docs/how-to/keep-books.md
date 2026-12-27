@@ -135,6 +135,8 @@ change.rates?.[0]?.rate; // → '1.083712'
 
 A customer's balance is a liability: convert it with a negative `amount` ([the sign](../reference/ledger.md#the-sign-of-the-amount)). The transaction keeps the rate, so a database store lists `'residuals'` and `'rates'` in `supports` once it keeps both.
 
+Shares, crypto and points change hands the same way: [how to track them](track-shares-crypto-and-points.md).
+
 ## Authorise now, capture later
 
 A hold reserves money that hasn't moved: a card authorisation, a deposit for a booking, an order not yet shipped. It is a transaction marked `pending`, which is stored and not posted: it lowers what is [`available`](../reference/ledger.md#holds) and leaves every balance as it was. Later you capture it, all or part, or void it. The names and figures here are illustrations.
@@ -171,7 +173,7 @@ books.available('assets:bank').get('EUR'); // → 55.00 EUR
 books.holds(); // → []
 ```
 
-To give a hold up, post `transaction([], { follows: { kind: 'voids', id } })`. A hold may carry `pending: { expires }`, but **ducat reads no clock**: it keeps reserving until you post its expiry or void. Find what to expire with `books.holds()`.
+To give a hold up instead, post a void, which has no legs: `transaction([], { ...date, id: 'void', follows: { kind: 'voids', id: 'auth' } })`. A hold may carry `pending: { expires }`, but **ducat reads no clock**: it keeps reserving until you post its expiry or void. Find what to expire with `books.holds()`.
 
 ## Allow an overdraft, up to a limit
 

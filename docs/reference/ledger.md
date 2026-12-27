@@ -20,7 +20,7 @@ transactionToJSON(sale).version; // → 1
 
 It is arithmetic and rules, not a system of record. It is not a database: what `journal()` holds is gone when the program ends. It doesn't control who may post, or claim that the books meet any accounting standard or law.
 
-The books are kept per currency code. Shares, points and other commodities are codes you register with [`defineCurrency`](money.md), in the one list the whole program uses: an ISO 4217 code can't be redefined, and a code registered twice with the same number of decimals is one currency, so two commodities under it would be added together.
+The books are kept per currency code. Shares, points and other commodities are codes you register with [`defineCurrency`](money.md), in the one list the whole program uses: an ISO 4217 code can't be redefined, and a code registered twice with the same number of decimals is one currency, so two commodities under it would be added together. [How to track shares, crypto and points](../how-to/track-shares-crypto-and-points.md) buys, sells and values them.
 
 ## Functions
 
@@ -46,7 +46,7 @@ When a value breaks several rules, which error is thrown isn't promised; the sum
 
 The result is a copy, frozen at every depth, its `Money` and `ExactMoney` too: changing what was passed in changes nothing, and the caller's amounts stay unfrozen.
 
-A field set to `undefined` counts as absent. An unknown field is any other enumerable name, own or inherited, of the fields, a leg, a residual, `follows`, `pending` or a [rate](#rates), except one that is only inherited from `Object.prototype`. `metadata` and `pending` must each be a plain object (or one with no prototype): a `Map` or a class instance throws `TypeError`. Its own enumerable string keys are copied, `__proto__` among them. A `description` of `''`, a `metadata` of `{}`, and `residuals` or `rates` of `[]` are left out.
+A field set to `undefined` counts as absent. An unknown field is any other enumerable name, own or inherited, of the fields, a leg, a residual, `follows`, `pending` or a [rate](#rates), except one that is only inherited from `Object.prototype`. `metadata` and `pending` must each be a plain object (or one with no prototype): a `Map` or a class instance throws `TypeError`. The own enumerable string keys of `metadata` are copied, `__proto__` among them; `pending` has no field but `expires`. A `description` of `''`, a `metadata` of `{}`, and `residuals` or `rates` of `[]` are left out.
 
 `follows` is `{ kind, id }` and nothing else: [`reversal`](#reversal) writes `'reverses'`, and you write the three kinds that [resolve a hold](#holds).
 
@@ -294,7 +294,7 @@ parts.reduce((left, part) => left.subtract(part), total); // → 0.02 EUR (the l
 
 `settle(fields: SettlementFields): { transaction: Transaction; expect: Expectations } | undefined`
 
-Posts what has piled up. `fields` are `carried` (an `ExactMoney`, as `journal.carried` gives it), `on`, `account`, and those of a transaction but `follows`, `residuals` and `rates`. With `w` the whole minor units of `carried`, toward zero, at the currency's exponent, the transaction has a leg of `w` on `on` and one of `-w` on `account`, and a note of `-w` on `on` and `account`. So posted + carried doesn't change, and less than one minor unit stays carried.
+Posts what has piled up. `fields` are `carried` (an `ExactMoney`, as `journal.carried` gives it), `on`, `account`, and those of a transaction but `follows`, `pending`, `residuals` and `rates`. With `w` the whole minor units of `carried`, toward zero, at the currency's exponent, the transaction has a leg of `w` on `on` and one of `-w` on `account`, and a note of `-w` on `on` and `account`. So posted + carried doesn't change, and less than one minor unit stays carried.
 
 It returns `undefined` if `w` is zero: there is nothing to post, as a monthly run over many accounts often finds. Every field is checked before that, so a wrong one throws then too (`TypeError` or `RangeError`, `on` equal to `account` included).
 
@@ -672,7 +672,7 @@ CREATE INDEX ledger_leg_account ON ledger_leg (account, currency);
 3. Load the table above and call `checkCommit`, with `supports: ['residuals', 'rates', 'pending', 'floors']`, your chart and the `expect` that `commit` was given. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
 4. For `'write'`, insert the row, its notes and its legs, and set `last_recorded`. For `'duplicate'`, write nothing and return `found.byKey`. Commit.
 
-For `found.available`, run this for the account and currency of each leg of `t`, after the row is locked. `$3` is `1` for an asset or expense account and `-1` for another, by your chart, and the answer is `$3` times the sum:
+For `found.available`, run this once for each account and currency among `t`'s legs, after the row is locked. `$3` is `1` for an asset or expense account and `-1` for another, by your chart, and the answer is `$3` times the sum:
 
 ```sql
 SELECT COALESCE(SUM(l.amount), 0) FROM ledger_leg l JOIN ledger t ON t.seq = l.seq
@@ -743,7 +743,7 @@ A store computes its own balances (without the holds), or loads transactions int
 
 `exchange(fields: ExchangeFields): Transaction`
 
-`fields` are `from`, `to`, `trading` and `account` (accounts), `amount` (`Money` in `rate.from`), `rate` (a [`Rate`](convert.md)), optionally `rounding`, and those of a transaction but `follows`, `residuals` and `rates`. The legs, in this order, are `from` -amount, `trading` +amount, `trading` -value and `to` +value, where value is `amount` at `rate` in `rate.to`, rounded once. A value of zero has no legs in that currency. What rounding left out is one [residual](#residuals) on `trading` with `account`, `exact - posted`; there is none when nothing was left out. `rates` holds the rate used. It builds the transaction; you post it.
+`fields` are `from`, `to`, `trading` and `account` (accounts), `amount` (`Money` in `rate.from`), `rate` (a [`Rate`](convert.md)), optionally `rounding`, and those of a transaction but `follows`, `pending`, `residuals` and `rates`. The legs, in this order, are `from` -amount, `trading` +amount, `trading` -value and `to` +value, where value is `amount` at `rate` in `rate.to`, rounded once. A value of zero has no legs in that currency. What rounding left out is one [residual](#residuals) on `trading` with `account`, `exact - posted`; there is none when nothing was left out. `rates` holds the rate used. It builds the transaction; you post it.
 
 ```ts
 import { money } from '@ducatjs/money';

@@ -2528,6 +2528,13 @@ def floor_rows() -> list:
         [bank],
         expects={0: expecting(note("assets:receivable", "income:interest", "1/7"))},
     )
+    seventh = note("assets:receivable", "income:interest", "1/7")
+    steps(
+        "an expectation that holds does not lift the floor",
+        [paid, noted("n", [seventh]), tx("t", pair(sales, bank, "151.00")), tx("u", pair(sales, bank, "150.00"))],
+        [bank],
+        expects={2: expecting(seventh), 3: expecting(seventh)},
+    )
     return rows
 
 
@@ -2837,6 +2844,16 @@ def held_commit_rows(commit, held) -> list:
         commit("a void needs no available", void, floors(target=holding), chart),
         commit("a reversal needs no available", undo("b4", raising), floors(target=raising), chart),
         commit("follows comes before the floor", lower | {"follows": {"kind": "reverses", "id": "no"}}, floors(), chart),
+        *(
+            commit(
+                f"an expectation that holds, {name}",
+                lower,
+                able(["residuals", *both], available=[standing(amount)], carried=[note("assets:receivable", "income:interest", "1/7")]),
+                chart,
+                expecting(note("assets:receivable", "income:interest", "1/7")),
+            )
+            for name, amount in (("and too little available", "29.99"), ("and enough available", "30.00"))
+        ),
         commit("recorded before the floor", lower | {"recorded": "2026-01-01T00:00:00.000Z"}, floors(standing("0.00")), chart),
     ]
     two = tx("two", pair(sales, bank, "1.00") + pair(sales, "assets:spare", "1.00", "USD"), key="k2")

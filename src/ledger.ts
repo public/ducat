@@ -868,7 +868,7 @@ interface Bounds {
 }
 
 export interface TrialBalance {
-  /** One row per account that has legs and per currency, by account and then currency. */
+  /** One row per account and currency that a posted leg has, by account and then currency. */
   readonly rows: readonly {
     readonly account: string;
     readonly currency: string;

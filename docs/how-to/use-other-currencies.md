@@ -74,5 +74,6 @@ Names and symbols come from the runtime's `Intl`, so they follow its CLDR versio
 
 ## Related
 
+- [How to track shares, crypto and points](track-shares-crypto-and-points.md): a journal of holdings, and their value on a day
 - Reference: [currency entries](../reference/currencies.md), [`defineCurrency` and `CustomCurrencies`](../reference/money.md), [currency data](../reference/currency-data.md), [known limitations](../reference/limitations.md)
 - Explanation: [Decisions](../explanation/decisions.md) (withdrawn codes, minor units as powers of ten)
