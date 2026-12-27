@@ -37,6 +37,9 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   the new field, and an older ducat refuses it. There is no revaluation yet.
 - `@ducatjs/money/ledger/utxo`, a new entry: `output`, `outputsOf`, `spend`, `select`,
   `selectExact` and `provenance`.
+- `@ducatjs/money/ledger/utxo`: lots. `buy` makes a lot, an output that carries its cost; `sell`
+  takes from the lots it is given, in that order, and returns the transaction, the cost and the gain;
+  `oldestFirst` and `newestFirst` order them by the day of acquisition.
 - A guide, [How to track shares, crypto and points](docs/how-to/track-shares-crypto-and-points.md):
   commodities as currencies in `/ledger`, with a price history.
 - A guide, [How to round tax on an invoice](docs/how-to/round-tax-on-an-invoice.md): per line or once

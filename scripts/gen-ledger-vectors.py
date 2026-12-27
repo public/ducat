@@ -75,6 +75,7 @@ and check that nothing changed with --check.
 """
 import datetime
 import json
+import math
 import random
 import re
 import sys
@@ -3958,9 +3959,6 @@ def book_rows() -> list:
     first = good[0]
     for name, second in (
         ("the second leg has its book", good[1]),
-        ("the second leg has none", leg("assets:b", "-100.00", "USD")),
-        ("the second book has the other sign", at_cost("assets:b", "-100.00", "92.00")),
-        ("the second book is in another currency", at_cost("assets:b", "-100.00", "-92.00", reporting="JPY")),
         ("the second books do not sum to zero", at_cost("assets:b", "-100.00", "-91.99")),
         ("the second book is finer and does not sum to zero", at_cost("assets:b", "-100.00", "-92.001")),
         ("the second book is finer and the same", at_cost("assets:b", "-100.00", "-92.000")),
@@ -3970,7 +3968,19 @@ def book_rows() -> list:
         ("the second book has a number for its amount", leg("assets:b", "-100.00", "USD") | {"book": {"amount": -92, "currency": "EUR"}}),
     ):
         add(name, [pair_of(first, second)], carrying=[("assets:a", "USD"), ("assets:b", "USD")])
-    # the books balance without the faulty legs' rule: only that rule refuses these
+    # one fault each: the books balance with or without the rule named, so only that rule refuses
+    for name, legs in (
+        ("the second leg has none", [at_cost("assets:a", "100.00", "0.00"), leg("assets:b", "-100.00", "USD")]),
+        ("the second book has the other sign", [
+            first, at_cost("assets:b", "-100.00", "92.00"),
+            at_cost("assets:c", "-100.00", "-184.00"), at_cost("assets:d", "100.00", "0.00"),
+        ]),
+        ("the second book is in another currency", [
+            first, at_cost("assets:b", "-100.00", "-92", reporting="JPY"),
+            at_cost("assets:c", "100.00", "92", reporting="JPY"), at_cost("assets:d", "-100.00", "-92.00"),
+        ]),
+    ):
+        add(name, [tx("p", legs)], carrying=[("assets:a", "USD"), ("assets:b", "USD")])
     add("a leg has no book and the books of the others sum to zero", [
         tx("p", [good[0], good[1], leg("assets:c", "-5.00", "USD"), leg("assets:d", "5.00", "USD")]),
     ])
@@ -3981,7 +3991,7 @@ def book_rows() -> list:
         ]),
     ])
     add("the second leg is in the books' currency and has a book", [
-        tx("p", [leg("assets:a", "100.00"), at_cost("assets:b", "-100.00", "-100.00", "EUR")]),
+        tx("p", [leg("assets:a", "100.00"), at_cost("assets:b", "-100.00", "0.00", "EUR")]),
     ])
     add("the books' currency is that of the books, not the journal's", [
         tx("p", [leg("assets:a", "1.00", "USD"), at_cost("assets:b", "-1.00", "0.00", "USD", "USD")]),
@@ -4228,6 +4238,7 @@ def average_rows() -> list:
     rows = [
         average_row("14 of 68 units carried at 60.00", "68", "60.00", "14"),
         average_row("the whole quantity takes the whole book", "68", "60.00", "68"),
+        average_row("with no mode a tie goes away from zero, not to the even cent", "2", "0.01", "1"),
         average_row("the whole takes a book finer than the currency", "3.00", "0.005", "3.00", "floor"),
         average_row("a part of a finer book, at its scale", "3", "0.005", "2", "ceil"),
         average_row("a finer book sets the scale", "3.00", "1.0000", "1.00"),
@@ -4286,6 +4297,366 @@ def build_book() -> str:
         "The average cost of a part of what an account carries at a book value.",
         provenance(),
         [{"op": "ledger.averageCost", "description": "One case per row.", "rows": average_rows()}],
+    )
+
+
+# Lots (ducat-523.9), from "Lots" in the design.
+
+FIELDS = ("id", "effective", "recorded", "key", "follows", "pending", "description", "metadata", "residuals", "rates")
+
+
+def required(data: dict, names: tuple, optional: tuple = ()) -> None:
+    """The fields a builder takes: its own and those of a transaction."""
+    if set(data) - {*names, *optional, *FIELDS}:
+        raise Refused("type")
+    if any(name not in data for name in names):
+        raise Refused("type")
+
+
+def account_name(value) -> str:
+    if not isinstance(value, str):
+        raise Refused("type")
+    if not valid_account(value):
+        raise Refused("range")
+    return value
+
+
+def money_json(value: Fraction, currency: str, scale: int) -> dict:
+    out = money(value, currency, scale)
+    del out["scale"]
+    return out
+
+
+def read_amount(data) -> tuple:
+    """Money's currency, value and scale."""
+    currency, value = read_money(data)
+    check_currency(currency)
+    return currency, value, max(EXPONENT[currency], decimals(data["amount"]))
+
+
+def built(data: dict, legs: list) -> dict:
+    """The transaction of the builder's other fields and these legs, with every rule it has."""
+    out = {"version": 1, **{name: data[name] for name in FIELDS if name in data}, "legs": legs}
+    read_transaction(out)
+    return out
+
+
+def posting(account, value, currency, scale, book=None, **mark) -> dict:
+    out = {"account": account, "amount": money_json(value, currency, scale)}
+    if book is not None:
+        out["book"] = money_json(book[1], book[0], book[2])
+    out.update(mark)
+    return out
+
+
+def buy(data: dict) -> dict:
+    required(data, ("to", "from", "trading", "amount", "cost", "id", "effective"), ("lotMetadata",))
+    to, source, trading = (account_name(data[name]) for name in ("to", "from", "trading"))
+    currency, value, scale = read_amount(data["amount"])
+    reporting, cost, cost_scale = read_amount(data["cost"])
+    if value <= 0 or cost < 0 or reporting == currency or to in (source, trading):
+        raise Refused("range")
+    check_date(data["effective"])
+    metadata = dict(read_metadata(data.get("lotMetadata", {})))
+    metadata.setdefault("acquired", data["effective"])
+    check_date(metadata["acquired"])
+    legs = [
+        posting(to, value, currency, scale, (reporting, cost, cost_scale), output={"metadata": metadata}),
+        posting(trading, -value, currency, scale, (reporting, -cost, cost_scale)),
+    ]
+    if cost:
+        legs += [posting(trading, cost, reporting, cost_scale), posting(source, -cost, reporting, cost_scale)]
+    return {"transaction": built(data, legs)}
+
+
+def lot_order(outputs, newest: bool) -> list:
+    """The ids by the day of acquisition, ties in the order given."""
+    if not isinstance(outputs, list):
+        raise Refused("type")
+    records = [read_output(item) for item in outputs]
+    days = []
+    for record in records:
+        day = dict(record["metadata"]).get("acquired", record["effective"])
+        check_date(day)
+        days.append(day)
+    # Python's sort keeps ties as given, reversed or not
+    order = sorted(range(len(records)), key=lambda at: days[at], reverse=newest)
+    return [records[at]["id"] for at in order]
+
+
+def sell(data: dict) -> dict:
+    required(data, ("lots", "amount", "to", "trading", "proceeds", "gain", "id", "effective"))
+    if not isinstance(data["lots"], list):
+        raise Refused("type")
+    lots = [read_output(item) for item in data["lots"]]
+    if not lots or len({lot["id"] for lot in lots}) != len(lots):
+        raise Refused("range")
+    account, currency = lots[0]["account"], lots[0]["currency"]
+    for lot in lots:
+        if lot["currency"] != currency:
+            raise Refused("type")  # a CurrencyMismatchError, which is a TypeError
+        if lot["account"] != account or lot["value"] < 0 or lot["book"] is None:
+            raise Refused("range")
+    reporting = lots[0]["book"][0]
+    if any(lot["book"][0] != reporting for lot in lots):
+        raise Refused("range")
+    sold_currency, sold, sold_scale = read_amount(data["amount"])
+    if sold_currency != currency:
+        raise Refused("type")
+    if sold <= 0 or sold > sum(lot["value"] for lot in lots):
+        raise Refused("range")
+    into, proceeds, proceeds_scale = read_amount(data["proceeds"])
+    if into != reporting:
+        raise Refused("type")
+    if proceeds < 0:
+        raise Refused("range")
+    to, trading, gain_account = (account_name(data[name]) for name in ("to", "trading", "gain"))
+    if account in (to, trading, gain_account):
+        raise Refused("range")
+
+    taken, total = [], Fraction(0)
+    for lot in lots:
+        taken.append(lot)
+        total += lot["value"]
+        if total >= sold:
+            break
+    legs = []
+    for lot in taken:
+        mark = {"id": lot["id"]}
+        if lot["metadata"]:
+            mark["metadata"] = dict(lot["metadata"])
+        _, book, book_scale = lot["book"]
+        legs.append(posting(account, -lot["value"], currency, lot["scale"], (reporting, -book, book_scale), spends=mark))
+    cost = sum(lot["book"][1] for lot in taken)
+    cost_scale = max(lot["book"][2] for lot in taken)
+    rest = total - sold
+    if rest:
+        last = taken[-1]
+        _, book, book_scale = last["book"]
+        # the part sold of the last lot, cut toward zero at the decimals of its book
+        units = int(book * 10**book_scale)
+        part = units * (last["value"] - rest) / last["value"]
+        kept = Fraction(units - math.floor(part), 10**book_scale)
+        cost -= kept
+        scale = max([sold_scale] + [lot["scale"] for lot in taken])
+        metadata = dict(last["metadata"])
+        metadata.setdefault("acquired", last["effective"])
+        legs.append(posting(account, rest, currency, scale, (reporting, kept, book_scale), output={"metadata": metadata}))
+    legs.append(posting(trading, sold, currency, sold_scale, (reporting, cost, cost_scale)))
+    if cost:
+        legs.append(posting(trading, -cost, reporting, cost_scale))
+    gain = proceeds - cost
+    gain_scale = max(cost_scale, proceeds_scale)
+    if gain:
+        legs.append(posting(gain_account, -gain, reporting, gain_scale))
+    if proceeds:
+        legs.append(posting(to, proceeds, reporting, proceeds_scale))
+    return {
+        "transaction": built(data, legs),
+        "cost": money(cost, reporting, cost_scale),
+        "gain": money(gain, reporting, gain_scale),
+    }
+
+
+def buy_fields(amount="10", cost="1000.00", identifier="buy", **more) -> dict:
+    return {
+        "to": SHARES, "from": CASH, "trading": TRADE,
+        "amount": {"amount": amount, "currency": "USD"}, "cost": eur(cost),
+        "id": identifier, "effective": "2026-03-01", **more,
+    }
+
+
+SHARES, CASH, TRADE, GAINS = "assets:shares", "assets:bank", "equity:trading", "income:gains"
+
+
+def lot(name, amount="10.00", book="1000.00", acquired="2026-03-01", effective="2026-03-01", currency="USD", account=SHARES, reporting="EUR", **metadata) -> dict:
+    if acquired is not None:
+        metadata["acquired"] = acquired
+    out = {"id": name, "account": account, "amount": {"amount": amount, "currency": currency}}
+    if book is not None:
+        out["book"] = {"amount": book, "currency": reporting}
+    if metadata:
+        out["metadata"] = metadata
+    out["effective"] = effective
+    return out
+
+
+def sell_fields(lots, amount="4.00", proceeds="500.00", **more) -> dict:
+    return {
+        "lots": lots, "amount": {"amount": amount, "currency": "USD"},
+        "to": CASH, "trading": TRADE, "proceeds": eur(proceeds), "gain": GAINS,
+        "id": "sale", "effective": "2026-04-01", **more,
+    }
+
+
+def builder_row(description, function, fields) -> dict:
+    return {"description": description, "fields": fields, "result": attempt(function, fields)}
+
+
+def buy_rows() -> list:
+    cases = [
+        ("10 shares for 1,000.00", buy_fields()),
+        ("received for nothing: no legs of the cost", buy_fields(cost="0.00")),
+        ("the caller says when it was acquired", buy_fields(lotMetadata={"acquired": "2019-07-04", "price": "100"})),
+        ("acquired after the day of the books", buy_fields(lotMetadata={"acquired": "2026-03-02"})),
+        ("other metadata beside the day", buy_fields(lotMetadata={"ref": "T-1"})),
+        ("the transaction has metadata of its own", buy_fields(metadata={"ref": "T-1"}, description="a purchase", key="k")),
+        ("a hold", buy_fields(pending={})),
+        ("18 decimals", buy_fields(amount="0.000000000000000001")),
+        ("a cost finer than the currency", buy_fields(cost="0.0005")),
+        ("a day of acquisition that is no date", buy_fields(lotMetadata={"acquired": "2026-02-29"})),
+        ("an empty day of acquisition", buy_fields(lotMetadata={"acquired": ""})),
+        ("lot metadata that is no text", buy_fields(lotMetadata={"price": 100})),
+        ("an amount of zero", buy_fields(amount="0.00")),
+        ("an amount below zero", buy_fields(amount="-10")),
+        # no book of the other sign here: only the check of the amount refuses it
+        ("an amount below zero, received for nothing", buy_fields(amount="-10", cost="0.00")),
+        ("a cost below zero", buy_fields(cost="-0.01")),
+        ("a cost in the currency of the amount", buy_fields() | {"cost": {"amount": "1000.00", "currency": "USD"}}),
+        ("paid from the account that gets the lot", buy_fields() | {"from": SHARES}),
+        ("trading is the account that gets the lot", buy_fields() | {"trading": SHARES}),
+        # without legs of the cost, only the check of the account reads it
+        ("an account that is not one, of a leg left out", buy_fields(cost="0.00") | {"from": "assets::bank"}),
+        ("no account to pay, of a leg left out", without(buy_fields(cost="0.00"), "from")),
+        ("an effective that is no date", buy_fields(effective="2026-13-01")),
+        ("an effective that is no date, with its own day of acquisition", buy_fields(effective="2026-13-01", lotMetadata={"acquired": "2026-01-01"})),
+        ("another field", buy_fields(price="100")),
+    ]
+    return [builder_row(name, buy, fields) for name, fields in cases]
+
+
+def sell_rows() -> list:
+    one = lot("a")
+    two = [lot("a", "10.00", "1000.00"), lot("b", "10.00", "1200.00")]
+    three = [*two, lot("c", "5.00", "700.00")]
+    sevenths_of = lot("s", "7.00", "100.00")
+    cases = [
+        ("part of a lot, with a rest", sell_fields([one])),
+        ("a whole lot, exactly", sell_fields([one], "10.00")),
+        ("across two lots, with a rest of the second", sell_fields(three, "14.00", "1900.00")),
+        ("two lots exactly, the third left alone", sell_fields(three, "20.00", "2500.00")),
+        ("all of three lots", sell_fields(three, "25.00", "3000.00")),
+        ("at a loss", sell_fields([one], "4.00", "300.00")),
+        ("at cost: no leg of a gain", sell_fields([one], "4.00", "400.00")),
+        ("for nothing: written off", sell_fields([one], "4.00", "0.00")),
+        ("a lot received for nothing", sell_fields([lot("a", book="0.00")], "4.00", "50.00")),
+        ("nothing for nothing", sell_fields([lot("a", book="0.00")], "4.00", "0.00")),
+        ("a cost that does not divide is cut toward zero", sell_fields([sevenths_of], "1.00", "20.00")),
+        ("six sevenths", sell_fields([sevenths_of], "6.00", "20.00")),
+        ("a part so small that its cost is zero", sell_fields([lot("a", "10.00", "0.05")], "0.01", "1.00")),
+        ("the rest is left a cost of zero", sell_fields([lot("a", "10.00", "0.00")], "9.99", "1.00")),
+        ("weights of different scales", sell_fields([lot("a", "10", "1000.00")], "3.333", "400.00")),
+        ("18 decimals", sell_fields([lot("a", "1.000000000000000000", "1000.00")], "0.000000000000000001", "1.00")),
+        ("a book finer than the currency", sell_fields([lot("a", "3.00", "1.00000")], "1.00", "1.00")),
+        ("lots of different decimals", sell_fields([lot("a", "1.000", "10.000"), lot("b", "2.00", "20.00")], "2.00", "25.0000")),
+        ("a lot not reached does not set a scale", sell_fields([lot("a"), lot("b", "1.000000", "1.000000")])),
+        ("the amount sets the scale of the rest", sell_fields([one], "4.000000")),
+        ("a lot without a day of acquisition gives its rest its own effective", sell_fields([lot("a", acquired=None, effective="2025-05-05")])),
+        ("a malformed day of acquisition is copied", sell_fields([lot("a", acquired="May 2025")])),
+        ("an empty one is copied too", sell_fields([lot("a", acquired="")])),
+        ("the lot keeps its other metadata", sell_fields([lot("a", price="100", ref="T-1")])),
+        ("the transaction has metadata of its own", sell_fields([one], metadata={"ref": "S-1"}, description="a sale")),
+        ("a hold", sell_fields([one], pending={})),
+    ]
+    good = lot("a")
+    second = lambda **changes: [good, lot("b", **changes)]  # noqa: E731
+    cases += [
+        ("no lots", sell_fields([])),
+        ("lots that are no list", sell_fields({})),
+        ("more than the lots hold", sell_fields(two, "20.01")),
+        ("one lot twice", sell_fields([good, lot("a")])),
+        ("one lot twice, after what is needed", sell_fields([good, lot("b"), lot("b")])),
+        ("a lot of another account, after what is needed", sell_fields(second(account="assets:other"))),
+        ("a lot of another currency, after what is needed", sell_fields(second(currency="JPY"))),
+        ("a lot without a book, after what is needed", sell_fields(second(book=None))),
+        ("a position owed, after what is needed", sell_fields(second(amount="-10.00", book="-1000.00"))),
+        ("books of two currencies", sell_fields(second(reporting="JPY"))),
+        ("a lot of zero", sell_fields(second(amount="0.00", book="0.00"))),
+        ("a lot with another field", sell_fields([good, lot("b") | {"spent": True}])),
+        ("an amount of zero", sell_fields([good], "0.00")),
+        ("an amount below zero", sell_fields([good], "-4.00")),
+        ("an amount in another currency", sell_fields([good]) | {"amount": eur("4.00")}),
+        ("proceeds below zero", sell_fields([good], proceeds="-0.01")),
+        ("proceeds in another currency than the books", sell_fields([good]) | {"proceeds": {"amount": "500", "currency": "JPY"}}),
+        ("proceeds in the currency of the lots", sell_fields([good]) | {"proceeds": {"amount": "500.00", "currency": "USD"}}),
+        ("proceeds to the account of the lots", sell_fields([good], to=SHARES)),
+        ("trading is the account of the lots", sell_fields([good], trading=SHARES)),
+        ("the gain on the account of the lots", sell_fields([good], gain=SHARES)),
+        # the leg of each is left out, so only the check of the account reads it
+        ("proceeds of zero to an account that is not one", sell_fields([good], proceeds="0.00", to="assets::bank")),
+        ("no gain and an account for it that is not one", sell_fields([good], "4.00", "400.00", gain="income::gains")),
+        ("proceeds of zero to the account of the lots", sell_fields([good], proceeds="0.00", to=SHARES)),
+        ("no gain, and the account of the lots for it", sell_fields([good], "4.00", "400.00", gain=SHARES)),
+        ("an effective that is no date", sell_fields([good], effective="2026-13-01")),
+        ("another field", sell_fields([good], price="1")),
+        ("two gain accounts", sell_fields([good], loss="expenses:loss")),
+    ]
+    rows = [builder_row(name, sell, fields) for name, fields in cases]
+    rng = random.Random(SEED + 600)
+    for number in range(100):
+        lots = []
+        for at in range(rng.randrange(1, 6)):
+            places = rng.choice((0, 2, 2, 3))
+            units = rng.randrange(1, 40) * rng.choice((1, 10**places))
+            fine = rng.choice((2, 2, 4))
+            book = rng.choice((0, rng.randrange(1, 100_000)))
+            lots.append(lot(
+                f"r:{at}", money_text(Fraction(units, 10**places), places), money_text(Fraction(book, 10**fine), fine),
+                acquired=rng.choice((None, f"2026-0{rng.randrange(1, 4)}-01")),
+            ))
+        held = sum(Fraction(item["amount"]["amount"]) for item in lots)
+        thousandths = int(held * 1000)
+        sold = Fraction(rng.choice((thousandths, rng.randrange(1, thousandths + 1))), 1000)
+        cost = rng.choice((0, rng.randrange(1, 200_000)))
+        rows.append(builder_row(f"random {number}", sell, sell_fields(lots, money_text(sold, 3), money_text(Fraction(cost, 100), 2))))
+    return rows
+
+
+def order_row(description, outputs, newest: bool) -> dict:
+    return {"description": description, "outputs": outputs, "result": attempt(lot_order, outputs, newest)}
+
+
+def order_rows(newest: bool) -> list:
+    old, mid, new = (lot(name, acquired=day) for name, day in (("old", "2025-01-01"), ("mid", "2025-06-01"), ("new", "2026-01-01")))
+    cases = [
+        ("none", []),
+        ("one", [mid]),
+        ("by the day of acquisition", [mid, new, old]),
+        ("the rest of an old lot stands last", [mid, new, lot("rest", "6.00", "600.00", acquired="2025-01-01", effective="2026-02-01")]),
+        ("ties stay as given", [lot("b", acquired="2025-01-01"), mid, lot("a", acquired="2025-01-01"), lot("c", acquired="2025-01-01")]),
+        ("effective where there is no day of acquisition", [mid, lot("e", acquired=None, effective="2025-03-01"), old]),
+        ("the day of acquisition before effective", [mid, lot("x", acquired="2024-01-01", effective="2026-03-01")]),
+        ("without books, of any account and currency", [mid, lot("y", "-1", None, acquired="2025-02-01", currency="JPY", account=CASH)]),
+        ("the same output twice", [mid, old, mid]),
+        ("a day that is no date", [old, lot("m", acquired="2025-6-1")]),
+        ("a day that is no date, alone", [lot("m", acquired="2025-02-30")]),
+        ("an empty day", [old, lot("m", acquired="")]),
+        ("an output that is no object", [old, "b"]),
+        ("outputs that are no list", {}),
+    ]
+    rows = [order_row(name, outputs, newest) for name, outputs in cases]
+    rng = random.Random(SEED + 700 + newest)
+    for number in range(30):
+        outputs = [
+            lot(f"r:{at}", acquired=rng.choice((None, f"2026-01-0{rng.randrange(1, 5)}")), effective=f"2026-01-0{rng.randrange(1, 5)}")
+            for at in range(rng.randrange(2, 9))
+        ]
+        rows.append(order_row(f"random {number}", outputs, newest))
+    return rows
+
+
+def build_lots() -> str:
+    return file_text(
+        "ledger",
+        "lots",
+        "Lots: buying, selling and the order of acquisition.",
+        provenance(),
+        [
+            {"op": "ledger.buy", "description": "One case per row.", "rows": buy_rows()},
+            {"op": "ledger.sell", "description": "One case per row.", "rows": sell_rows()},
+            {"op": "ledger.oldestFirst", "description": "One case per row.", "rows": order_rows(False)},
+            {"op": "ledger.newestFirst", "description": "One case per row.", "rows": order_rows(True)},
+        ],
     )
 
 
@@ -4368,6 +4739,7 @@ if __name__ == "__main__":
             vector_path("ledger", "exchange"): build_exchange(),
             vector_path("ledger", "select"): build_select(),
             vector_path("ledger", "book"): build_book(),
+            vector_path("ledger", "lots"): build_lots(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

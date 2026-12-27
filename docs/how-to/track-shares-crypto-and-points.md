@@ -237,9 +237,205 @@ nonZero.total('EUR', prices, 'halfExpand'); // → 0.00 EUR
 
 A history looks back 4 days for a price unless you say otherwise. For things priced seldom, give a longer [`lookback`](../reference/rate-sources.md#ratehistory): how old a price may be is your choice.
 
+## Lots: what each purchase cost
+
+To say what a sale gained, keep each purchase apart. A **lot** is an [output](../reference/ledger.md#outputs) that carries its cost as its [`book`](../reference/ledger.md#book-values), in books kept in your reporting currency. [`buy`](../reference/ledger-utxo.md#buy) makes one and [`sell`](../reference/ledger-utxo.md#sell) takes from the lots you give it. Selling a lot here is bookkeeping of your own figures: ducat makes no claim that it satisfies any tax or accounting rule, and every name and figure is an illustration.
+
+```ts
+import { defineCurrency, money } from '@ducatjs/money';
+import { impliedRate } from '@ducatjs/money/convert';
+import { journal } from '@ducatjs/money/ledger';
+import { buy, oldestFirst, sell } from '@ducatjs/money/ledger/utxo';
+
+defineCurrency('ACME', 4);
+const books = journal({ book: 'EUR', chart: { 'assets:broker': { outputs: true } } });
+const on = (day: string) => ({ effective: day, recorded: `${day}T12:00:00.000Z` });
+const accounts = { to: 'assets:broker', from: 'assets:bank', trading: 'equity:trading' };
+
+// 10 shares for 1,000.00
+books.post(
+  buy({
+    ...accounts,
+    amount: money('10', 'ACME'),
+    cost: money('1000', 'EUR'),
+    id: 'buy-1',
+    ...on('2026-03-02'),
+  }),
+);
+
+// 4 of them sold for 500.00, the oldest lots first
+const sale = sell({
+  lots: oldestFirst(books.unspent('assets:broker', 'ACME')),
+  amount: money('4', 'ACME'),
+  to: 'assets:bank',
+  trading: 'equity:trading',
+  proceeds: money('500', 'EUR'),
+  gain: 'income:gains',
+  id: 'sell-1',
+  ...on('2026-03-05'),
+});
+books.post(sale.transaction);
+sale.cost; // → 400.00 EUR
+sale.gain; // → 100.00 EUR
+books.unspent('assets:broker').map((lot) => `${lot.amount} at ${lot.book}`); // → ['6.0000 ACME at 600.00 EUR']
+books.unspent('assets:broker')[0]!.metadata; // → { acquired: '2026-03-02' }
+books.balance('income:gains').get('EUR'); // → 100.00 EUR
+impliedRate(money('10', 'ACME'), money('1000', 'EUR')); // → 100
+```
+
+The last line is the price paid per share, exact.
+
+A lot sold in part is spent whole, and the rest is a new output with the same metadata and its share of the cost: the part sold is cut toward zero, so the two add up to what the lot cost. The day of acquisition is the metadata `acquired`, which `buy` sets to the day of the purchase unless `lotMetadata` gives one. Put a price or a broker's reference there too.
+
+**Which lots go first** is the list you give `sell`: `oldestFirst(…)` for FIFO, `newestFirst(…)` for LIFO, or lots you name yourself. Don't give it `unspent()` as it is: that lists in the order stored, and what stays of an old lot sold in part stands **last**. Lots of one day are taken in the order given, which after a partial sale is not the order bought; if that matters, keep a time in the metadata and sort by it. Leave out lots that are not yet effective on the day of the sale, or the journal refuses it.
+
+A sale for nothing (`proceeds` zero) writes the lot off. A fee you post yourself: paid to an expense account it leaves the gain as it is, taken off `proceeds` it makes the gain smaller. Which is right for you is not ducat's to say.
+
+To move a lot to another account, `spend` it into an output with the same metadata and book: `spend([lot], [output(debit('assets:other', lot.amount, lot.book), lot.metadata)], fields)`.
+
+### Sold for a third currency
+
+`proceeds` is in your books' currency. Shares sold for dollars, in books kept in EUR, are two transactions: a sale for what you take the dollars to be worth, then an [exchange](keep-books.md#change-currency) of that sum, with the books added to its legs.
+
+```ts
+import { defineCurrency, money } from '@ducatjs/money';
+import { exchangeRate } from '@ducatjs/money/convert';
+import { exchange, journal, transaction } from '@ducatjs/money/ledger';
+import { buy, sell } from '@ducatjs/money/ledger/utxo';
+
+defineCurrency('ACME', 4);
+const books = journal({ book: 'EUR', chart: { 'assets:broker': { outputs: true } } });
+const on = (day: string) => ({ effective: day, recorded: `${day}T12:00:00.000Z` });
+const cost = money('1000', 'EUR');
+books.post(
+  buy({
+    to: 'assets:broker',
+    from: 'assets:bank:eur',
+    trading: 'equity:trading',
+    amount: money('10', 'ACME'),
+    cost,
+    id: 'buy-1',
+    ...on('2026-03-02'),
+  }),
+);
+
+// 4 shares sold for 540.00 USD, which you take to be worth 500.00 EUR
+const worth = money('500', 'EUR');
+const sale = sell({
+  lots: books.unspent('assets:broker'),
+  amount: money('4', 'ACME'),
+  to: 'assets:bank:eur',
+  trading: 'equity:trading',
+  proceeds: worth,
+  gain: 'income:gains',
+  id: 'sell-1',
+  ...on('2026-03-05'),
+});
+books.post(sale.transaction);
+
+const { legs, ...fields } = exchange({
+  from: 'assets:bank:eur',
+  to: 'assets:bank:usd',
+  trading: 'equity:trading:EUR-USD',
+  account: 'income:rounding',
+  amount: worth,
+  rate: exchangeRate('EUR', 'USD', '1.08'),
+  id: 'fx-1',
+  ...on('2026-03-05'),
+});
+const booked = legs.map((leg) =>
+  leg.amount.currency === 'EUR'
+    ? leg
+    : { ...leg, book: leg.amount.isNegative() ? worth.negate() : worth },
+);
+books.post(transaction(booked, fields));
+books.balance('assets:bank:usd').get('USD'); // → 540.00 USD
+books.carrying('assets:bank:usd', 'USD')?.book; // → 500.00 EUR
+sale.gain; // → 100.00 EUR
+```
+
+### What you hold
+
+Reports are sums over `unspent()`. Value the total once; the values of single lots, each rounded, need not add up to it, so give each lot its share with [`allocate`](../reference/money.md):
+
+```ts
+import { defineCurrency, money, sum } from '@ducatjs/money';
+import { allocate } from '@ducatjs/money/allocate';
+import { convert, exchangeRate } from '@ducatjs/money/convert';
+import { journal } from '@ducatjs/money/ledger';
+import { buy } from '@ducatjs/money/ledger/utxo';
+
+defineCurrency('ACME', 4);
+const books = journal({ book: 'EUR', chart: { 'assets:broker': { outputs: true } } });
+for (const [id, amount] of [
+  ['a', '0.5'],
+  ['b', '0.5'],
+] as const) {
+  books.post(
+    buy({
+      to: 'assets:broker',
+      from: 'assets:bank',
+      trading: 'equity:trading',
+      amount: money(amount, 'ACME'),
+      cost: money('10', 'EUR'),
+      id,
+      effective: '2026-03-02',
+      recorded: '2026-03-02T12:00:00.000Z',
+    }),
+  );
+}
+const lots = books.unspent('assets:broker', 'ACME');
+const { quantity, book } = books.carrying('assets:broker', 'ACME')!;
+const value = convert(quantity, exchangeRate('ACME', 'EUR', '21.35'));
+value; // → 21.35 EUR
+value.subtract(book); // → 1.35 EUR (unrealised: nothing is posted)
+
+const price = exchangeRate('ACME', 'EUR', '21.35');
+sum(lots.map((lot) => convert(lot.amount, price))); // → 21.36 EUR (a cent more than the whole)
+const weights = lots.map((lot) => lot.amount.toJSON().amount);
+allocate(value, weights); // → [10.68 EUR, 10.67 EUR]
+```
+
+`unspent()` shows the lots of today. For those of an earlier day, load a journal with the history up to it.
+
+### Or the average cost
+
+The other way is an account **without** outputs, carried as one sum: `journal().carrying` and [`averageCost`](keep-books.md#what-a-foreign-balance-cost). An account is one or the other. The same two purchases and a sale of 4 shares:
+
+```ts
+import { defineCurrency, money } from '@ducatjs/money';
+import { averageCost, type Output } from '@ducatjs/money/ledger';
+import { newestFirst, oldestFirst, sell } from '@ducatjs/money/ledger/utxo';
+
+defineCurrency('ACME', 4);
+const lot = (id: string, cost: string, acquired: string) => ({
+  id,
+  account: 'assets:broker',
+  amount: money('10', 'ACME'),
+  book: money(cost, 'EUR'),
+  effective: acquired,
+});
+const lots = [lot('a:0', '1000', '2026-03-02'), lot('b:0', '1200', '2026-03-03')];
+const cost = (order: readonly Output[]) =>
+  sell({
+    lots: order,
+    amount: money('4', 'ACME'),
+    to: 'assets:bank',
+    trading: 'equity:trading',
+    proceeds: money('500', 'EUR'),
+    gain: 'income:gains',
+    id: 'sell-1',
+    effective: '2026-03-05',
+  }).cost;
+
+cost(oldestFirst(lots)); // → 400.00 EUR
+cost(newestFirst(lots)); // → 480.00 EUR
+averageCost({ quantity: money('20', 'ACME'), book: money('2200', 'EUR') }, money('4', 'ACME')); // → 440.00 EUR
+```
+
 ## What isn't there yet
 
-A leg can carry what it cost in your reporting currency, which `journal().carrying` sums and [`averageCost`](keep-books.md#what-a-foreign-balance-cost) shares out over a part sold. ducat picks no lots, works out no gain by itself and posts no unrealised gain. [The design](../explanation/ledger-design.md) describes what is planned.
+ducat posts no unrealised gain, and its lot reports are [sums you write](#what-you-hold), not functions. [The design](../explanation/ledger-design.md) describes what is planned.
 
 ## Related
 

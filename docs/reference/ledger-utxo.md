@@ -1,6 +1,6 @@
 # `@ducatjs/money/ledger/utxo`
 
-Outputs: legs of a [ledger](ledger.md) that can be spent once, as a whole, as a voucher or a coin is. This page is the reference of the functions that make and read them; the rules that a journal and a store apply to them are in [Outputs](ledger.md#outputs). Every name and figure here is an illustration.
+Outputs: legs of a [ledger](ledger.md) that can be spent once, as a whole, as a voucher, a coin or a lot of shares is. This page is the reference of the functions that make and read them; the rules that a journal and a store apply to them are in [Outputs](ledger.md#outputs). Every name and figure here is an illustration.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -111,7 +111,7 @@ sale.legs.map((leg) => `${leg.amount} at ${leg.book}`); // → ['-68.00 USD at -
 
 `select(unspent: readonly Output[], target: Money, strategy: Strategy): Selection | undefined`
 
-Takes outputs of `unspent` until they reach `target`, and returns `{ inputs, change }`: the outputs taken, in the order taken, and what they hold above the target, zero or more. `undefined` if all of them don't reach it. `strategy` is `'inOrder'`, in the order given, or `'largestFirst'`, the largest first and ties in the order given. `journal().unspent()` lists in the [order stored](ledger.md#unspent), which isn't age: an output of a transaction recorded late with an earlier `effective`, or one that a reversal restores, stands last, and `'inOrder'` takes it last. For another order, sort the list: `[...books.unspent(account)].sort(…)`.
+Takes outputs of `unspent` until they reach `target`, and returns `{ inputs, change }`: the outputs taken, in the order taken, and what they hold above the target, zero or more. `undefined` if all of them don't reach it. `strategy` is `'inOrder'`, in the order given, or `'largestFirst'`, the largest first and ties in the order given. `journal().unspent()` lists in the [order stored](ledger.md#unspent), which isn't age: an output of a transaction recorded late with an earlier `effective`, or one that a reversal restores, stands last, and `'inOrder'` takes it last. So `'inOrder'` over `unspent()` is not FIFO: what stays of an old output spent in part stands last too. For the order of acquisition give it [`oldestFirst`](#oldestfirst-and-newestfirst) of the list; for another, sort it.
 
 `target` is **positive** and so is `change`, whatever the sign of the outputs. `change` has the largest number of decimals of the target and the inputs. Neither strategy drops an input that turns out not to be needed, or promises the fewest.
 
@@ -159,9 +159,64 @@ Where an output came from. `books` is a journal, or anything with its `byId`. Th
 
 Outputs don't say which input paid which output, so ducat doesn't either: the change of an order came from all the vouchers the order spent. The walk goes through reversed spends like any other. An id that names no stored output, the output of a hold, or an input that `books` doesn't have is a `RangeError`; `books` with no `byId`, or an `id` that is no string, a `TypeError`.
 
+## Lots
+
+A **lot** is an output with a [`book`](ledger.md#book-values): `amount` is the quantity and `book` what it cost. There is no second field. [How to track shares](../how-to/track-shares-crypto-and-points.md#lots-what-each-purchase-cost) shows them in use. ducat makes no claim that a sale built here satisfies any tax or accounting rule.
+
+### buy
+
+`buy(fields: BuyFields): Transaction`
+
+| field         |                                                          |
+| ------------- | -------------------------------------------------------- |
+| `to`          | gets the lot: an account of outputs                      |
+| `from`        | pays for it                                              |
+| `trading`     | the [trading account](ledger.md#exchange-1)              |
+| `amount`      | the quantity, positive                                   |
+| `cost`        | what it cost in the books' currency, zero or more        |
+| `lotMetadata` | the lot's metadata; `acquired` is its day of acquisition |
+
+Every other field is one of [`transaction()`](ledger.md#transaction), `metadata` among them, which is the **transaction's**.
+
+The legs, in order: on `to`, `+amount` as an output with book `cost`; on `trading`, `-amount` with book `-cost`; on `trading`, `+cost`; on `from`, `-cost`. With a `cost` of zero there are only the first two. `lotMetadata.acquired` is set to `effective` unless you give it, as a real date `'YYYY-MM-DD'`, before `effective` or after. The lot bought by a `pending` purchase has the day of the hold, unless given.
+
+A `RangeError`: an `amount` of zero or less; a `cost` below zero or in the currency of `amount`; `from` or `trading` equal to `to`; an `acquired` that is no date. A `TypeError`: a wrong type or an unknown field.
+
+### sell
+
+`sell(fields: SellFields): { transaction: Transaction; cost: Money; gain: Money }`
+
+| field      |                                              |
+| ---------- | -------------------------------------------- |
+| `lots`     | the lots to take from, in the order to take  |
+| `amount`   | the quantity sold, positive                  |
+| `to`       | gets the proceeds                            |
+| `trading`  | the trading account                          |
+| `proceeds` | what it sold for in the books' currency, ≥ 0 |
+| `gain`     | the one account of the gain and of the loss  |
+
+Every other field is one of `transaction()`.
+
+Lots are taken in the order given until `amount` is reached; the others are left alone. Each taken is spent whole. What the last one has above `amount` goes back to the lots' account as an output, with the lot's metadata and its share of the cost. The cost of the part sold is [`averageCost`](ledger.md#averagecost)`(lot, sold, 'trunc')`, cut toward zero at the decimals of that lot's book (at least its currency's), and the rest keeps what is left of the book, as [`allocate`](money.md) with `remainder: 'last'` would split it. A lot without `acquired` gives its rest `acquired`, its own `effective`. A malformed `acquired` is copied as it is: a spend must repeat the lot's metadata, and `oldestFirst` is what refuses it.
+
+`cost` is the sum of the books sold and `gain` is `proceeds - cost`, negative for a loss. The legs, in order: a spend of each lot taken; the rest, if any; on `trading`, `+amount` with book `+cost`; on `trading`, `-cost`; on `gain`, `-gain`; on `to`, `+proceeds`. A leg of zero is left out. The rest has the most decimals of `amount` and the lots taken, `cost` of their books.
+
+A `RangeError`: no lots; an `amount` of zero or less or more than the lots hold; one id twice; lots of different accounts; a lot without a book, books of different currencies, or an amount below zero (**a position owed can't be sold this way yet**); `proceeds` below zero; `to`, `trading` or `gain` equal to the lots' account. A `CurrencyMismatchError`: a lot or an `amount` in another currency than the first lot's, or `proceeds` in another than the books'. All lots are checked, also those after the last one needed, and every account, also one whose leg is left out.
+
+`sell` and the two ordering functions check every lot they are given, so they take time in proportion to the lots **given**, not taken (some microseconds each).
+
+`sell` doesn't know which lots are spent, and compares no dates: the journal does. Of two sales built from one lot, the second is refused (`output`). A `pending` sale is a [hold](ledger.md#holds): it locks the lots, and its capture has exactly its legs, so the gain is the one reckoned when it was built. A [reversal](ledger.md#reversal) restores the lots with the metadata they had, so a lot made by hand without `acquired` comes back dated by the reversal: give `acquired` when you make a lot yourself.
+
+### oldestFirst and newestFirst
+
+`oldestFirst(outputs: readonly Output[]): readonly Output[]`
+`newestFirst(outputs: readonly Output[]): readonly Output[]`
+
+A new array of the outputs by the metadata `acquired`, or `effective` where there is none, the earliest or the latest first. **Both keep ties in the order given**, so `newestFirst` is not `oldestFirst` backwards. They take any outputs, with or without books. An `acquired` that is no real date `'YYYY-MM-DD'` is a `RangeError`.
+
 ## Types
 
-`Output`, `Strategy` (`'inOrder' | 'largestFirst'`), `Selection`, `ExactSelection` and `Provenance`; a leg's `output` and `spends` are fields of [`Leg`](ledger.md#types).
+`Output`, `Strategy` (`'inOrder' | 'largestFirst'`), `Selection`, `ExactSelection`, `Provenance`, `BuyFields`, `SellFields` and `Sale`; a leg's `output` and `spends` are fields of [`Leg`](ledger.md#types).
 
 ## Related
 

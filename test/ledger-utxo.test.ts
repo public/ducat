@@ -19,7 +19,16 @@ import {
   type Output,
   type Transaction,
 } from '../src/ledger.js';
-import { output, outputsOf, provenance, select, selectExact, spend } from '../src/utxo.js';
+import {
+  output,
+  outputsOf,
+  provenance,
+  select,
+  selectExact,
+  spend,
+  buy,
+  sell,
+} from '../src/utxo.js';
 
 const eur = (amount: string) => money(amount, 'EUR');
 const ANN = 'liabilities:vouchers:ann';
@@ -498,7 +507,7 @@ describe('JSON', () => {
 // --- a store written as the reference page says --------------------------------------------------
 
 /** The page's tables in memory: one lock, constraints that refuse, and the table of outputs. */
-function outputStore() {
+function outputStore(chart: Parameters<typeof checkCommit>[2] = CHART) {
   interface Row {
     output: Output;
     spentBy?: string | undefined;
@@ -532,13 +541,14 @@ function outputStore() {
           target: target === undefined ? undefined : await load(rows, target),
           targetFollowedBy: target === undefined ? undefined : await load(followed, target),
           lastRecorded,
-          supports: ['pending', 'outputs'] as const,
+          supports: ['pending', 'outputs', 'book'] as const,
+          book: 'EUR',
           outputs: spent.flatMap((id) => {
             const stands = table.get(id);
             return stands === undefined ? [] : [{ ...stands }];
           }),
         };
-        if (checkCommit(given, found, CHART) === 'duplicate') {
+        if (checkCommit(given, found, chart) === 'duplicate') {
           return { transaction: found.byKey!, duplicate: true };
         }
         await pause();
@@ -633,5 +643,42 @@ describe('a store with a table of outputs', () => {
     expect((await store.commit(taken)).duplicate).toBe(false);
     expect((await store.commit(taken)).duplicate).toBe(true);
     await expect(store.commit(redeem(inputs, 'late'))).rejects.toThrow('it is spent by "c"');
+  });
+});
+
+describe('two sales of one lot', () => {
+  it('stores one of them and refuses the other (output)', async () => {
+    const chart = { 'assets:shares': { outputs: true } };
+    const { store, unspent } = outputStore(chart);
+    const bought = buy({
+      to: 'assets:shares',
+      from: 'assets:bank',
+      trading: 'equity:trading',
+      amount: money('10', 'USD'),
+      cost: money('100', 'EUR'),
+      id: 'buy',
+      effective: '2026-03-01',
+      recorded: '2026-03-01T09:00:00.000Z',
+    });
+    await store.commit(bought);
+    const sale = (id: string) =>
+      sell({
+        lots: outputsOf(bought),
+        amount: money('4', 'USD'),
+        to: 'assets:bank',
+        trading: 'equity:trading',
+        proceeds: money('50', 'EUR'),
+        gain: 'income:gains',
+        id,
+        effective: '2026-03-02',
+        recorded: '2026-03-02T09:00:00.000Z',
+      }).transaction;
+    const results = await Promise.allSettled([store.commit(sale('a')), store.commit(sale('b'))]);
+    expect(
+      results.map((result) =>
+        result.status === 'fulfilled' ? 'stored' : (result.reason as LedgerConflictError).reason,
+      ),
+    ).toEqual(['stored', 'output']);
+    expect(unspent()).toEqual(['a:1']);
   });
 });

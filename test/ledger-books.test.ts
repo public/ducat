@@ -176,6 +176,32 @@ describe('the rules of books', () => {
     expect(error.message).toBe('Unbalanced transaction: USD 1.00');
   });
 
+  it('refuse a book of the other sign than its amount', () => {
+    // the books still sum to zero, so only the sign rule refuses it
+    const error = thrown(
+      lines(
+        { account: BANK, amount: usd('100'), book: eur('92') },
+        { account: TRADING, amount: usd('-100'), book: eur('92') },
+        { account: CASH, amount: usd('-100'), book: eur('-184') },
+        { account: CASH, amount: usd('100'), book: eur('0') },
+      ),
+    );
+    expect([error.constructor, error.message]).toEqual([
+      RangeError,
+      `A leg of ${TRADING} has a book of the other sign`,
+    ]);
+  });
+
+  it('hold whichever leg has the first book', () => {
+    const [bought, paidIn, costIn, paid] = purchase('a', '100', '92').legs as [Leg, Leg, Leg, Leg];
+    // the legs in the books' currency first
+    const entry = transaction([costIn, paid, bought, paidIn], { id: 'a', ...on() });
+    expect(refusal(() => journal().post(entry))).toBe('book');
+    expect(refusal(lines(costIn, paid, bought, { account: TRADING, amount: usd('-100') }))).toBe(
+      RangeError,
+    );
+  });
+
   it('name the leg without a book, and two currencies', () => {
     expect(thrown(lines(debit(BANK, usd('1'), eur('1')), credit(TRADING, usd('1')))).message).toBe(
       `A leg of ${TRADING} has no book`,
@@ -207,6 +233,23 @@ describe('a journal with a book currency', () => {
     expect(thrown(() => journal({ book: 'GBP' }).post(entry)).message).toBe(
       'The books are in GBP, not EUR',
     );
+  });
+
+  it('compares every book of a retry', () => {
+    const books = journal({ book: 'EUR' });
+    const both = (second: string) =>
+      transaction(
+        [
+          ...purchase('a', '100', '92').legs,
+          // only the books differ between two of these: every amount is the same
+          debit(BANK, usd('10'), eur(second)),
+          credit(TRADING, usd('10'), eur(second)),
+        ],
+        { id: 'a', ...on() },
+      );
+    books.post(both('9'));
+    expect(refusal(() => books.post(both('8')))).toBe('key');
+    expect(books.post(both('9')).duplicate).toBe(true);
   });
 
   it('keeps nothing of a refused transaction in what it carries', () => {
@@ -242,6 +285,12 @@ describe('averageCost', () => {
     }
     // as everywhere, an unknown mode is met when there is something to round
     expect(refusal(() => averageCost(of, usd('14'), 'up' as never))).toBe(RangeError);
+  });
+
+  it('rounds halfExpand with no mode given', () => {
+    expect(String(averageCost({ quantity: usd('2'), book: eur('0.01') }, usd('1')))).toBe(
+      '0.01 EUR',
+    );
   });
 
   it('rounds the magnitude, for a liability as for an asset', () => {
@@ -341,6 +390,52 @@ describe('outputs with books', () => {
     books.post(reversal(sale, { id: 'c', ...on(2) }));
     expect(books.unspent(WALLET).map((o) => String(o.book))).toEqual(['60.00 EUR']);
     expect(String(books.carrying(WALLET, 'USD')!.book)).toBe('60.00 EUR');
+  });
+
+  it('are each negated by a spend', () => {
+    const two = transaction(
+      [
+        output(debit(WALLET, usd('68'), eur('60'))),
+        output(debit(WALLET, usd('10'), eur('9'))),
+        credit(TRADING, usd('78'), eur('69')),
+      ],
+      { id: 'two', ...on() },
+    );
+    const sale = spend(outputsOf(two), [debit(TRADING, usd('78'), eur('69'))], {
+      id: 'b',
+      ...on(1),
+    });
+    expect(sale.legs.slice(0, 2).map((line) => line.book)).toEqual([eur('-60'), eur('-9')]);
+    journal({ chart, book: 'EUR', history: [two, sale] });
+  });
+
+  it('need the feature book, whichever of the outputs found has one', () => {
+    const two = transaction(
+      [
+        output(debit(WALLET, eur('1'))),
+        output(debit(WALLET, usd('10'), eur('9'))),
+        credit(CASH, eur('1')),
+        credit(TRADING, usd('10'), eur('9')),
+      ],
+      { id: 'two', ...on() },
+    );
+    const [plainOne, bookedOne] = outputsOf(two);
+    // a spend without books, which leaves only the found output to ask for the feature
+    const sale = transaction(
+      [plainOne!, bookedOne!].flatMap(({ id, account, amount }) => [
+        { account, amount: amount.negate(), spends: { id } },
+        { account: TRADING, amount },
+      ]),
+      { id: 'b', ...on(1) },
+    );
+    const found = {
+      supports: ['outputs'] as const,
+      outputs: [{ output: plainOne! }, { output: bookedOne! }],
+      lastRecorded: two.recorded,
+    };
+    expect(thrown(() => checkCommit(sale, found, chart)).message).toBe(
+      "The store does not support 'book': list it in found.supports once it does",
+    );
   });
 
   it('are spent with their book or not at all', () => {

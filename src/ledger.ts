@@ -181,7 +181,7 @@ type Values = Readonly<Record<string, unknown>>;
 const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
 const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
 const EXCHANGE = [...REVERSAL, 'from', 'to', 'trading', 'account', 'amount', 'rate', 'rounding'];
-const FIELDS = [...REVERSAL, 'follows', 'pending', 'residuals', 'rates'];
+export const FIELDS = [...REVERSAL, 'follows', 'pending', 'residuals', 'rates'];
 const TRANSACTION = [...FIELDS, 'legs'];
 const LEG = ['account', 'amount', 'book', 'output', 'spends'];
 const AVAILABLE = ['account', 'amount'];
@@ -283,7 +283,7 @@ function badLeg(account: string, why: string): never {
   throw new RangeError(`A leg of ${account} ${why}`);
 }
 
-function accountName(value: unknown): string {
+export function accountName(value: unknown): string {
   const name = string(value, 'account');
   if (name.split(':').some((segment) => segment === '' || segment.trim() !== segment)) {
     throw new RangeError(`Invalid account name ${JSON.stringify(name)}`);
@@ -474,7 +474,7 @@ function plain(value: unknown, what: string): Values {
 }
 
 /** 'YYYY-MM-DD', a real day. */
-function day(value: unknown, what: string): string {
+export function day(value: unknown, what: string): string {
   const text = string(value, what);
   // the first 24 characters of the appended text are the date itself only if it has 10
   if (!isInstant(`${text}T00:00:00.000Z`)) {
@@ -492,7 +492,7 @@ function instant(value: unknown, what: string): string {
   return text;
 }
 
-function metadataCopy(value: unknown): Readonly<Record<string, string>> | undefined {
+export function metadataCopy(value: unknown): Readonly<Record<string, string>> | undefined {
   const source = plain(value, 'metadata');
   const entries: [string, string][] = [];
   for (const name of Object.keys(source)) {

@@ -37,7 +37,15 @@ import {
   type Expectations,
   type Output,
 } from '../../src/ledger.js';
-import { provenance, select, selectExact } from '../../src/utxo.js';
+import {
+  buy,
+  newestFirst,
+  oldestFirst,
+  provenance,
+  select,
+  selectExact,
+  sell,
+} from '../../src/utxo.js';
 import {
   assess,
   levyRule,
@@ -1498,6 +1506,56 @@ function ledgerFoundOutputs(value: unknown): unknown {
 
 const ledgerList = (value: unknown) => (Array.isArray(value) ? value.map(ledgerOutput) : value);
 
+// a row's fields of buy() or sell(), with its Money and its lots built
+function ledgerBuilder(value: unknown): Row {
+  const fields = { ...(value as Row) };
+  for (const name of ['amount', 'cost', 'proceeds']) {
+    if (name in fields) {
+      fields[name] = ledgerMoney(fields[name]);
+    }
+  }
+  if ('lots' in fields) {
+    fields['lots'] = ledgerList(fields['lots']);
+  }
+  return fields;
+}
+
+function checkBuyRow(row: Row): string[] {
+  const made = ledgerOutcome(() => ({
+    transaction: transactionToJSON(buy(ledgerBuilder(row['fields']) as never)),
+  }));
+  return sameAsJSON(made, row);
+}
+
+function checkSellRow(row: Row): string[] {
+  const made = ledgerOutcome(() => {
+    const { transaction, cost, gain } = sell(ledgerBuilder(row['fields']) as never);
+    return {
+      transaction: transactionToJSON(transaction),
+      cost: specMoney(cost),
+      gain: specMoney(gain),
+    };
+  });
+  return sameAsJSON(made, row);
+}
+
+// as JSON, in which the row's Money has no scale
+function sameAsJSON(made: unknown, row: Row): string[] {
+  const actual = JSON.parse(JSON.stringify(made)) as unknown;
+  return isDeepStrictEqual(actual, row['result'])
+    ? []
+    : [`${String(row['description'])}: ${JSON.stringify(actual)}`];
+}
+
+const checkOrderRow =
+  (order: typeof oldestFirst) =>
+  (row: Row): string[] => {
+    const made = ledgerOutcome(() =>
+      order(ledgerList(row['outputs']) as Output[]).map(({ id }) => id),
+    );
+    return sameAsJSON(made, row);
+  };
+
 function checkSelectRow(row: Row): string[] {
   const selected = ledgerOutcome(() => {
     const result = select(
@@ -1739,6 +1797,10 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.exchange': { expects: ['result'], checkRow: checkExchangeRow },
   'ledger.select': { expects: ['result'], checkRow: checkSelectRow },
   'ledger.selectExact': { expects: ['result'], checkRow: checkSelectExactRow },
+  'ledger.buy': { expects: ['result'], checkRow: checkBuyRow },
+  'ledger.sell': { expects: ['result'], checkRow: checkSellRow },
+  'ledger.oldestFirst': { expects: ['result'], checkRow: checkOrderRow(oldestFirst) },
+  'ledger.newestFirst': { expects: ['result'], checkRow: checkOrderRow(newestFirst) },
   ...RATE_OPERATIONS,
   ...SOURCE_OPERATIONS,
   ...WIRE_OPERATIONS,

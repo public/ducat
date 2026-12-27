@@ -2,7 +2,7 @@
 
 Transactions that balance in every currency, a journal that stores them and reports balances, idempotency keys, reversals, holds with their captures, voids and expiries, floors on what is available, notes of what rounding left out with their settlement, exchange between currencies, book values with average cost, and the check a database makes before it writes. **Installs:** nothing: free functions and plain data. Not part of `/fn` or `/all`, where names such as `transaction` and `debit` would say too little.
 
-Related: [keep books](../how-to/keep-books.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet: revaluation, lots and more.
+Related: [keep books](../how-to/keep-books.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet: revaluation and more.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -528,6 +528,8 @@ A transaction where any leg has a `book` is one with books, in the currency of t
 
 Each breach is a `RangeError`; the last is an `UnbalancedTransactionError` whose `imbalances` holds that one sum, at the largest scale of the books, with the message `Unbalanced book values: EUR 1.00`. So buying a foreign currency passes through a [trading account](#exchange-1), as above: its leg in the foreign currency carries the other book. A transaction without any `book` is allowed, whatever its currencies. Notes don't count. A book that isn't Money is a `TypeError`.
 
+**Outputs keep their book** ([outputs](#outputs)), and a spend negates it. So an output in another currency than the books', made without a book, can only be spent by a transaction without books: give the book when you make it. One in the books' currency never has a book, and is spent with books or without.
+
 `transaction()` doesn't know which currency your books are in. A journal does: one without `book` refuses a transaction with books, and one with it refuses books in another currency, both with `LedgerConflictError` of reason `book`, in a [replay](#replay) too.
 
 Balances, the trial balance, `available`, floors and `carried` leave books out. A [reversal](#reversal) negates them. A [retry](#post) compares them by value, as amounts. A [capture](#holds) has books of its own, which aren't compared with its hold's, except where its legs must be exactly the hold's ([outputs](#outputs)).
@@ -588,7 +590,7 @@ What `sold` of a quantity carried at `book` cost: `book × sold ÷ quantity`, ro
 `sold` is positive and the cost positive or zero, **for an asset and a liability alike**: paying back part of a foreign loan is the same sum, with a negative quantity and book. The cost never exceeds the book, in any mode, so selling to the end leaves zero.
 
 - `RangeError`: a `sold` of zero or less or more than there is, a quantity of zero, a book of the other sign than the quantity, and an unknown mode (met, as elsewhere, when there is something to round; `'unnecessary'` throws if there is).
-- `TypeError`: a field of `of` other than the two, what isn't Money, a `rounding` that is no string (a [rounding policy](policy.md) is not taken: it picks its own scale and step, and could round past the book). A `sold` in another currency than the quantity is a `CurrencyMismatchError`.
+- `TypeError`: a field of `of` other than the two, what isn't Money, a `rounding` that is no string, `null` aside, which counts as left out (a [rounding policy](policy.md) is not taken: it picks its own scale and step, and could round past the book). A `sold` in another currency than the quantity is a `CurrencyMismatchError`.
 
 **Nothing guards an average cost.** No [expectation](#expectations) covers it: a purchase stored between your computation and the sale changes the average, and the sale keeps the older one. No money is lost, since what isn't taken stays on the account, but it can leave a book on no units. So can reversing an earlier purchase after a sale: buy 14 for 14.00 and 54 for 46.00, sell 14 at the average book of 12.35, then reverse the second purchase: 0 units, carried at 1.65 (other figures leave it negative). The reversal is not refused, since it corrects the record. ducat has no revaluation yet; it is to clear such a rest.
 
@@ -1044,7 +1046,7 @@ What goes wrong without each:
 
 The columns must compare exactly, as JavaScript strings do (the accounts and currency of a note too): a case-insensitive collation would call the ids `A` and `a` one. The unique index on `follows_id` must let any number of rows be null. PostgreSQL's `text` refuses the character U+0000, and a lone surrogate doesn't survive UTF-8: refuse ids, keys and account names that hold either before you commit them. With a `jsonb` body, the insert also fails, and nothing is stored, when `description`, `metadata` (a name or a value) or a rate's `from`, `to`, `source` or `type`, or the currency code of a leg or a residual (possible only through `defineCurrency`), holds one. It also limits an index entry to about 2,700 bytes, so an id, a key, a followed id, or a note's two accounts and currency together, longer than that fails the insert unless it compresses well enough, and a `numeric` holds at most 131,072 digits before the point, which limits a note's numerator and denominator. ducat accepts all of these: refuse what your columns can't hold before you commit. The one lock puts all commits in line: that is the cost of the date rule.
 
-A store computes its own balances (without the holds), or loads transactions into `journal({ history })` to report them, **in the order committed** (`ORDER BY seq`, filled under the lock). `recorded` can't give that order: transactions may share it, and a journal refuses a reversal that comes before what it reverses.
+A store computes its own balances (without the holds), or loads transactions into `journal({ book, chart, history })` to report them, with the `book` and the `chart` you give `checkCommit` (without them a history that has books or outputs is refused, reason `book` or `account`), and **in the order committed** (`ORDER BY seq`, filled under the lock). `recorded` can't give that order: transactions may share it, and a journal refuses a reversal that comes before what it reverses.
 
 ## Exchange
 

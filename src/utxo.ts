@@ -2,10 +2,15 @@
 // (docs/explanation/ledger-design.md, "UTXO"). The rules that a journal and a store apply are in
 // ledger.ts; here are free functions that read each of the caller's values once.
 import {
+  FIELDS,
+  accountName,
+  averageCost,
+  day,
   fields,
   leg,
   list,
   marked,
+  metadataCopy,
   outputCopy,
   outputsMadeBy,
   string,
@@ -17,7 +22,16 @@ import {
   type Transaction,
   type TransactionFields,
 } from './ledger.js';
-import { CurrencyMismatchError, fromMinor, negate, toScaledUnits, type Money } from './money.js';
+import {
+  CurrencyMismatchError,
+  add,
+  compare,
+  fromMinor,
+  negate,
+  subtract,
+  toScaledUnits,
+  type Money,
+} from './money.js';
 
 /**
  * Marks a leg made by `debit` or `credit` as one that makes an output, with `metadata` if any. The
@@ -50,13 +64,15 @@ export function spend(
   if (spent.length === 0) {
     throw new RangeError('A spend needs an input');
   }
-  const spending = spent.map(({ id, account, amount, book, metadata }) => {
-    const spends = metadata === undefined ? { id } : { id, metadata };
-    return book === undefined
-      ? { account, amount: negate(amount), spends }
-      : { account, amount: negate(amount), book: negate(book), spends };
-  });
-  return transaction([...spending, ...(list(outputs, 'outputs') as Leg[])], about);
+  return transaction([...spent.map(spending), ...(list(outputs, 'outputs') as Leg[])], about);
+}
+
+/** The leg that spends `spent`: its negation, its book too, with the metadata it has. */
+function spending({ id, account, amount, book, metadata }: Output): Leg {
+  const spends = metadata === undefined ? { id } : { id, metadata };
+  return book === undefined
+    ? { account, amount: negate(amount), spends }
+    : { account, amount: negate(amount), book: negate(book), spends };
 }
 
 /** An output to choose from, with its size: the magnitude in units at the common scale. */
@@ -127,7 +143,9 @@ export interface Selection {
 /**
  * Takes outputs until they reach `target`, a positive amount whatever the outputs' sign: in the
  * order given, or the largest first. `undefined` if all of them don't reach it. It drops no input
- * that turns out not to be needed, and doesn't promise the fewest.
+ * that turns out not to be needed, and doesn't promise the fewest. The order of `unspent()` is the
+ * order stored, not of age: what stays of an old output spent in part stands last, so `'inOrder'`
+ * over it is not FIFO. Sort with `oldestFirst` first.
  */
 export function select(
   unspent: readonly Output[],
@@ -314,4 +332,211 @@ export function provenance(
     }
   }
   return Object.freeze(found);
+}
+
+/** What `transaction()` takes of a builder's fields, each read once. */
+function header(given: Readonly<Record<string, unknown>>): TransactionFields {
+  return Object.fromEntries(
+    FIELDS.map((name) => [name, given[name]]),
+  ) as unknown as TransactionFields;
+}
+
+export interface BuyFields extends TransactionFields {
+  /** Gets the lot, an account of outputs. */
+  readonly to: string;
+  /** Pays for it. */
+  readonly from: string;
+  readonly trading: string;
+  /** The quantity, positive. */
+  readonly amount: Money;
+  /** What it cost in the books' currency, zero or more. */
+  readonly cost: Money;
+  /** The lot's metadata; `metadata` is the transaction's. */
+  readonly lotMetadata?: Readonly<Record<string, string>>;
+}
+
+const BUY = [...FIELDS, 'to', 'from', 'trading', 'amount', 'cost', 'lotMetadata'];
+
+/**
+ * A purchase of a lot: `amount` on `to` as an output carried at `cost`, against `trading`, and
+ * `cost` from `from` to `trading`. The lot's metadata `acquired` is the day of `effective` unless
+ * `lotMetadata` gives one.
+ */
+export function buy(about: BuyFields): Transaction {
+  const given = fields(about, 'the fields', BUY);
+  const { to, from, trading, amount, cost, lotMetadata } = given;
+  const head = header(given);
+  const account = accountName(to);
+  const payer = accountName(from);
+  const through = accountName(trading);
+  const quantity = amountCopy(amount);
+  // a cost below zero or in the currency of the amount is refused by leg(), as any such book is
+  const paid = amountCopy(cost, 'cost');
+  if (toScaledUnits(quantity) <= 0n) {
+    throw new RangeError('The amount must be positive');
+  }
+  if (account === payer || account === through) {
+    throw new RangeError(`from and trading can't be ${account}`);
+  }
+  const effective = day(head.effective, 'effective');
+  const kept = lotMetadata === undefined ? undefined : metadataCopy(lotMetadata);
+  const acquired = day(kept?.['acquired'] ?? effective, 'acquired');
+  const legs = [
+    marked(leg(account, quantity, paid), { metadata: { ...kept, acquired } }, undefined),
+    leg(through, negate(quantity), negate(paid)),
+  ];
+  if (paid.minor !== 0) {
+    legs.push(leg(through, paid), leg(payer, negate(paid)));
+  }
+  return transaction(legs, head);
+}
+
+/** By the day of acquisition, `direction` 1 for the earliest first; ties as given. */
+function byDay(outputs: unknown, direction: 1 | -1): readonly Output[] {
+  return Object.freeze(
+    list(outputs, 'outputs')
+      .map((given) => {
+        const lot = outputCopy(given);
+        return { lot, on: day(lot.metadata?.['acquired'] ?? lot.effective, 'acquired') };
+      })
+      .sort((left, right) => direction * (Number(left.on > right.on) - Number(left.on < right.on)))
+      .map(({ lot }) => lot),
+  );
+}
+
+/**
+ * A new array of the outputs, the earliest acquired first: by the metadata `acquired`, or
+ * `effective` where there is none. Ties stay in the order given.
+ */
+export function oldestFirst(outputs: readonly Output[]): readonly Output[] {
+  return byDay(outputs, 1);
+}
+
+/** As `oldestFirst`, the latest acquired first. Ties stay in the order given here too. */
+export function newestFirst(outputs: readonly Output[]): readonly Output[] {
+  return byDay(outputs, -1);
+}
+
+export interface SellFields extends TransactionFields {
+  /** Taken in the order given until `amount` is reached. */
+  readonly lots: readonly Output[];
+  /** The quantity sold, positive. */
+  readonly amount: Money;
+  /** Gets the proceeds. */
+  readonly to: string;
+  readonly trading: string;
+  /** In the books' currency, zero or more. */
+  readonly proceeds: Money;
+  /** The account of the gain or loss. */
+  readonly gain: string;
+}
+
+export interface Sale {
+  readonly transaction: Transaction;
+  /** What the quantity sold was carried at. */
+  readonly cost: Money;
+  /** The proceeds less the cost: below zero for a loss. */
+  readonly gain: Money;
+}
+
+const SELL = [...FIELDS, 'lots', 'amount', 'to', 'trading', 'proceeds', 'gain'];
+
+/**
+ * A sale out of `lots`, in the order given. Each lot needed is spent whole; what the last has above
+ * `amount` goes back to its account as an output with its metadata, at its share of the cost, cut
+ * toward zero for the part sold. The gain goes through `trading` to `gain`, the proceeds to `to`.
+ * It doesn't know what is spent: the journal does.
+ */
+export function sell(about: SellFields): Sale {
+  const given = fields(about, 'the fields', SELL);
+  const { lots, amount, to, trading, proceeds, gain } = given;
+  const head = header(given);
+  const held = list(lots, 'lots').map(outputCopy);
+  const first = held[0];
+  if (first === undefined) {
+    throw new RangeError('A sale needs a lot');
+  }
+  if (new Set(held.map(({ id }) => id)).size !== held.length) {
+    throw new RangeError('A lot is there twice');
+  }
+  const { account } = first;
+  const { currency } = first.amount;
+  for (const lot of held) {
+    if (lot.amount.currency !== currency) {
+      throw new CurrencyMismatchError(currency, lot.amount.currency);
+    }
+    if (lot.account !== account) {
+      throw new RangeError('The lots are of different accounts');
+    }
+    if (lot.book === undefined) {
+      throw new RangeError(`A lot has no book`);
+    }
+    if (toScaledUnits(lot.amount) < 0n) {
+      throw new RangeError("A position owed can't be sold");
+    }
+  }
+  const reporting = first.book!.currency;
+  if (held.some(({ book }) => book!.currency !== reporting)) {
+    throw new RangeError('The lots are of different books');
+  }
+  const quantity = amountCopy(amount);
+  if (toScaledUnits(quantity) <= 0n) {
+    throw new RangeError('The amount must be positive');
+  }
+  const received = amountCopy(proceeds, 'proceeds');
+  if (toScaledUnits(received) < 0n) {
+    throw new RangeError('The proceeds are below zero');
+  }
+  const payee = accountName(to);
+  const through = accountName(trading);
+  const difference = accountName(gain);
+  if ([payee, through, difference].includes(account)) {
+    throw new RangeError(`to, trading and gain can't be ${account}`);
+  }
+
+  // compare() below refuses an amount in another currency, subtract() such proceeds
+  let sum = first.amount;
+  let cost = first.book!;
+  let count = 1;
+  while (compare(sum, quantity) < 0) {
+    const next = held[count++];
+    if (next === undefined) {
+      throw new RangeError('The lots hold less than the amount');
+    }
+    sum = add(sum, next.amount);
+    cost = add(cost, next.book!);
+  }
+  const taken = held.slice(0, count);
+  const legs = taken.map(spending);
+  const rest = subtract(sum, quantity);
+  if (rest.minor !== 0) {
+    const last = taken[count - 1]!;
+    // the part sold is cut toward zero; what stays keeps the remainder
+    const spent = averageCost(
+      { quantity: last.amount, book: last.book! },
+      subtract(last.amount, rest),
+      'trunc',
+    );
+    const keptBook = subtract(last.book!, spent);
+    cost = subtract(cost, keptBook);
+    const acquired = last.metadata?.['acquired'] ?? last.effective;
+    const metadata = { ...last.metadata, acquired };
+    legs.push(marked(leg(account, rest, keptBook), { metadata }, undefined));
+  }
+  legs.push(leg(through, quantity, cost));
+  if (cost.minor !== 0) {
+    legs.push(leg(through, negate(cost)));
+  }
+  const gained = subtract(received, cost);
+  if (gained.minor !== 0) {
+    legs.push(leg(difference, negate(gained)));
+  }
+  if (received.minor !== 0) {
+    legs.push(leg(payee, received));
+  }
+  return Object.freeze({
+    transaction: transaction(legs, head),
+    cost: Object.freeze(cost),
+    gain: Object.freeze(gained),
+  });
 }

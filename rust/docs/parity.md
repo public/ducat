@@ -282,15 +282,22 @@ Not ported yet: with the ledger. It also re-exports `Output` from `./ledger`, wh
 
 | TS | Rust | status | note |
 |---|---|---|---|
+| `BuyFields` | | missing | |
 | `ExactSelection` | | missing | |
 | `Provenance` | | missing | |
+| `Sale` | | missing | |
 | `Selection` | | missing | |
+| `SellFields` | | missing | |
 | `Strategy` | | missing | |
+| `buy` | | missing | |
+| `newestFirst` | | missing | |
+| `oldestFirst` | | missing | |
 | `output` | | missing | |
 | `outputsOf` | | missing | |
 | `provenance` | | missing | |
 | `select` | | missing | |
 | `selectExact` | | missing | |
+| `sell` | | missing | |
 | `spend` | | missing | |
 
 ### `./levies`
@@ -1428,7 +1435,7 @@ Re-exports every plugin entry and `./fn`'s functions, and installs every plugin'
 Every `missing` row, grouped into pull requests in the order users would hit them. None is decided yet; they are
 proposals.
 
-1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Carried`, `./ledger` `Carrying`, `./ledger` `ChartEntry`, `./ledger` `ExchangeFields`, `./ledger` `Expectations`, `./ledger` `Journal`, `./ledger` `Journal#available`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#carried`, `./ledger` `Journal#carrying`, `./ledger` `Journal#get`, `./ledger` `Journal#holds`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#unspent`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `LedgerStore`, `./ledger` `LedgerStore#commit`, `./ledger` `Leg`, `./ledger` `Output`, `./ledger` `Residual`, `./ledger` `SettlementFields`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `averageCost`, `./ledger` `checkCommit`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `exchange`, `./ledger` `journal`, `./ledger` `reversal`, `./ledger` `settle`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`, `./ledger/utxo` `ExactSelection`, `./ledger/utxo` `Provenance`, `./ledger/utxo` `Selection`, `./ledger/utxo` `Strategy`, `./ledger/utxo` `output`, `./ledger/utxo` `outputsOf`, `./ledger/utxo` `provenance`, `./ledger/utxo` `select`, `./ledger/utxo` `selectExact`, `./ledger/utxo` `spend`.
+1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Carried`, `./ledger` `Carrying`, `./ledger` `ChartEntry`, `./ledger` `ExchangeFields`, `./ledger` `Expectations`, `./ledger` `Journal`, `./ledger` `Journal#available`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#carried`, `./ledger` `Journal#carrying`, `./ledger` `Journal#get`, `./ledger` `Journal#holds`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#unspent`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `LedgerStore`, `./ledger` `LedgerStore#commit`, `./ledger` `Leg`, `./ledger` `Output`, `./ledger` `Residual`, `./ledger` `SettlementFields`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `averageCost`, `./ledger` `checkCommit`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `exchange`, `./ledger` `journal`, `./ledger` `reversal`, `./ledger` `settle`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`, `./ledger/utxo` `BuyFields`, `./ledger/utxo` `ExactSelection`, `./ledger/utxo` `Provenance`, `./ledger/utxo` `Sale`, `./ledger/utxo` `Selection`, `./ledger/utxo` `SellFields`, `./ledger/utxo` `Strategy`, `./ledger/utxo` `buy`, `./ledger/utxo` `newestFirst`, `./ledger/utxo` `oldestFirst`, `./ledger/utxo` `output`, `./ledger/utxo` `outputsOf`, `./ledger/utxo` `provenance`, `./ledger/utxo` `select`, `./ledger/utxo` `selectExact`, `./ledger/utxo` `sell`, `./ledger/utxo` `spend`.
 2. Taxes and duties, once their format has settled (`./levies`, design: [Taxes and duties](../../docs/explanation/tax-design.md)): `./levies` `Assessment`, `./levies` `Bound`, `./levies` `Condition`, `./levies` `Conversion`, `./levies` `LevyCell`, `./levies` `LevyDocument`, `./levies` `LevyRate`, `./levies` `LevyRule`, `./levies` `LevyTotal`, `./levies` `Mode`, `./levies` `Rounding`, `./levies` `assess`, `./levies` `levyRule`.
 
 ### Follow-ups, not parity

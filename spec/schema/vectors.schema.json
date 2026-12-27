@@ -1216,6 +1216,10 @@
         "ledger.exchange",
         "ledger.select",
         "ledger.selectExact",
+        "ledger.buy",
+        "ledger.sell",
+        "ledger.oldestFirst",
+        "ledger.newestFirst",
         "ledger.averageCost",
         "levies.levyRule",
         "levies.assess"
@@ -3970,6 +3974,90 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.selectExact"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.buy"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.buy"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.sell"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.sell"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.oldestFirst"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.oldestFirst"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.newestFirst"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.newestFirst"
                 }
               }
             }
@@ -9237,6 +9325,148 @@
           "strategy": {},
           "result": {
             "type": ["object", "null"]
+          }
+        }
+      },
+      "ledger.buy": {
+        "type": "object",
+        "required": ["description", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["transaction"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "$ref": "#/$defs/ledgerTransaction"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.sell": {
+        "type": "object",
+        "required": ["description", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["transaction", "cost", "gain"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "$ref": "#/$defs/ledgerTransaction"
+                  },
+                  "cost": {
+                    "$ref": "#/$defs/money"
+                  },
+                  "gain": {
+                    "$ref": "#/$defs/money"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.oldestFirst": {
+        "type": "object",
+        "required": ["description", "outputs", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "outputs": {},
+          "result": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.newestFirst": {
+        "type": "object",
+        "required": ["description", "outputs", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "outputs": {},
+          "result": {
+            "oneOf": [
+              {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
           }
         }
       },

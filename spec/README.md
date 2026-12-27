@@ -57,7 +57,8 @@ spec/
 | `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
 | `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
 | `ledger`     | `select.json`           |   313 | Python `fractions` | choosing outputs to spend: the two strategies and the search for an exact set                   |
-| `ledger`     | `book.json`             |   224 | Python `fractions` | the average cost of part of what an account carries, in every rounding mode and for both signs  |
+| `ledger`     | `book.json`             |   225 | Python `fractions` | the average cost of part of what an account carries, in every rounding mode and for both signs  |
+| `ledger`     | `lots.json`             |   266 | Python `fractions` | buying and selling a lot, and lots in the order of acquisition: the transaction, or the refusal |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
@@ -890,6 +891,8 @@ A row of `ledger.checkCommit` is one call of [`checkCommit`](../docs/explanation
 | `result`      | `write`, `duplicate`, `type`, `range`, or the reason of a conflict. A rule that a found one breaks is such an error                         |
 
 A residual is `{ "on", "account", "amount": { "amount": "numerator/denominator", "currency" } }`, and so is an entry of `expect.carried` and `found.carried`. A row of `ledger.settle` is one call of [`settle`](../docs/explanation/ledger-design.md#rounding-residuals-bead-6): `carried` (an exact amount of that form), `on`, `account`, the other `fields`, and the `result`: `{ "transaction", "expect" }`, `null` when there is nothing to post, or `{ "error": kind }`.
+
+A row of `ledger.buy` or `ledger.sell` is one call of [`buy` or `sell`](../docs/explanation/ledger-design.md#lots-bead-9): its `fields` (`amount`, `cost` and `proceeds` as Money's JSON, `lots` as outputs) and the `result`: the `transaction` in its JSON form, `sell`'s with `cost` and `gain`, or `{ "error": kind }`. A row of `ledger.oldestFirst` or `ledger.newestFirst` has `outputs`, and the ids in the order returned or the error.
 
 A row of `ledger.select` or `ledger.selectExact` is one call of [`select` or `selectExact`](../docs/explanation/ledger-design.md#utxo-beads-4-and-9): the `unspent` outputs (each with Money's JSON as its `amount`), the `target`, the `strategy` or the optional `limit`, and the `result`: the ids of `inputs` with `change`, or with `finished`; `null` where the outputs don't reach the target; or `{ "error": kind }`. In `ledger.journal` a row may also ask, after each post, what is unspent (`unspentQueries`, answered in `steps`), and at the end where outputs came from (`provenanceQueries`, `provenance`).
 
