@@ -1,4 +1,4 @@
-// CodSpeed / vitest benchmarks for @ducatjs/money/finance. The IRR case is the documented worst
+// Vitest benchmarks for @ducatjs/money/finance. The IRR case is the documented worst
 // case: 360 monthly flows at the default 10 digits.
 // every ISO 4217 code: this file imports src modules directly, which register none
 import '../src/plugins/iso.js';

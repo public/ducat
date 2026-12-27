@@ -5,7 +5,7 @@
  */
 // Everything the root entry exports, plus the core Money methods as plain functions. Each is
 // re-exported straight from its own module, so every name is one re-export away from its definition
-// (under vitest each hop is a getter call, which shows in the CodSpeed benchmarks).
+// (under vitest each hop is a getter call, which shows in the vitest benchmarks).
 export {
   money,
   tryMoney,

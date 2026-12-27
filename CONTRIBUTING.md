@@ -31,7 +31,7 @@ subject.
 - `pnpm check` passes.
 - **No behaviour change without a test**, and no correctness trade-off for speed or size.
 - **No speed regression.** Run the benchmarks before and after for anything on a hot path
-  (construction, parsing, arithmetic, rounding, formatting). CodSpeed runs on every pull request.
+  (construction, parsing, arithmetic, rounding, formatting). No CI job measures speed.
 - **No size regression beyond the budget.** `scripts/size-budgets.json` holds a gzip budget for
   every package export and a few representative snippets. The root entry has an absolute budget
   (`core`); every other entry is budgeted by what it adds over the core (`overCore`: the root and

@@ -1,6 +1,6 @@
 # How ducat is tested
 
-This page describes the suites that keep ducat correct, fast and small: what each runs and what it covers. What is proved rather than tested is in [What is proved](proofs.md), and how ducat compares with other libraries is in [How ducat compares](comparison.md).
+This page describes the suites that keep ducat correct and small, and its benchmarks: what each runs and what it covers. What is proved rather than tested is in [What is proved](proofs.md), and how ducat compares with other libraries is in [How ducat compares](comparison.md).
 
 ## Tests
 
@@ -74,7 +74,6 @@ On 2026-11-11, before the triage, the nightly report had these survivors in the 
 - Clean-machine numbers against the other money and fixed-point libraries are in [How it compares](https://github.com/public/ducat#how-it-compares) and
   [How ducat compares](comparison.md), generated from [compare/](https://github.com/public/ducat/tree/main/compare) on one quiet AMD EPYC Genoa vCPU under
   Node, Bun and Deno.
-- CodSpeed measures every pull request by instruction count, so speed regressions show up even on noisy CI machines.
 - The benchmarks in `bench/` are for quick local comparisons; on a shared machine their run-to-run variation is often
   ±20–30%.
 - Bundle size (esbuild, minified + gzip; `pnpm size` checks every entry point and snippet against `scripts/size-budgets.json`):

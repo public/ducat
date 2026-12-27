@@ -1,5 +1,5 @@
-// CodSpeed / vitest benchmarks for the library's hot paths.
-// Each case processes N pre-built values so a single iteration is meaningful under simulation.
+// Vitest benchmarks for the library's hot paths.
+// Each case processes N pre-built values so a single iteration does enough work to time.
 // Run locally with `pnpm bench:vitest`; the cross-library comparison lives in `pnpm bench`.
 // every ISO 4217 code: this file imports src modules directly, which register none
 import '../src/plugins/iso.js';
