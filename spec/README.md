@@ -52,11 +52,12 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |   818 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
-| `ledger`     | `commit.json`           |   231 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `journal.json`          |   937 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
+| `ledger`     | `commit.json`           |   265 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
 | `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
 | `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
 | `ledger`     | `select.json`           |   313 | Python `fractions` | choosing outputs to spend: the two strategies and the search for an exact set                   |
+| `ledger`     | `book.json`             |   224 | Python `fractions` | the average cost of part of what an account carries, in every rounding mode and for both signs  |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 

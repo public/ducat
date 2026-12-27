@@ -3,7 +3,7 @@
 docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempotency",
 "Pending transactions",
 "Reversals", "The two dates", "Storage", "Rounding residuals", "Exchange", "UTXO" but not its
-lots), independently of ducat's TypeScript:
+lots, "Book values" but not revaluation), independently of ducat's TypeScript:
 
 - a journal takes transactions one by one. It applies the rules of a transaction (accounts are
   non-empty segments joined by ':' with no ECMAScript white space at a segment's ends; no zero leg;
@@ -51,13 +51,21 @@ lots), independently of ducat's TypeScript:
   in the order stored;
 - `select` takes outputs in the order given, or the largest first, until a positive target is
   reached; `selectExact` searches them, largest first, for a set that is the target, one output
-  looked at a step, up to a limit; `provenance` walks from an output to what it came from.
+  looked at a step, up to a limit; `provenance` walks from an output to what it came from;
+- a leg may carry a book value, what its amount is carried at in one reporting currency. Where one
+  does, every leg in another currency has one, signed as its amount or zero, a leg in that currency
+  none, all are in that one currency and they sum to zero. A journal names the currency and refuses
+  books without it or in another (`book`, after the chart). `carrying` sums the posted amounts and
+  books of one account and currency, and is unknown if a leg there has no book. The average cost of
+  a part is the book times the part over the quantity, rounded once. A spend negates the stored
+  output's book too.
 
     spec/vectors/ledger/journal.json
     spec/vectors/ledger/commit.json
     spec/vectors/ledger/settle.json
     spec/vectors/ledger/exchange.json
     spec/vectors/ledger/select.json
+    spec/vectors/ledger/book.json
 
 checked by test/spec.test.ts.
 
@@ -86,7 +94,7 @@ WHITE_SPACE = (
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
 # an exact amount's one written form is in lowest terms; a reader takes any of this shape
 EXACT = re.compile(r"-?(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*)", re.ASCII)
-FEATURES = {"residuals", "rates", "pending", "floors", "outputs"}
+FEATURES = {"residuals", "rates", "pending", "floors", "outputs", "book"}
 # the kinds of `follows` that resolve a hold
 RESOLVES = ("captures", "voids", "expires")
 # what ratio() reads: a decimal, or one over another
@@ -303,7 +311,7 @@ def read_metadata(data) -> tuple:
 
 def read_mark(leg: dict):
     """What a leg makes or spends: ("output", None, metadata), ("spends", id, metadata) or None."""
-    if set(leg) - {"account", "amount", "output", "spends"}:
+    if set(leg) - {"account", "amount", "book", "output", "spends"}:
         raise Refused("type")
     if "output" in leg and "spends" in leg:
         raise Refused("range")
@@ -322,6 +330,18 @@ def read_mark(leg: dict):
                 raise Refused("range")
         return kind, named, read_metadata(mark.get("metadata", {}))
     return None
+
+
+def read_book(data, currency: str, value: Fraction) -> tuple:
+    """A leg's book value: its currency, value and scale, signed as the amount or zero."""
+    into, figure = read_money(data)
+    if figure * value < 0 or into == currency:
+        raise Refused("range")
+    return into, figure, max(EXPONENT[into], len(data["amount"].partition(".")[2]))
+
+
+def decimals(text: str) -> int:
+    return len(text.partition(".")[2])
 
 
 def read_transaction(data: dict) -> dict:
@@ -359,7 +379,7 @@ def read_transaction(data: dict) -> dict:
             raise Refused("range")
     elif not data["legs"] and (kind == "captures" or not notes):
         raise Refused("range")
-    legs, marks, sums, spent = [], [], {}, set()
+    legs, marks, sums, spent, books = [], [], {}, set(), []
     for leg in data["legs"]:
         account, text, currency = leg["account"], leg["amount"]["amount"], leg["amount"]["currency"]
         assert AMOUNT.fullmatch(text), text
@@ -369,6 +389,7 @@ def read_transaction(data: dict) -> dict:
         scale = max(EXPONENT[currency], len(text.partition(".")[2]))
         legs.append((account, currency, value, scale))
         sums[currency] = sums.get(currency, 0) + value
+        books.append(read_book(leg["book"], currency, value) if "book" in leg else None)
         mark = read_mark(leg)
         marks.append(mark)
         if mark is not None and mark[0] == "spends":
@@ -377,6 +398,17 @@ def read_transaction(data: dict) -> dict:
             spent.add(mark[1])
     if any(sums.values()):
         raise Refused("range")
+    currencies = {book[0] for book in books if book is not None}
+    if len(currencies) > 1:
+        raise Refused("range")
+    reporting = currencies.pop() if currencies else None
+    if reporting is not None:
+        # a leg in the books' currency has none (read_book refused it); every other has one
+        if any(book is None and leg[1] != reporting for leg, book in zip(legs, books)):
+            raise Refused("range")
+        if sum(book[1] for book in books if book is not None):
+            raise Refused("range")
+    values = tuple(None if book is None else book[:2] for book in books)
     return {
         "id": data["id"],
         "key": data.get("key", data["id"]),
@@ -392,12 +424,15 @@ def read_transaction(data: dict) -> dict:
             pending,
             tuple((account, currency, value) for account, currency, value, _ in legs),
             tuple(marks),
+            values,
             tuple(notes),
             # as text: the published digits are part of the record
             tuple(json.dumps(rate) for rate in rates),
         ),
         "legs": legs,
         "marks": marks,
+        "books": books,
+        "book": reporting,
         "notes": notes,
         "rates": rates,
     }
@@ -426,6 +461,39 @@ def read_money(data) -> tuple:
         raise Refused("type")
     assert AMOUNT.fullmatch(text), text
     return currency, Fraction(text)
+
+
+def check_currency(code):
+    if not isinstance(code, str):
+        raise Refused("type")
+    if code not in EXPONENT:
+        raise Refused("range")
+
+
+def average_cost(of, sold, rounding="halfExpand") -> dict:
+    """What `sold` of a quantity carried at a book value cost: book times sold over the quantity."""
+    if not isinstance(of, dict) or set(of) - {"quantity", "book"}:
+        raise Refused("type")
+    held, quantity = read_money(of.get("quantity"))
+    reporting, book = read_money(of.get("book"))
+    currency, part = read_money(sold)
+    if not isinstance(rounding, str):
+        raise Refused("type")
+    if book * quantity < 0:
+        raise Refused("range")
+    if currency != held:
+        raise Refused("type")  # a CurrencyMismatchError, which is a TypeError
+    if quantity == 0:
+        raise Refused("range")
+    if part <= 0 or part > abs(quantity):
+        raise Refused("range")
+    scale = max(EXPONENT[reporting], decimals(of["book"]["amount"]))
+    exact = abs(book) * part / abs(quantity) * 10**scale
+    # as everywhere in ducat, an unknown mode is met only when there is something to round
+    if rounding not in (*MODES, "unnecessary") and exact.denominator != 1:
+        raise Refused("range")
+    units = round_units(exact, rounding)
+    return money(Fraction(units, 10**scale), reporting, scale)
 
 
 def chart_of(chart) -> dict:
@@ -503,7 +571,7 @@ def read_available(data) -> list:
 
 def read_output(data) -> dict:
     """An output as a journal or a store gives it."""
-    if not isinstance(data, dict) or set(data) - {"id", "account", "amount", "metadata", "effective"}:
+    if not isinstance(data, dict) or set(data) - {"id", "account", "amount", "book", "metadata", "effective"}:
         raise Refused("type")
     name, account, effective = data.get("id"), data.get("account"), data.get("effective")
     if not isinstance(name, str) or not isinstance(account, str) or not isinstance(effective, str):
@@ -513,8 +581,10 @@ def read_output(data) -> dict:
     if name == "" or not valid_account(account) or value == 0:
         raise Refused("range")
     check_date(effective)
-    scale = max(EXPONENT[currency], len(data["amount"]["amount"].partition(".")[2]))
+    scale = max(EXPONENT[currency], decimals(data["amount"]["amount"]))
+    book = read_book(data["book"], currency, value) if "book" in data else None
     return {
+        "book": book,
         "id": name,
         "account": account,
         "currency": currency,
@@ -552,6 +622,9 @@ def output_json(record: dict) -> dict:
         "account": record["account"],
         "amount": money(record["value"], record["currency"], record["scale"]),
     }
+    if record["book"] is not None:
+        currency, value, scale = record["book"]
+        out["book"] = money(value, currency, scale)
     if record["metadata"]:
         out["metadata"] = dict(record["metadata"])
     out["effective"] = record["effective"]
@@ -566,7 +639,7 @@ def spends(transaction: dict):
 
 
 HELD = ("byKey", "byId", "target", "targetFollowedBy")
-FOUND = (*HELD, "lastRecorded", "carried", "supports", "available", "outputs")
+FOUND = (*HELD, "lastRecorded", "carried", "supports", "available", "outputs", "book")
 
 
 def check_answer(given: dict, found: dict) -> None:
@@ -625,6 +698,11 @@ def check_supports(given: dict, found: dict, expected: list, chart: dict) -> Non
         raise Refused("range")
     if "floors" not in supports and any("floor" in entry for entry in chart.values()):
         raise Refused("range")
+    books = any(entry["book"] is not None for entry in noted) or any(
+        record["book"] is not None for record in found.get("outputs", [])
+    )
+    if "book" not in supports and (books or "book" in found):
+        raise Refused("range")
     marked = any(mark is not None for entry in noted for mark in entry["marks"])
     if "outputs" not in supports and (marked or any(entry.get("outputs") for entry in chart.values())):
         raise Refused("range")
@@ -636,6 +714,7 @@ def check_follows(given: dict, found: dict) -> None:
     if target is None or "targetFollowedBy" in found or given["effective"] < target["effective"]:
         raise Refused("follows")
     resolved = target["follows"] is not None and target["follows"][0] in ("voids", "expires")
+    negated = lambda entry, sign: [None if b is None else (b[0], sign * b[1]) for b in entry["books"]]
     if kind == "reverses":
         swapped = [
             None
@@ -652,6 +731,7 @@ def check_follows(given: dict, found: dict) -> None:
             != [(a, c, -v) for a, c, v, _ in target["legs"]]
             or given["notes"] != [(o, a, c, -v) for o, a, c, v in target["notes"]]
             or given["marks"] != swapped
+            or negated(given, 1) != negated(target, -1)
         ):
             raise Refused("follows")
         return
@@ -661,7 +741,8 @@ def check_follows(given: dict, found: dict) -> None:
     if kind == "captures":
         if any(mark is not None for mark in target["marks"]):
             exact = lambda entry: [
-                (a, c, v, mark) for (a, c, v, _), mark in zip(entry["legs"], entry["marks"])
+                (a, c, v, mark, book)
+                for (a, c, v, _), mark, book in zip(entry["legs"], entry["marks"], negated(entry, 1))
             ]
             if exact(given) != exact(target):
                 raise Refused("follows")
@@ -678,7 +759,9 @@ def check_follows(given: dict, found: dict) -> None:
         raise Refused("follows")
 
 
-def decide(given: dict, found: dict, types: dict, expected: list, replay: bool = False) -> str:
+def decide(
+    given: dict, found: dict, types: dict, expected: list, replay: bool = False, reporting=None
+) -> str:
     """What a commit of a checked transaction does, given what was found for it and the carried
     amounts that are expected."""
     check_answer(given, found)
@@ -719,10 +802,16 @@ def decide(given: dict, found: dict, types: dict, expected: list, replay: bool =
     for on, account, _, _ in given["notes"]:
         if property_of(types, on, "outputs") or property_of(types, account, "outputs"):
             raise Refused("account")
+    if given["book"] is not None and given["book"] != reporting:
+        raise Refused("book")
     if given["follows"] is not None:
         check_follows(given, found)
     stands = {record["id"]: record for record in records}
-    for (account, currency, value, _), mark in spends(given):
+    for (account, currency, value, _), mark, book in (
+        (leg, mark, book)
+        for leg, mark, book in zip(given["legs"], given["marks"], given["books"])
+        if mark is not None and mark[0] == "spends"
+    ):
         record = stands.get(mark[1])
         if record is None or record["spentBy"] is not None:
             raise Refused("output")
@@ -734,6 +823,11 @@ def decide(given: dict, found: dict, types: dict, expected: list, replay: bool =
             record["currency"],
             record["value"],
             record["metadata"],
+        ):
+            raise Refused("output")
+        stored_book = record["book"]
+        if (None if book is None else (book[0], -book[1])) != (
+            None if stored_book is None else stored_book[:2]
         ):
             raise Refused("output")
         if given["effective"] < record["effective"]:
@@ -764,8 +858,10 @@ def check_commit(data: dict, found: dict, chart=None, expect=None) -> str:
         read["available"] = read_available(read["available"])
     if "outputs" in read:
         read["outputs"] = read_found_outputs(read["outputs"])
+    if "book" in read:
+        check_currency(read["book"])
     check_supports(given, read, expected, types)
-    return decide(given, read, types, expected)
+    return decide(given, read, types, expected, reporting=read.get("book"))
 
 
 def code_units(text: str) -> bytes:
@@ -782,7 +878,10 @@ def money(value: Fraction, currency: str, scale: int) -> dict:
 
 
 class Journal:
-    def __init__(self, chart=None):
+    def __init__(self, chart=None, book=None):
+        if book is not None:
+            check_currency(book)
+        self.book = book
         self.chart = chart_of(chart)
         self.stored = []
         self.by_id = {}
@@ -802,6 +901,34 @@ class Journal:
         if currency not in EXPONENT:
             raise Refused("range")
         return exact_text(self.sums.get((on, account, currency), Fraction(0)))
+
+    def carrying(self, account, currency):
+        """The sums of the posted legs of one account in one currency and of their books, or None
+        if one of them has no book."""
+        if self.book is None:
+            raise Refused("range")
+        if not isinstance(account, str) or not isinstance(currency, str):
+            raise Refused("type")
+        if not valid_account(account) or self.type_of(account) is None:
+            raise Refused("range")
+        if currency not in EXPONENT or currency == self.book:
+            raise Refused("range")
+        quantity, carried, known = Fraction(0), Fraction(0), True
+        scale, fine = EXPONENT[currency], EXPONENT[self.book]
+        for entry in self.stored:
+            if entry["pending"] is not None:
+                continue
+            for (name, code, value, places), book in zip(entry["legs"], entry["books"]):
+                if (name, code) != (account, currency):
+                    continue
+                quantity, scale = quantity + value, max(scale, places)
+                if book is None:
+                    known = False
+                else:
+                    carried, fine = carried + book[1], max(fine, book[2])
+        if not known:
+            return None
+        return {"quantity": money(quantity, currency, scale), "book": money(carried, self.book, fine)}
 
     def type_of(self, account: str):
         return type_of(self.chart, account)
@@ -828,7 +955,7 @@ class Journal:
         found["outputs"] = [
             self.outputs[mark[1]] for _, mark in spends(given) if mark[1] in self.outputs
         ]
-        if decide(given, found, self.chart, expected, replay) == "duplicate":
+        if decide(given, found, self.chart, expected, replay, self.book) == "duplicate":
             return "duplicate", found["byKey"]["id"]
         self.stored.append(given)
         if target is not None and given["follows"][0] in RESOLVES:
@@ -838,8 +965,8 @@ class Journal:
             held = "spentBy" if given["pending"] is None else "lockedBy"
             self.outputs[mark[1]][held] = given["id"]
         if given["pending"] is None:
-            for index, ((account, currency, value, scale), mark) in enumerate(
-                zip(given["legs"], given["marks"])
+            for index, ((account, currency, value, scale), mark, book) in enumerate(
+                zip(given["legs"], given["marks"], given["books"])
             ):
                 if mark is not None and mark[0] == "output":
                     name = f"{given['id']}:{index}"
@@ -849,6 +976,7 @@ class Journal:
                         "currency": currency,
                         "value": value,
                         "scale": scale,
+                        "book": book,
                         "metadata": mark[2],
                         "effective": given["effective"],
                         "spentBy": None,
@@ -1012,11 +1140,12 @@ def attempt(function, *arguments):
 
 def row(
     description, posts, balances=(), trials=({},), chart=None, expects=None, carried=None,
-    history=None, available=None, holds=None, unspent=None, provenance=None,
+    history=None, available=None, holds=None, unspent=None, provenance=None, book=None,
+    carrying=None,
 ):
     """Runs the posts and then the queries on the model, and returns the vector's row. `expects`
     holds, by the position of a post, what it expects; `carried` the pairs to ask for."""
-    journal = Journal(chart)
+    journal = Journal(chart, book)
     for data in history or []:
         journal.post(data, replay=True)
     outcomes, returned, steps = [], [], []
@@ -1036,6 +1165,8 @@ def row(
     out = {"description": description}
     if chart is not None:
         out["chart"] = chart
+    if book is not None:
+        out["book"] = book
     queries = [{"account": account, **at} for account, at in balances]
     if history is not None:
         out["history"] = list(history)
@@ -1065,6 +1196,9 @@ def row(
     if provenance is not None:
         out["provenanceQueries"] = list(provenance)
         out["provenance"] = [attempt(journal.provenance, name) for name in provenance]
+    if carrying is not None:
+        out["carryingQueries"] = [{"account": a, "currency": c} for a, c in carrying]
+        out["carrying"] = [attempt(journal.carrying, *query) for query in carrying]
     if carried is not None:
         out["carriedQueries"] = [
             {"on": on, "account": account, "currency": currency} for on, account, currency in carried
@@ -1431,6 +1565,8 @@ def undo(identifier, of: dict, **more):
         text = item["amount"]["amount"]
         negated = text[1:] if text.startswith("-") else "-" + text
         back = leg(item["account"], negated, item["amount"]["currency"])
+        if "book" in item:
+            back["book"] = item["book"] | {"amount": negate_text(item["book"]["amount"])}
         if "output" in item:
             back["spends"] = {"id": f"{of['id']}:{index}", **item["output"]}
         if "spends" in item:
@@ -1755,6 +1891,7 @@ def commit_rows() -> list:
         *noted_commit_rows(commit, held),
         *rated_commit_rows(commit, held) + held_commit_rows(commit, held),
         *outputs_commit_rows(commit, held),
+        *book_commit_rows(commit, held),
     ]
 
 
@@ -3339,7 +3476,7 @@ def exact_rows() -> list:
         exact_row("nothing to search", [], eur("1.00")),
         exact_row("outputs that are credits", coins("-5.00", "-20.00"), eur("25.00")),
         exact_row("the first choice has to be undone", coins("8.00", "5.00", "5.00", "1.00"), eur("10.00")),
-        exact_row("equal values are passed over on the way back", coins("5.00", "5.00", "5.00", "3.00", "3.00"), eur("11.00")),
+        exact_row("equal values are passed over on the way back", coins("5.00", "5.00", "5.00", "3.00", "3.00"), eur("11.00"), 6),
         exact_row("a fraction of a cent no output has", coins("2.00", "1.00"), eur("1.005")),
     ]
     # a run that doesn't fit is one step: with each limit, what one look at each would not give
@@ -3452,7 +3589,7 @@ def noted_commit_rows(commit, held) -> list:
         commit("an expectation, to a store that lists nothing", plain, held(carried=[none]), expect=expecting(none)),
         commit("an expectation of nothing, to such a store", plain, held(), expect={"carried": []}),
         commit("a feature that is not known", plain, held(supports=["outputs"])),
-        commit("a second feature that is not known", day, held(supports=["residuals", "book"])),
+        commit("a second feature that is not known", day, held(supports=["residuals", "lots"])),
         commit("a feature misspelt", plain, held(supports=["residual"])),
         commit("a feature listed twice", day, held(supports=["residuals", "residuals"])),
         commit("supports that is no list", plain, held(supports="residuals")),
@@ -3712,7 +3849,7 @@ def outputs_commit_rows(commit, held) -> list:
         ("an entry without an output", {}),
         ("an entry with an empty spentBy", second | {"spentBy": ""}),
         ("an entry with a lockedBy that is no string", second | {"lockedBy": 1}),
-        ("an output with another field", {"output": second["output"] | {"book": "1"}}),
+        ("an output with another field", {"output": second["output"] | {"cost": "1"}}),
         ("an output without effective", {"output": without(second["output"], "effective")}),
         ("an output with an empty id", stands("", "-20.00")),
         ("an output on an account that is no name", stands("i:2", "-20.00", account="liabilities:")),
@@ -3753,6 +3890,402 @@ def build_commit() -> str:
         "The check a store makes before it writes: what it was asked to commit and what it found.",
         provenance(),
         [{"op": "ledger.checkCommit", "description": "One case per row.", "rows": commit_rows()}],
+    )
+
+
+
+# --- book values ----------------------------------------------------------------------------------
+
+USD_BANK, TRADING = "assets:bank:usd", "equity:trading"
+BOOKS = [(USD_BANK, "USD"), (TRADING, "USD")]
+
+
+def at_cost(account, amount, book, currency="USD", reporting="EUR"):
+    """A leg with a book value."""
+    return leg(account, amount, currency) | {"book": {"amount": book, "currency": reporting}}
+
+
+def negate_text(text: str) -> str:
+    return text[1:] if text.startswith("-") else "-" + text
+
+
+def bought(identifier, amount="100.00", cost="92.00", **more):
+    """Currency bought: it and the trading account at book value, the price through trading."""
+    return tx(identifier, [
+        at_cost(USD_BANK, amount, cost), at_cost(TRADING, "-" + amount, "-" + cost),
+        leg(TRADING, cost), leg("assets:bank:eur", "-" + cost),
+    ], **more)
+
+
+def sold(identifier, amount, cost, price, **more):
+    return tx(identifier, [
+        at_cost(USD_BANK, "-" + amount, negate_text(cost)), at_cost(TRADING, amount, cost),
+        leg(TRADING, "-" + price), leg("assets:bank:eur", price),
+    ], **more)
+
+
+def pair_of(first, second, identifier="p", **more):
+    return tx(identifier, [first, second], **more)
+
+
+def book_row(description, posts, **extra):
+    extra.setdefault("book", "EUR")
+    extra.setdefault("carrying", BOOKS)
+    return row(description, posts, balances=[(USD_BANK, {}), (TRADING, {})], trials=({},), **extra)
+
+
+def book_rows() -> list:
+    rows = []
+
+    def add(description, posts, **extra):
+        rows.append(book_row(description, posts, **extra))
+
+    buy = bought("buy")
+    add("the cycle: bought, sold, and what is left on trading closed to income", [
+        buy, sold("sell", "100.00", "92.00", "95.00"),
+        move("close", TRADING, "income:fx", "3.00"),
+    ], carrying=[*BOOKS, (USD_BANK, "JPY")])
+    add("a sale at the average cost, of 14 of 68 units carried at 60.00", [
+        bought("one", "14.00", "14.00"), bought("two", "54.00", "46.00"),
+        sold("sale", "14.00", "12.35", "13.00"),
+    ])
+    add("a purchase reversed after a sale leaves a book on no units", [
+        bought("one", "14.00", "14.00"), bought("two", "54.00", "46.00"),
+        sold("sale", "14.00", "12.35", "13.00"),
+        undo("back", bought("two", "54.00", "46.00")),
+    ])
+    good = (at_cost("assets:a", "100.00", "92.00"), at_cost("assets:b", "-100.00", "-92.00"))
+    first = good[0]
+    for name, second in (
+        ("the second leg has its book", good[1]),
+        ("the second leg has none", leg("assets:b", "-100.00", "USD")),
+        ("the second book has the other sign", at_cost("assets:b", "-100.00", "92.00")),
+        ("the second book is in another currency", at_cost("assets:b", "-100.00", "-92.00", reporting="JPY")),
+        ("the second books do not sum to zero", at_cost("assets:b", "-100.00", "-91.99")),
+        ("the second book is finer and does not sum to zero", at_cost("assets:b", "-100.00", "-92.001")),
+        ("the second book is finer and the same", at_cost("assets:b", "-100.00", "-92.000")),
+        ("the second book is no object", leg("assets:b", "-100.00", "USD") | {"book": "-92.00"}),
+        ("the second book is null", leg("assets:b", "-100.00", "USD") | {"book": None}),
+        ("the second book has another field", leg("assets:b", "-100.00", "USD") | {"book": {"amount": "-92.00", "currency": "EUR", "rate": "1"}}),
+        ("the second book has a number for its amount", leg("assets:b", "-100.00", "USD") | {"book": {"amount": -92, "currency": "EUR"}}),
+    ):
+        add(name, [pair_of(first, second)], carrying=[("assets:a", "USD"), ("assets:b", "USD")])
+    # the books balance without the faulty legs' rule: only that rule refuses these
+    add("a leg has no book and the books of the others sum to zero", [
+        tx("p", [good[0], good[1], leg("assets:c", "-5.00", "USD"), leg("assets:d", "5.00", "USD")]),
+    ])
+    add("two currencies of books, each summing to zero", [
+        tx("p", [
+            good[0], good[1],
+            at_cost("assets:c", "5.00", "700", reporting="JPY"), at_cost("assets:d", "-5.00", "-700", reporting="JPY"),
+        ]),
+    ])
+    add("the second leg is in the books' currency and has a book", [
+        tx("p", [leg("assets:a", "100.00"), at_cost("assets:b", "-100.00", "-100.00", "EUR")]),
+    ])
+    add("the books' currency is that of the books, not the journal's", [
+        tx("p", [leg("assets:a", "1.00", "USD"), at_cost("assets:b", "-1.00", "0.00", "USD", "USD")]),
+    ])
+    add("a book of zero, on a debit and on a credit", [
+        pair_of(at_cost("assets:a", "0.01", "0.00"), at_cost("assets:b", "-0.01", "0.00")),
+        pair_of(at_cost("assets:a", "0.01", "0"), at_cost("assets:b", "-0.01", "-0.00"), "q"),
+    ], carrying=[("assets:a", "USD"), ("assets:b", "USD")])
+    add("two foreign currencies, each with its books", [
+        tx("x", [
+            at_cost("assets:usd", "-10.00", "-9.00"), at_cost(TRADING, "10.00", "9.00"),
+            at_cost(TRADING, "-1400", "-9.00", "JPY"), at_cost("assets:jpy", "1400", "9.00", "JPY"),
+        ]),
+    ], carrying=[("assets:jpy", "JPY"), ("assets:usd", "USD"), ("assets:jpy", "USD")])
+    add("legs in the books' currency alone need no book", [move("m", "assets:bank:eur", "income:sales")])
+    add("a transaction without any book is allowed in any currency", [move("m", USD_BANK, "income:sales", currency="USD")])
+    add("a journal with no books' currency refuses books", [buy, move("m", "assets:bank:eur", "income:sales")], book=None, carrying=None)
+    add("a journal in another books' currency refuses them", [buy, move("m", USD_BANK, "income:sales", currency="USD")], book="JPY")
+    add("account comes before book", [pair_of(at_cost("asset:a", "1.00", "1.00"), at_cost("assets:b", "-1.00", "-1.00"))], book="JPY")
+    add("book comes before follows", [undo("u", buy)], book="JPY")
+    add("recorded comes before book", [move("m", "assets:bank:eur", "income:sales"), bought("late", recorded="2026-02-01T00:00:00.000Z")], book="JPY")
+    # idempotency
+    add("sent again, with books of another scale", [buy, bought("again", key="buy"), bought("buy", "100.00", "92.000")])
+    add("sent again with other books", [buy, bought("buy", "100.00", "92.01")])
+    add("sent again without its books", [buy, tx("buy", [
+        leg(USD_BANK, "100.00", "USD"), leg(TRADING, "-100.00", "USD"), leg(TRADING, "92.00"), leg("assets:bank:eur", "-92.00"),
+    ])])
+    add("sent again in other books", [buy, tx("buy", [
+        at_cost(USD_BANK, "100.00", "92", reporting="JPY"), at_cost(TRADING, "-100.00", "-92", reporting="JPY"),
+        at_cost(TRADING, "92.00", "92", "EUR", "JPY"), at_cost("assets:bank:eur", "-92.00", "-92", "EUR", "JPY"),
+    ])])
+    # reversals
+    add("a reversal negates the books", [buy, undo("back", buy)])
+    keeps = undo("back", buy)
+    keeps["legs"][0]["book"] = {"amount": "-91.99", "currency": "EUR"}
+    keeps["legs"][1]["book"] = {"amount": "91.99", "currency": "EUR"}
+    add("a reversal with other books is none", [buy, keeps])
+    bare = undo("back", buy)
+    for item in bare["legs"]:
+        item.pop("book", None)
+    add("a reversal without the books is none", [buy, bare])
+    # carrying
+    plain = move("plain", USD_BANK, "income:sales", "5.00", "USD")
+    add("a leg without a book: the cost of its account is unknown, others are not", [buy, plain],
+        carrying=[*BOOKS, ("income:sales", "USD"), (USD_BANK, "JPY")])
+    add("unknown it stays when that leg is reversed", [buy, plain, undo("back", plain)])
+    add("reversing a booked transaction leaves zero, not unknown", [buy, undo("back", buy)])
+    add("exactly the account, not those under it", [buy], carrying=[("assets:bank", "USD"), ("assets", "USD"), (USD_BANK, "USD")])
+    add("the finest leg and book give the scale", [
+        bought("a", "1.000001", "0.9000"), bought("b", "2", "1"),
+    ])
+    holding = hold("h", bought("x")["legs"])
+    add("an open hold is left out", [buy, holding])
+    add("a capture counts, with books of its own", [
+        holding, resolve("c", "captures", holding, bought("x", "50.00", "47.00")["legs"]),
+    ])
+    add("a void leaves nothing", [holding, resolve("v", "voids", holding)])
+    add("a hold without books, then a capture with them", [
+        hold("h", [leg(USD_BANK, "1.00", "USD"), leg(TRADING, "-1.00", "USD")]),
+        resolve("c", "captures", hold("h", []), [at_cost(USD_BANK, "1.00", "0.90"), at_cost(TRADING, "-1.00", "-0.90")]),
+    ])
+    add("what carrying refuses", [buy], carrying=[
+        (USD_BANK, "EUR"), ("asset:x", "USD"), ("assets:", "USD"), (USD_BANK, "XYZ"), (USD_BANK, 1), (1, "USD"),
+    ])
+    add("carrying of a journal without a books' currency", [move("m", "assets:bank:eur", "income:sales")], book=None)
+    add("carrying of an account no leg has", [], carrying=[("assets:nothing", "USD"), ("assets:nothing", "JPY"), ("assets:nothing", "KWD")])
+    add("carrying in books of no decimals", [
+        pair_of(at_cost("assets:a", "1.00", "150", reporting="JPY"), at_cost("assets:b", "-1.00", "-150", reporting="JPY")),
+    ], book="JPY", carrying=[("assets:a", "USD"), ("assets:c", "EUR")])
+    return rows
+
+
+def book_output_rows() -> list:
+    """Outputs that carry books: a spend negates them too."""
+    wallet = {WALLET: {"outputs": True}}
+
+    def coin_leg(amount, book):
+        return at_cost(WALLET, amount, book) | {"output": {}}
+
+    def spending(name, amount, book):
+        base = used(WALLET, amount, name, "USD")
+        return base if book is None else base | {"book": {"amount": book, "currency": "EUR"}}
+
+    def issue_of(identifier="i", amount="10.00", book="9.00"):
+        return tx(identifier, [coin_leg(amount, book), at_cost(TRADING, "-" + amount, "-" + book)])
+
+    def spend_of(identifier, name, amount, book, **more):
+        other = at_cost(TRADING, amount, book) if book is not None else leg(TRADING, amount, "USD")
+        return tx(identifier, [spending(name, "-" + amount, None if book is None else "-" + book), other], **more)
+
+    made_ = issue_of()
+    spent = spend_of("s", "i:0", "10.00", "9.00")
+    part = tx("part", [
+        spending("i:0", "-10.00", "-9.00"), coin_leg("7.00", "6.30"), at_cost(TRADING, "3.00", "2.70"),
+    ])
+    rows = []
+
+    def add(description, posts, **extra):
+        rows.append(book_row(description, posts, chart=wallet, unspent=[(WALLET,)],
+                             carrying=[(WALLET, "USD"), (TRADING, "USD")], **extra))
+
+    add("an output keeps its book, and a spend negates it", [made_, spent])
+    add("part spent: the change takes the rest of the book", [made_, part])
+    add("a spend with another book", [made_, spend_of("s", "i:0", "10.00", "8.99")])
+    add("a spend with a book of zero", [made_, spend_of("s", "i:0", "10.00", "0.00")])
+    add("a spend with no book of an output with one", [made_, spend_of("s", "i:0", "10.00", None)])
+    add("a spend with a book of an output with none", [
+        tx("i", [leg(WALLET, "10.00", "USD") | {"output": {}}, leg(TRADING, "-10.00", "USD")]), spent,
+    ])
+    add("a spend of the same value at another scale", [made_, spend_of("s", "i:0", "10.00", "9.000")])
+    add("the second spend has another book", [
+        issue_of(), issue_of("j"),
+        tx("s", [spending("i:0", "-10.00", "-9.00"), spending("j:0", "-10.00", "-8.00"), at_cost(TRADING, "20.00", "17.00")]),
+    ])
+    add("a reversal of a spend restores the book", [made_, spent, undo("back", spent), spend_of("again", "back:0", "10.00", "9.00")])
+    holding = hold("h", spent["legs"])
+    add("a hold locks a booked output, and its capture has its books", [made_, holding, resolve("c", "captures", holding, holding["legs"])])
+    add("a capture of a hold of outputs with other books", [
+        made_, holding,
+        resolve("c", "captures", holding, spend_of("x", "i:0", "10.00", "8.00")["legs"]),
+    ])
+    add("a void releases the output with its book", [made_, holding, resolve("v", "voids", holding)])
+    return rows
+
+
+def random_book_row(rng: random.Random, number: int) -> dict:
+    """Purchases, sales at the average cost, holds, what resolves them and reversals."""
+    journal = Journal(None, "EUR")
+    posts, holding = [], []
+    cents = lambda units: money_text(Fraction(units, 100), 2)
+    for step in range(rng.randrange(6, 16)):
+        name = f"t{step}"
+        choice = rng.choice(("buy", "buy", "sell", "sell", "hold", "capture", "void", "reverse", "plain"))
+        held = journal.carrying(USD_BANK, "USD")
+        if choice == "sell" and held is not None and Fraction(held["quantity"]["amount"]) > 0 and Fraction(held["book"]["amount"]) >= 0:
+            quantity = int(Fraction(held["quantity"]["amount"]) * 100)
+            part = cents(quantity if rng.random() < 0.25 else rng.randrange(1, quantity + 1))
+            plainly = {name: {k: of[k] for k in ("amount", "currency")} for name, of in held.items()}
+            cost = average_cost(plainly, {"amount": part, "currency": "USD"}, rng.choice(MODES))["amount"]
+            data = sold(name, part, cost, cents(rng.randrange(1, 10000)))
+        elif choice == "capture" and holding:
+            target = holding.pop()
+            data = resolve(name, "captures", target, target["legs"])
+        elif choice == "void" and holding:
+            data = resolve(name, "voids", holding.pop())
+        elif choice == "reverse" and posts:
+            target = rng.choice(posts)
+            if target.get("pending") is not None or target.get("follows", {}).get("kind") in ("voids", "expires"):
+                continue
+            data = undo(name, target)
+        elif choice == "plain" and number % 4 == 0:
+            data = move(name, USD_BANK, "income:sales", cents(rng.randrange(1, 500)), "USD")
+        else:
+            data = bought(name, cents(rng.randrange(1, 10000)), cents(rng.randrange(0, 10000)))
+            if choice == "hold":
+                data = data | {"pending": {}}
+        if attempt(journal.post, data) == ("stored", name):
+            posts.append(data)
+            if data.get("pending") is not None:
+                holding.append(data)
+    return book_row(f"random {number}", posts, carrying=[*BOOKS, ("assets:bank:eur", "USD")])
+
+
+def book_commit_rows(commit, held) -> list:
+    buy = bought("buy", key="kb")
+    holding = hold("h", buy["legs"], key="kh")
+    capture = resolve("c", "captures", holding, holding["legs"], key="kc")
+    void = resolve("v", "voids", holding, key="kv")
+    back = undo("b", buy, key="kk")
+    plain = move("p", "assets:bank", "income:sales", key="kp")
+
+    def able(features=("book",), book="EUR", **found):
+        more = {} if book is None else {"book": book}
+        return held(supports=list(features), **more, **found)
+
+    both = ("book", "pending")
+    rows = [
+        commit("books, to a store that keeps them", buy, able()),
+        commit("books, to a store that lists nothing", buy, held()),
+        commit("books, to a store that names a currency and no feature", buy, held(book="EUR")),
+        commit("no books, to a store that names a currency and no feature", plain, held(book="EUR")),
+        commit("no books, to a store that keeps them", plain, able()),
+        commit("books, to a store whose books are in no currency", buy, able(book=None)),
+        commit("books, to a store with other books", buy, able(book="JPY")),
+        commit("a books' currency that is not known", plain, able(book="XYZ")),
+        commit("a books' currency that is no string", plain, able(book=1)),
+        commit("a found byKey with books, not listed", move("p", "assets:bank", "income:sales", key="kb"), held(byKey=buy)),
+        commit("a found byId with books, not listed", move("buy", "assets:bank", "income:sales"), held(byId=buy | {"key": "buy"})),
+        commit("a found target with books, not listed", undo("x", move("buy", "assets:bank", "income:sales")), held(target=buy)),
+        commit("a found targetFollowedBy with books, not listed", undo("x", move("buy", "assets:bank", "income:sales")), held(target=move("buy", "assets:bank", "income:sales"), targetFollowedBy=undo("y", buy))),
+        commit("not listed, before a conflict", buy | {"effective": "2026-03-02"}, held(byKey=buy, byId=buy)),
+        commit("a retry is a duplicate, in whatever books", buy, able(book="JPY", byKey=buy, byId=buy)),
+        commit("a retry with other books", bought("buy", "100.00", "92.01", key="kb"), able(byKey=buy, byId=buy)),
+        commit("a reversal with the books negated", back, able(target=buy)),
+        commit("book comes before follows", back | {"follows": {"kind": "reverses", "id": "no"}}, able(book="JPY")),
+        commit("account comes before book", pair_of(at_cost("asset:a", "1.00", "1.00"), at_cost("assets:b", "-1.00", "-1.00")), able(book="JPY")),
+        commit("recorded comes before book", buy | {"recorded": "2026-01-01T00:00:00.000Z"}, able(book="JPY")),
+        commit("a hold with books", holding, able(both)),
+        commit("a capture with other books", resolve("c", "captures", holding, bought("x", "100.00", "1.00")["legs"], key="kc"), able(both, target=holding)),
+        commit("a void of a hold with books needs the feature", void, held(supports=["pending"], target=holding)),
+        commit("a void of a hold with books", void, able(both, target=holding)),
+        commit("a capture of a hold with books", capture, able(both, target=holding)),
+    ]
+    wallet = {WALLET: {"outputs": True}}
+    spend = tx("s", [
+        used(WALLET, "-10.00", "i:0", "USD") | {"book": {"amount": "-9.00", "currency": "EUR"}},
+        at_cost(TRADING, "10.00", "9.00"),
+    ], key="ks")
+    unbooked = tx("s", [used(WALLET, "-10.00", "i:0", "USD"), leg(TRADING, "10.00", "USD")], key="ks")
+
+    def stands(book="9.00", currency="EUR"):
+        output = {"id": "i:0", "account": WALLET, "amount": {"amount": "10.00", "currency": "USD"}, "effective": "2026-03-01"}
+        if book is not None:
+            output["book"] = {"amount": book, "currency": currency}
+        return [{"output": output}]
+
+    listed = ("outputs", "book")
+    for name, data, loaded, features in (
+        ("a spend of a booked output", spend, stands(), listed),
+        ("a spend with another book than stored", spend, stands("8.99"), listed),
+        ("a spend with a book in another currency than stored", spend, stands(currency="JPY"), listed),
+        ("a spend with a book of an output stored without", spend, stands(None), listed),
+        ("a spend without a book of an output stored with one", unbooked, stands(), listed),
+        ("a spend without a book of an output without", unbooked, stands(None), ("outputs",)),
+        ("a booked output loaded and the feature not listed", unbooked, stands(), ("outputs",)),
+        ("a stored book of the other sign", spend, stands("-9.00"), listed),
+        ("a stored book in the amount's currency", spend, stands("10.00", "USD"), listed),
+    ):
+        rows.append(commit(name, data, held(supports=list(features), outputs=loaded, **({"book": "EUR"} if "book" in features else {})), wallet))
+    return rows
+
+
+def average_row(description, quantity, book, part, *rounding, currency="USD", reporting="EUR", sold_in=None) -> dict:
+    of = {"quantity": {"amount": quantity, "currency": currency}, "book": {"amount": book, "currency": reporting}}
+    amount = {"amount": part, "currency": sold_in or currency}
+    out = {"description": description, "of": of, "sold": amount}
+    if rounding:
+        out["rounding"] = rounding[0]
+    out["result"] = attempt(average_cost, of, amount, *rounding)
+    return out
+
+
+def average_rows() -> list:
+    rows = [
+        average_row("14 of 68 units carried at 60.00", "68", "60.00", "14"),
+        average_row("the whole quantity takes the whole book", "68", "60.00", "68"),
+        average_row("the whole takes a book finer than the currency", "3.00", "0.005", "3.00", "floor"),
+        average_row("a part of a finer book, at its scale", "3", "0.005", "2", "ceil"),
+        average_row("a finer book sets the scale", "3.00", "1.0000", "1.00"),
+        average_row("a coarser book is at the currency's scale", "3.00", "1", "1.00"),
+        average_row("books of no decimals", "3.00", "100", "1.00", reporting="JPY"),
+        average_row("a finer part", "3", "10.00", "0.000001"),
+        average_row("a finer quantity, all of it", "0.000003", "10.00", "0.000003"),
+        average_row("a book of zero", "3.00", "0.00", "1.00"),
+        average_row("a quantity of another scale than the part", "3.000", "10.00", "3"),
+        average_row("a quantity of no decimals", "300", "2.00", "100.00", currency="JPY"),
+        average_row("a liability: paying back part of a foreign loan", "-68", "-60.00", "14"),
+        average_row("a liability, all of it", "-68", "-60.00", "68"),
+        average_row("a liability with a book of zero", "-68", "0.00", "14"),
+    ]
+    for mode in (*MODES, "unnecessary"):
+        for name, quantity, book in (
+            ("a tie up to an even cent", "2", "0.03"), ("a tie up to an odd cent", "2", "0.01"),
+            ("a third", "3", "1.00"), ("two thirds", "3", "2.00"), ("no remainder", "4", "1.00"),
+        ):
+            rows.append(average_row(f"{mode}: {name}", quantity, book, "1", mode))
+            rows.append(average_row(f"{mode}: {name}, owed", "-" + quantity, "-" + book, "1", mode))
+    for name, args in (
+        ("a part of zero", ("68", "60.00", "0")),
+        ("a part below zero", ("68", "60.00", "-1")),
+        ("a part more than there is", ("68", "60.00", "68.01")),
+        ("a part more than is owed", ("-68", "-60.00", "69")),
+        ("a quantity of zero", ("0", "1.65", "1")),
+        ("a book below zero on a quantity above", ("68", "-60.00", "14")),
+        ("a book above zero on a quantity below", ("-68", "60.00", "14")),
+    ):
+        rows.append(average_row(name, *args))
+    rows.append(average_row("a part in another currency", "68", "60.00", "14", sold_in="EUR"))
+    rows.append(average_row("a rounding that is not known", "68", "60.00", "14", "up"))
+    rng = random.Random(SEED + 500)
+    for number in range(100):
+        sign = "-" if number % 2 else ""
+        places = rng.randrange(0, 4)
+        quantity = rng.randrange(1, 10**6)
+        part = quantity if number % 10 == 0 else rng.randrange(1, quantity + 1)
+        book_places = rng.randrange(0, 7)
+        book = rng.randrange(0, 10**8)
+        rows.append(average_row(
+            f"random {number}",
+            sign + money_text(Fraction(quantity, 10**places), places),
+            ("" if book == 0 else sign) + money_text(Fraction(book, 10**book_places), book_places),
+            money_text(Fraction(part, 10**places), places),
+            rng.choice(MODES),
+        ))
+    return rows
+
+
+def build_book() -> str:
+    return file_text(
+        "ledger",
+        "book",
+        "The average cost of a part of what an account carries at a book value.",
+        provenance(),
+        [{"op": "ledger.averageCost", "description": "One case per row.", "rows": average_rows()}],
     )
 
 
@@ -3808,6 +4341,15 @@ def build() -> str:
             "rows": [random_output_row(random.Random(SEED + 300 + number), number) for number in range(80)],
         },
     ]
+    tables += [
+        {"op": "ledger.journal", "description": "Book values and carrying.", "rows": book_rows()},
+        {"op": "ledger.journal", "description": "Outputs that carry books.", "rows": book_output_rows()},
+        {
+            "op": "ledger.journal",
+            "description": "Random sequences of purchases, sales at the average cost, holds and reversals.",
+            "rows": [random_book_row(random.Random(SEED + 400 + number), number) for number in range(60)],
+        },
+    ]
     return file_text(
         "ledger",
         "journal",
@@ -3825,6 +4367,7 @@ if __name__ == "__main__":
             vector_path("ledger", "settle"): build_settle(),
             vector_path("ledger", "exchange"): build_exchange(),
             vector_path("ledger", "select"): build_select(),
+            vector_path("ledger", "book"): build_book(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

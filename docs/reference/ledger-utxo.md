@@ -50,6 +50,7 @@ interface Output {
   id: string; // `${transaction.id}:${leg index}`
   account: string;
   amount: Money;
+  book?: Money; // of the leg that made it
   metadata?: Readonly<Record<string, string>>;
   effective: string; // of the transaction that made it
 }
@@ -61,7 +62,7 @@ The index is what follows the last `:`, so a transaction id may hold colons. Ids
 
 `output(leg: Leg, metadata?: Record<string, string>): Leg`
 
-Marks a leg made by [`debit` or `credit`](ledger.md#debit-and-credit) as one that makes an output, so no sign is chosen by hand. `metadata` follows the rules of a transaction's; none and `{}` are the same. A leg that already is an output or a spend is a `RangeError`. The journal refuses an output against the normal side of its account.
+Marks a leg made by [`debit` or `credit`](ledger.md#debit-and-credit) as one that makes an output, so no sign is chosen by hand. `metadata` follows the rules of a transaction's; none and `{}` are the same. The leg's [`book`](ledger.md#book-values) is kept. A leg that already is an output or a spend is a `RangeError`. The journal refuses an output against the normal side of its account.
 
 ### outputsOf
 
@@ -73,15 +74,44 @@ The outputs that `t` makes, with their ids, in the order of its legs, so that ne
 
 `spend(inputs: readonly Output[], outputs: readonly Leg[], fields: TransactionFields): Transaction`
 
-One leg that spends each of `inputs`, in order, then the legs of `outputs` as they are: outputs, such as the change, and ordinary ones, such as the goods and a fee. It returns a transaction under the usual rules, so what comes in equals what goes out in each currency (`UnbalancedTransactionError`), and a fee is a leg you write. No input is a `RangeError`, as is one input twice. `fields` are those of [`transaction`](ledger.md#transaction), `pending` among them. It doesn't compare dates or look anything up: the journal does.
+One leg that spends each of `inputs`, in order, then the legs of `outputs` as they are: outputs, such as the change, and ordinary ones, such as the goods and a fee. It returns a transaction under the usual rules, so what comes in equals what goes out in each currency (`UnbalancedTransactionError`), and a fee is a leg you write. An input's `book` is spent with it, negated; the legs of `outputs` have their books from you. No input is a `RangeError`, as is one input twice. `fields` are those of [`transaction`](ledger.md#transaction), `pending` among them. It doesn't compare dates or look anything up: the journal does.
 
 There is no function for consolidating: it is a `spend` of many outputs to one.
+
+**The book of change.** An output is spent whole, its [book](ledger.md#book-values) too. What leaves takes its share by [`averageCost`](ledger.md#averagecost), and the change keeps the rest, so that the two sum to the whole. Here 14 of 68 USD carried at 60 EUR leave:
+
+```ts
+import { money } from '@ducatjs/money';
+import { averageCost, credit, debit, transaction } from '@ducatjs/money/ledger';
+import { output, outputsOf, spend } from '@ducatjs/money/ledger/utxo';
+
+const lot = transaction(
+  [
+    output(debit('assets:wallet', money('68', 'USD'), money('60', 'EUR'))),
+    credit('equity:trading', money('68', 'USD'), money('60', 'EUR')),
+  ],
+  { id: 'lot', effective: '2026-03-01' },
+);
+const [held] = outputsOf(lot);
+const sold = money('14', 'USD');
+const cost = averageCost({ quantity: held!.amount, book: held!.book! }, sold);
+const rest = held!.book!.subtract(cost);
+const sale = spend(
+  [held!],
+  [
+    output(debit('assets:wallet', held!.amount.subtract(sold), rest)),
+    debit('equity:trading', sold, cost),
+  ],
+  { id: 'sale', effective: '2026-03-02' },
+);
+sale.legs.map((leg) => `${leg.amount} at ${leg.book}`); // → ['-68.00 USD at -60.00 EUR', '54.00 USD at 47.65 EUR', '14.00 USD at 12.35 EUR']
+```
 
 ### select
 
 `select(unspent: readonly Output[], target: Money, strategy: Strategy): Selection | undefined`
 
-Takes outputs of `unspent` until they reach `target`, and returns `{ inputs, change }`: the outputs taken, in the order taken, and what they hold above the target, zero or more. `undefined` if all of them don't reach it. `strategy` is `'inOrder'`, in the order given, or `'largestFirst'`, the largest first and ties in the order given. `journal().unspent()` lists oldest first, so `'inOrder'` over it spends the oldest first; reverse the list for the newest first.
+Takes outputs of `unspent` until they reach `target`, and returns `{ inputs, change }`: the outputs taken, in the order taken, and what they hold above the target, zero or more. `undefined` if all of them don't reach it. `strategy` is `'inOrder'`, in the order given, or `'largestFirst'`, the largest first and ties in the order given. `journal().unspent()` lists in the [order stored](ledger.md#unspent), which isn't age: an output of a transaction recorded late with an earlier `effective`, or one that a reversal restores, stands last, and `'inOrder'` takes it last. For another order, sort the list: `[...books.unspent(account)].sort(…)`.
 
 `target` is **positive** and so is `change`, whatever the sign of the outputs. `change` has the largest number of decimals of the target and the inputs. Neither strategy drops an input that turns out not to be needed, or promises the fewest.
 

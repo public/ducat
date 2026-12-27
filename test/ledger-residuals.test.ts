@@ -540,7 +540,7 @@ describe('a second note, expectation or found entry', () => {
   });
 
   it('of found.supports is checked', () => {
-    for (const supports of [['pending'], ['residuals', 'book']]) {
+    for (const supports of [['pending'], ['residuals', 'books']]) {
       expect(refusal(() => checkCommit(two, { supports: supports as 'residuals'[] }))).toBe(
         RangeError,
       );

@@ -239,7 +239,7 @@ A history looks back 4 days for a price unless you say otherwise. For things pri
 
 ## What isn't there yet
 
-ducat works out no cost, average cost, lots or gain from what you paid, and posts no unrealised gain. [The design](../explanation/ledger-design.md) describes what is planned.
+A leg can carry what it cost in your reporting currency, which `journal().carrying` sums and [`averageCost`](keep-books.md#what-a-foreign-balance-cost) shares out over a part sold. ducat picks no lots, works out no gain by itself and posts no unrealised gain. [The design](../explanation/ledger-design.md) describes what is planned.
 
 ## Related
 

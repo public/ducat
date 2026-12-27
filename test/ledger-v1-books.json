@@ -1,0 +1,221 @@
+[
+  {
+    "version": 1,
+    "id": "buy",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": {
+          "amount": "100.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "92.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "-100.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "-92.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "92.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "assets:bank:eur",
+        "amount": {
+          "amount": "-92.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "hold",
+    "effective": "2026-03-02",
+    "recorded": "2026-03-02T09:00:00.000Z",
+    "pending": {},
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": {
+          "amount": "-14.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "-12.88",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "14.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "12.88",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "capture",
+    "effective": "2026-03-03",
+    "recorded": "2026-03-03T09:00:00.000Z",
+    "follows": {
+      "kind": "captures",
+      "id": "hold"
+    },
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": {
+          "amount": "-14.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "-12.35",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "14.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "12.35",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "lot",
+    "effective": "2026-03-04",
+    "recorded": "2026-03-04T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:wallet",
+        "amount": {
+          "amount": "20.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "18.00",
+          "currency": "EUR"
+        },
+        "output": {
+          "metadata": {
+            "lot": "a"
+          }
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "-18.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "sold",
+    "effective": "2026-03-05",
+    "recorded": "2026-03-05T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:wallet",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "-18.00",
+          "currency": "EUR"
+        },
+        "spends": {
+          "id": "lot:0",
+          "metadata": {
+            "lot": "a"
+          }
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "20.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "18.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "back",
+    "effective": "2026-03-06",
+    "recorded": "2026-03-06T09:00:00.000Z",
+    "follows": {
+      "kind": "reverses",
+      "id": "sold"
+    },
+    "legs": [
+      {
+        "account": "assets:wallet",
+        "amount": {
+          "amount": "20.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "18.00",
+          "currency": "EUR"
+        },
+        "output": {
+          "metadata": {
+            "lot": "a"
+          }
+        }
+      },
+      {
+        "account": "equity:trading",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "USD"
+        },
+        "book": {
+          "amount": "-18.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  }
+]

@@ -137,6 +137,74 @@ A customer's balance is a liability: convert it with a negative `amount` ([the s
 
 Shares, crypto and points change hands the same way: [how to track them](track-shares-crypto-and-points.md).
 
+## What a foreign balance cost
+
+If you report in euros, give each leg in another currency its `book`: what it is carried at in euros. `journal({ book: 'EUR' })` sums it, so you know what your dollars cost and what a sale of them gained. `book` is your figure: ducat checks its sign and that the books sum to zero, not that it is right, and makes no claim that such books satisfy an accounting standard. The figures here are illustrations.
+
+```ts
+import { money } from '@ducatjs/money';
+import { averageCost, credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+
+const eur = (n: string) => money(n, 'EUR');
+const usd = (n: string) => money(n, 'USD');
+const at = { effective: '2026-03-02', recorded: '2026-03-02T09:00:00.000Z' };
+const bank = 'assets:bank:usd';
+const trading = 'equity:trading:EUR-USD';
+const books = journal({ book: 'EUR' });
+
+// buy 100 USD for 92 EUR: debit and credit take the book positive, as the amount
+books.post(
+  transaction(
+    [
+      debit(bank, usd('100'), eur('92')),
+      credit(trading, usd('100'), eur('92')),
+      debit(trading, eur('92')),
+      credit('assets:bank:eur', eur('92')),
+    ],
+    { id: 'buy', ...at },
+  ),
+);
+
+// sell them for 95 EUR: they leave at what they cost
+const cost = averageCost(books.carrying(bank, 'USD')!, usd('100'));
+cost; // → 92.00 EUR
+books.post(
+  transaction(
+    [
+      credit(bank, usd('100'), cost),
+      debit(trading, usd('100'), cost),
+      debit('assets:bank:eur', eur('95')),
+      credit(trading, eur('95')),
+    ],
+    { id: 'sell', ...at },
+  ),
+);
+
+// the trading account holds no dollars and 3.00 EUR: the gain, posted to income
+books.balance(trading).get('USD'); // → 0.00 USD
+books.balance(trading).get('EUR'); // → 3.00 EUR
+books.post(
+  transaction([debit(trading, eur('3')), credit('income:exchange', eur('3'))], {
+    id: 'gain',
+    ...at,
+  }),
+);
+const rest = books.carrying(bank, 'USD')!;
+`${rest.quantity} at ${rest.book}`; // → '0.00 USD at 0.00 EUR'
+```
+
+For a part of a balance, `averageCost` shares the book out and rounds once: of 68 USD carried at 60.00 EUR, 14 cost 12.35.
+
+```ts
+import { money } from '@ducatjs/money';
+import { averageCost } from '@ducatjs/money/ledger';
+
+const held = { quantity: money('68', 'USD'), book: money('60', 'EUR') };
+averageCost(held, money('14', 'USD')); // → 12.35 EUR
+```
+
+The legs that `exchange` and `settle` build have no book: [add it before you post](../reference/ledger.md#legs-that-settle-and-exchange-build), or `carrying` of those accounts is `undefined`. Nothing guards an average cost against a purchase stored in between: [averageCost](../reference/ledger.md#averagecost) says what that does.
+
 ## Authorise now, capture later
 
 A hold reserves money that hasn't moved: a card authorisation, a deposit for a booking, an order not yet shipped. It is a transaction marked `pending`, which is stored and not posted: it lowers what is [`available`](../reference/ledger.md#holds) and leaves every balance as it was. Later you capture it, all or part (a hold of [outputs](#vouchers-and-wallets) only whole), or void it. The names and figures here are illustrations.

@@ -20,11 +20,17 @@ import {
 } from './money.js';
 // types only: the Rate class isn't loaded
 import type { Rate, RateJSON, RateQuote } from './rate.js';
+import type { RoundingMode } from './rounding.js';
 
 /** One line of a transaction. A positive amount is a debit, a negative one a credit. */
 export interface Leg {
   readonly account: string;
   readonly amount: Money;
+  /**
+   * What `amount` is carried at in the books' currency: the caller's figure, of the sign of
+   * `amount` or zero. A leg in that currency has none.
+   */
+  readonly book?: Money;
   /** This leg makes an output, which can be spent once, as a whole. Never with `spends`. */
   readonly output?: { readonly metadata?: Readonly<Record<string, string>> };
   /** This leg spends the output `id`: it is its negation, with its account and metadata. */
@@ -37,6 +43,8 @@ export interface Output {
   readonly id: string;
   readonly account: string;
   readonly amount: Money;
+  /** That of the leg that made it, which a spend negates and takes whole. */
+  readonly book?: Money;
   readonly metadata?: Readonly<Record<string, string>>;
   /** Of the transaction that made it. */
   readonly effective: string;
@@ -140,6 +148,7 @@ export interface TransactionJSON extends Omit<TransactionFields, 'residuals' | '
   readonly version: 1;
   readonly legs: readonly (Pick<Leg, 'account' | 'output' | 'spends'> & {
     readonly amount: MoneyJSON;
+    readonly book?: MoneyJSON;
   })[];
   /** `amount.amount` is the exact value in major units as 'numerator/denominator'. */
   readonly residuals?: readonly {
@@ -174,13 +183,13 @@ const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
 const EXCHANGE = [...REVERSAL, 'from', 'to', 'trading', 'account', 'amount', 'rate', 'rounding'];
 const FIELDS = [...REVERSAL, 'follows', 'pending', 'residuals', 'rates'];
 const TRANSACTION = [...FIELDS, 'legs'];
-const LEG = ['account', 'amount', 'output', 'spends'];
+const LEG = ['account', 'amount', 'book', 'output', 'spends'];
 const AVAILABLE = ['account', 'amount'];
-const OUTPUT = ['id', 'account', 'amount', 'metadata', 'effective'];
+const OUTPUT = ['id', 'account', 'amount', 'book', 'metadata', 'effective'];
 const STANDING = ['output', 'spentBy', 'lockedBy'];
 const NOTE = ['account', 'on', 'amount'];
 // what a store can list in found.supports
-const FEATURES = ['residuals', 'rates', 'pending', 'floors', 'outputs'] as const;
+const FEATURES = ['residuals', 'rates', 'pending', 'floors', 'outputs', 'book'] as const;
 // what `follows` can do, each with what a message calls it
 const KINDS = {
   reverses: 'a reversal',
@@ -262,6 +271,18 @@ export function list(value: unknown, what: string): unknown[] {
   return Array.from({ length: value.length }, (_, index) => (value as unknown[])[index]);
 }
 
+/** A currency code that is defined. */
+function currencyName(value: unknown, what: string): string {
+  const code = string(value, what);
+  currencyExponent(code);
+  return code;
+}
+
+/** Refuses a leg of `account` for what `why` says. */
+function badLeg(account: string, why: string): never {
+  throw new RangeError(`A leg of ${account} ${why}`);
+}
+
 function accountName(value: unknown): string {
   const name = string(value, 'account');
   if (name.split(':').some((segment) => segment === '' || segment.trim() !== segment)) {
@@ -274,21 +295,31 @@ function accountName(value: unknown): string {
  * A frozen copy of a Money. Money instances aren't frozen, so JavaScript can change one that a
  * caller still holds; `fromMinor` also checks what it is given.
  */
-export function amountCopy(value: unknown): Money {
+export function amountCopy(value: unknown, what = 'amount'): Money {
   if (!isMoney(value)) {
-    throw new TypeError('amount must be Money (from this copy of ducat)');
+    throw new TypeError(`${what} must be Money (from this copy of ducat)`);
   }
   return Object.freeze(fromMinor(value.minor, value.currency, value.scale));
 }
 
-/** A leg with a good account and a non-zero amount. */
-export function leg(account: unknown, amount: unknown): Leg {
+/** A leg with a good account, a non-zero amount and, if `book` is given, a book that fits it. */
+export function leg(account: unknown, amount: unknown, book?: unknown): Leg {
   const checked = { account: accountName(account), amount: amountCopy(amount) };
   // fromMinor keeps zero as the number 0
   if (checked.amount.minor === 0) {
-    throw new RangeError(`A leg of ${checked.account} is zero`);
+    badLeg(checked.account, 'is zero');
   }
-  return Object.freeze(checked);
+  if (book === undefined) {
+    return Object.freeze(checked);
+  }
+  const carried = amountCopy(book, 'book');
+  if (toScaledUnits(carried) * toScaledUnits(checked.amount) < 0n) {
+    badLeg(checked.account, 'has a book of the other sign');
+  }
+  if (carried.currency === checked.amount.currency) {
+    badLeg(checked.account, 'has a book in its own currency');
+  }
+  return Object.freeze({ ...checked, book: carried });
 }
 
 function nonEmpty(value: unknown, what: string): string {
@@ -326,8 +357,8 @@ export function marked(line: Leg, output: unknown, spends: unknown): Leg {
 
 /** A frozen copy of an output as a caller or a store gives it, each value read once. */
 export function outputCopy(value: unknown): Output {
-  const { id, account, amount, metadata, effective } = fields(value, 'an output', OUTPUT);
-  const line = leg(account, amount);
+  const { id, account, amount, book, metadata, effective } = fields(value, 'an output', OUTPUT);
+  const line = leg(account, amount, book);
   return Object.freeze({
     id: nonEmpty(id, 'id'),
     ...line,
@@ -341,10 +372,10 @@ export function outputsMadeBy({ id, effective, pending, legs }: Transaction): Ou
   if (pending !== undefined) {
     return [];
   }
-  return legs.flatMap(({ account, amount, output }, index) =>
+  return legs.flatMap(({ output, spends: _, ...line }, index) =>
     output === undefined
       ? []
-      : [Object.freeze({ id: `${id}:${index}`, account, amount, ...output, effective })],
+      : [Object.freeze({ id: `${id}:${index}`, ...line, ...output, effective })],
   );
 }
 
@@ -529,7 +560,7 @@ function sumOf(amount: Money, sign = 1n): Sum {
 }
 
 /** Throws unless every currency sums to zero, legs of different scales summed exactly. */
-function checkBalance(legs: readonly Leg[]): void {
+function checkBalance(legs: readonly Pick<Leg, 'amount'>[], what?: string): void {
   const sums = new Map<string, Sum>();
   for (const { amount } of legs) {
     sums.set(amount.currency, plus(sums.get(amount.currency) ?? NOTHING, sumOf(amount)));
@@ -541,8 +572,46 @@ function checkBalance(legs: readonly Leg[]): void {
     }
   }
   if (imbalances.length > 0) {
-    throw new UnbalancedTransactionError(imbalances);
+    const error = new UnbalancedTransactionError(imbalances);
+    if (what !== undefined) {
+      error.message = error.message.replace('Unbalanced transaction', what);
+    }
+    throw error;
   }
+}
+
+/**
+ * Throws unless a transaction with books has them on every leg in another currency than theirs, all
+ * in one, and they sum to zero. `leg()` has checked each book against its own amount.
+ */
+function checkBooks(legs: readonly Leg[]): void {
+  const currency = bookCurrency(legs);
+  if (currency === undefined) {
+    return;
+  }
+  const books: Pick<Leg, 'amount'>[] = [];
+  for (const { account, amount, book } of legs) {
+    if (book === undefined) {
+      if (amount.currency !== currency) {
+        badLeg(account, 'has no book');
+      }
+    } else if (book.currency !== currency) {
+      throw new RangeError(`Books are in ${currency} and ${book.currency}`);
+    } else {
+      books.push({ amount: book });
+    }
+  }
+  checkBalance(books, 'Unbalanced book values');
+}
+
+/** The currency of the first book, which is that of all in a checked transaction. */
+function bookCurrency(legs: readonly Leg[]): string | undefined {
+  return legs.find((line) => line.book !== undefined)?.book!.currency;
+}
+
+/** Whether two books are both left out, or equal in value and currency. */
+function sameBook(left: Money | undefined, right: Money | undefined): boolean {
+  return left && right ? equals(left, right) : left === right;
 }
 
 /** A rate as `ratio()` reads one, positive. */
@@ -673,8 +742,8 @@ export function check(value: unknown): Transaction {
   const head = header(source);
   const { legs, residuals, rates } = source;
   const lines = list(legs, 'legs').map((item) => {
-    const { account, amount, output, spends } = fields(item, 'a leg', LEG);
-    return marked(leg(account, amount), output, spends);
+    const { account, amount, book, output, spends } = fields(item, 'a leg', LEG);
+    return marked(leg(account, amount, book), output, spends);
   });
   const spent = spentIds(lines);
   const seen = new Set<string>();
@@ -703,6 +772,7 @@ export function check(value: unknown): Transaction {
     );
   }
   checkBalance(lines);
+  checkBooks(lines);
   return Object.freeze({
     ...head,
     legs: Object.freeze(lines),
@@ -711,19 +781,29 @@ export function check(value: unknown): Transaction {
   });
 }
 
-/** A leg that debits `account` by a positive `amount`. */
-export function debit(account: string, amount: Money): Leg {
+/** A leg that debits `account` by a positive `amount`, carried at `book` in the books' currency. */
+export function debit(account: string, amount: Money, book?: Money): Leg {
   const checked = leg(account, amount);
   if (toScaledUnits(checked.amount) < 0n) {
     throw new RangeError('A debit needs a positive amount');
   }
-  return checked;
+  if (book === undefined) {
+    return checked;
+  }
+  const carried = amountCopy(book, 'book');
+  if (toScaledUnits(carried) < 0n) {
+    throw new RangeError('A book is given positive or zero');
+  }
+  return leg(checked.account, checked.amount, carried);
 }
 
-/** A leg that credits `account` by a positive `amount`: the leg's amount is its negation. */
-export function credit(account: string, amount: Money): Leg {
-  const { account: name, amount: positive } = debit(account, amount);
-  return leg(name, fromMinor(-positive.minor, positive.currency, positive.scale));
+/**
+ * A leg that credits `account` by a positive `amount`: the leg's amount is its negation, and so is
+ * its book.
+ */
+export function credit(account: string, amount: Money, book?: Money): Leg {
+  const { account: name, amount: value, book: carried } = debit(account, amount, book);
+  return leg(name, negate(value), carried && negate(carried));
 }
 
 /**
@@ -740,8 +820,12 @@ export function transaction(legs: readonly Leg[], about: TransactionFields): Tra
 
 /** The legs that undo those of `entry`: negated, what it made now spent and what it spent made. */
 function undone({ id, legs }: Transaction): Leg[] {
-  return legs.map(({ account, amount, output, spends }, index) => {
-    const line = { account, amount: negate(amount) };
+  return legs.map(({ account, amount, book, output, spends }, index) => {
+    const line = {
+      account,
+      amount: negate(amount),
+      ...(book && { book: negate(book) }),
+    };
     if (output !== undefined) {
       return { ...line, spends: { id: `${id}:${index}`, ...output } };
     }
@@ -875,9 +959,9 @@ export function exchange(about: ExchangeFields): Transaction {
 }
 
 /** A checked leg as JSON, its marks copied, since they are frozen. */
-function legJSON({ account, amount, ...marks }: Leg): TransactionJSON['legs'][number] {
+function legJSON({ account, amount, book, ...marks }: Leg): TransactionJSON['legs'][number] {
   const copies = JSON.parse(JSON.stringify(marks)) as Pick<Leg, 'output' | 'spends'>;
-  return { account, amount: amount.toJSON(), ...copies };
+  return { account, amount: amount.toJSON(), ...(book && { book: book.toJSON() }), ...copies };
 }
 
 /** The JSON form of a transaction, which is checked first. */
@@ -951,8 +1035,9 @@ export function transactionFromJSON(json: unknown): Transaction {
     description,
     metadata,
     legs: list(legs, 'legs').map((item) => {
-      const { account, amount, output, spends } = fields(item, 'a leg', LEG);
-      return { account, amount: readAmount(amount), output, spends };
+      const { account, amount, book, output, spends } = fields(item, 'a leg', LEG);
+      const carried = book === undefined ? undefined : readAmount(book);
+      return { account, amount: readAmount(amount), book: carried, output, spends };
     }),
     residuals:
       residuals === undefined
@@ -990,6 +1075,46 @@ export interface TrialBalance {
   }[];
 }
 
+/** A quantity of one currency and what it is carried at in the books' currency. */
+export interface Carrying {
+  readonly quantity: Money;
+  readonly book: Money;
+}
+
+/**
+ * What `sold` of a quantity carried at `book` cost: book × sold ÷ quantity, rounded once, at the
+ * currency's exponent or the book's scale if that is finer. `sold` is positive and so is the cost,
+ * or zero, for an asset and a liability alike, and selling the whole quantity takes the whole book.
+ * No expectation guards it: the sale keeps this figure whatever is stored in between.
+ */
+export function averageCost(of: Carrying, sold: Money, rounding?: RoundingMode): Money {
+  const source = fields(of, 'what is carried', ['quantity', 'book']);
+  const quantity = amountCopy(source['quantity'], 'quantity');
+  const book = amountCopy(source['book'], 'book');
+  const part = amountCopy(sold, 'sold');
+  // a policy would pick its own scale and step, and could round past the book
+  const mode = (rounding as unknown) ?? undefined;
+  if (mode !== undefined && typeof mode !== 'string') {
+    throw new TypeError('rounding must be a mode');
+  }
+  const held = toScaledUnits(quantity);
+  if (toScaledUnits(book) * held < 0n) {
+    throw new RangeError('The book has the other sign than the quantity');
+  }
+  const whole = held < 0n ? negate(quantity) : quantity;
+  // throws for another currency, and for a quantity of zero
+  const share = exact(part).ratioOf(whole);
+  if (share.num <= 0n || share.num > share.den) {
+    throw new RangeError('sold must be more than zero and at most the quantity');
+  }
+  const scale = Math.max(currencyExponent(book.currency), book.scale);
+  return Object.freeze(
+    exact(held < 0n ? negate(book) : book)
+      .multiply(share)
+      .round(mode as RoundingMode | undefined, scale),
+  );
+}
+
 /** Stored transactions and the reports derived from them, in memory. */
 export interface Journal {
   /**
@@ -1002,6 +1127,12 @@ export interface Journal {
    * and not the ones under them.
    */
   carried(on: string, account: string, currency: string): ExactMoney;
+  /**
+   * The sums of the posted legs in `currency` of `account` alone, not those under it: their amounts
+   * and their books. `undefined` if one of them has no book, since the cost isn't known then. A
+   * journal without `book` refuses the question, as does one asked about its books' currency.
+   */
+  carrying(account: string, currency: string): Carrying | undefined;
   /**
    * The balance less the legs of open holds that lower it, those against the normal side of
    * `account`, each in full: what a capture may still take. A hold that has expired counts until
@@ -1049,6 +1180,7 @@ export class LedgerConflictError extends Error {
     | 'key'
     | 'recorded'
     | 'account'
+    | 'book'
     | 'follows'
     | 'output'
     | 'carried'
@@ -1119,7 +1251,7 @@ const nothingSet = (): ChartNode['has'] => ({});
 
 /** A frozen copy of a floor, one amount for a currency. */
 function floorCopy(value: unknown, what: string): Floor {
-  const amounts = list(value, what).map(amountCopy);
+  const amounts = list(value, what).map((item) => amountCopy(item));
   const floor = new Map(amounts.map((amount) => [amount.currency, amount]));
   if (floor.size !== amounts.length) {
     throw new RangeError(`${what} has a currency twice`);
@@ -1263,6 +1395,7 @@ function sameLeg(stored: Leg, given: Leg): boolean {
   return (
     stored.account === given.account &&
     equals(stored.amount, given.amount) &&
+    sameBook(stored.book, given.book) &&
     !stored.output === !given.output &&
     stored.spends?.id === given.spends?.id &&
     sameMetadata(
@@ -1422,6 +1555,9 @@ function unspendable(given: Transaction, line: Leg, found: Standing | undefined)
   if (!equals(line.amount, negate(output.amount))) {
     return `${output.amount}, which a spend takes whole and not as ${line.amount}`;
   }
+  if (!sameBook(line.book && negate(line.book), output.book)) {
+    return 'of another book value than the leg has';
+  }
   if (!sameMetadata(output.metadata, line.spends!.metadata)) {
     return 'of other metadata than the leg has';
   }
@@ -1444,6 +1580,7 @@ function decide(
   spendable: (id: string) => Standing | undefined,
   carried: (of: Carried) => ExactMoney,
   standing: ((key: string, of: Share) => Sum) | undefined,
+  books: string | undefined,
 ): 'write' | 'duplicate' {
   const { byKey, byId, lastRecorded } = found;
   // idempotency first, so that a retry is never refused for what its first attempt did
@@ -1492,6 +1629,13 @@ function decide(
   if (noted !== undefined) {
     const why = `A residual can't be on or to ${noted}, an account of outputs`;
     throw new LedgerConflictError('account', why);
+  }
+  const carries = bookCurrency(given.legs);
+  if (carries !== undefined && carries !== books) {
+    throw new LedgerConflictError(
+      'book',
+      `The books are in ${books ?? 'no currency'}, not ${carries}`,
+    );
   }
   if (given.follows !== undefined) {
     checkFollows(given, found);
@@ -1545,6 +1689,7 @@ function foundCopy(
   readonly carried: ReadonlyMap<string, ExactMoney>;
   readonly available: ReadonlyMap<string, Sum>;
   readonly outputs: ReadonlyMap<string, Standing>;
+  readonly books: string | undefined;
 } {
   const source = fields(value, 'found', [
     'byKey',
@@ -1556,9 +1701,11 @@ function foundCopy(
     'supports',
     'available',
     'outputs',
+    'book',
   ]);
   const { byKey, byId, target, targetFollowedBy, lastRecorded, carried, supports } = source;
-  const { available, outputs } = source;
+  const { available, outputs, book } = source;
+  const books = book === undefined ? undefined : currencyName(book, 'found.book');
   const features =
     supports === undefined
       ? []
@@ -1585,6 +1732,7 @@ function foundCopy(
     ),
     available: new Map<string, Sum>(),
     outputs: new Map<string, Standing>(),
+    books,
   };
   const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
     (entry) => entry !== undefined,
@@ -1599,13 +1747,19 @@ function foundCopy(
     ),
     floors: chart.floored,
     outputs: chart.holding || entries.some((entry) => entry.legs.some(isMarked)),
+    book: books !== undefined || entries.some((entry) => bookCurrency(entry.legs) !== undefined),
   };
   // a store that does not list a feature would drop what it names, or check no expectation
-  for (const feature of FEATURES) {
-    if (needs[feature] && !features.includes(feature)) {
+  const needed = (feature: (typeof FEATURES)[number]): void => {
+    if (!features.includes(feature)) {
       throw new RangeError(
         `The store does not support '${feature}': list it in found.supports once it does`,
       );
+    }
+  };
+  for (const feature of FEATURES) {
+    if (needs[feature]) {
+      needed(feature);
     }
   }
   const refuse = (what: string): never => {
@@ -1642,6 +1796,9 @@ function foundCopy(
     const { id } = stands.output;
     if (!spent.delete(id)) {
       refuse(`outputs has ${id} twice, or for no spend`);
+    }
+    if (stands.output.book !== undefined) {
+      needed('book');
     }
     found.outputs.set(id, stands);
   }
@@ -1710,7 +1867,8 @@ function foundCopy(
  * 'pending'. One that keeps a table of outputs lists 'outputs' and loads into `outputs` each one
  * that `entry` spends and that is stored. For a chart with floors it lists 'floors' and loads into
  * `available` what stands, by exact account name, in each account and currency whose available
- * `entry` lowers.
+ * `entry` lowers. One that keeps each leg's book, in its outputs too, lists 'book', and one that
+ * has books in a currency names it in `book`.
  */
 export function checkCommit(
   entry: Transaction,
@@ -1722,8 +1880,10 @@ export function checkCommit(
     readonly lastRecorded?: string | undefined;
     readonly carried?: readonly Carried[] | undefined;
     readonly supports?:
-      | readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs')[]
+      | readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs' | 'book')[]
       | undefined;
+    /** The currency of the store's book values; left out, it keeps none. */
+    readonly book?: string | undefined;
     /** What stands before `entry`, for the outputs it spends that are stored. */
     readonly outputs?:
       | readonly {
@@ -1752,6 +1912,7 @@ export function checkCommit(
     (id) => held.outputs.get(id),
     (one) => held.carried.get(pairKey(one))!,
     (key) => held.available.get(key)!,
+    held.books,
   );
 }
 
@@ -1851,11 +2012,14 @@ function unspentUnder(root: Holdings, account: string, currency: string | undefi
  * assets, liabilities, equity, income and expenses.
  */
 export function journal(options?: {
+  /** The currency of the legs' book values. Without one, a transaction with books is refused. */
+  readonly book?: string;
   readonly chart?: Readonly<Record<string, ChartEntry>>;
   readonly history?: readonly Transaction[];
 }): Journal {
-  const { chart, history } =
-    options === undefined ? {} : fields(options, 'the options', ['chart', 'history']);
+  const { book, chart, history } =
+    options === undefined ? {} : fields(options, 'the options', ['book', 'chart', 'history']);
+  const books = book === undefined ? undefined : currencyName(book, 'book');
   const tree = chartTree(chart);
   const stored: Transaction[] = [];
   const ids = new Map<string, Transaction>();
@@ -1863,6 +2027,8 @@ export function journal(options?: {
   // by the id followed, so that posting a reversal does not search the history
   const followers = new Map<string, Transaction>();
   const carriedSums: Sums = new Map();
+  // by account and currency: what posted legs sum to, and whether one of them has no book
+  const carriedSoFar = new Map<string, { quantity: Sum; book: Sum; unknown: boolean }>();
   // by id, in the order stored
   const open = new Map<string, Transaction>();
   // what is available in each account with a floor, in its normal sign, kept as entries are stored
@@ -1888,6 +2054,19 @@ export function journal(options?: {
       outputs.set(output.id, held);
       shelve(free, held);
     }
+  }
+
+  /** Adds a posted leg to what its account carries of its currency. */
+  function carry({ account, amount, book: carriedAt }: Leg): void {
+    const key = JSON.stringify([account, amount.currency]);
+    const sums = carriedSoFar.get(key) ?? { quantity: NOTHING, book: NOTHING, unknown: false };
+    sums.quantity = plus(sums.quantity, sumOf(amount));
+    if (carriedAt === undefined) {
+      sums.unknown = true;
+    } else {
+      sums.book = plus(sums.book, sumOf(carriedAt));
+    }
+    carriedSoFar.set(key, sums);
   }
 
   /** Adds what `entry` adds to `standing`, or takes it off. */
@@ -1922,6 +2101,7 @@ export function journal(options?: {
       (id) => outputs.get(id),
       (one) => carriedSum(carriedSums, one),
       replay ? undefined : (key) => standing.get(key) ?? NOTHING,
+      books,
     );
     if (decided === 'duplicate') {
       return { transaction: byKey!, duplicate: true };
@@ -1942,6 +2122,11 @@ export function journal(options?: {
       resolved = found.target;
     }
     move(given, resolved);
+    if (books !== undefined && given.pending === undefined) {
+      for (const line of given.legs) {
+        carry(line);
+      }
+    }
     for (const note of given.residuals ?? []) {
       addNote(carriedSums, note);
     }
@@ -2038,15 +2223,37 @@ export function journal(options?: {
     for (const name of [on, account]) {
       typed(name);
     }
-    const code = string(currency, 'currency');
-    currencyExponent(code);
+    const code = currencyName(currency, 'currency');
     return carriedSum(carriedSums, { account, on, amount: new ExactMoney(code, 0, 1) });
+  }
+
+  function carrying(account: string, currency: string): Carrying | undefined {
+    if (books === undefined) {
+      throw new RangeError('The journal has no book');
+    }
+    typed(account);
+    const code = currencyName(currency, 'currency');
+    if (code === books) {
+      throw new RangeError(`${code} is the books' currency`);
+    }
+    const sums = carriedSoFar.get(JSON.stringify([account, code]));
+    if (sums?.unknown) {
+      return undefined;
+    }
+    const asMoney = (sum: Sum, of: string): Money => {
+      const scale = Math.max(sum.scale, currencyExponent(of));
+      return Object.freeze(fromMinor(rescaled(sum, scale), of, scale));
+    };
+    return Object.freeze({
+      quantity: asMoney(sums?.quantity ?? NOTHING, code),
+      book: asMoney(sums?.book ?? NOTHING, books),
+    });
   }
 
   function unspent(account: string, currency?: string): readonly Output[] {
     typed(account);
     if (currency !== undefined) {
-      currencyExponent(string(currency, 'currency'));
+      currencyName(currency, 'currency');
     }
     return Object.freeze(unspentUnder(free, account, currency));
   }
@@ -2098,6 +2305,7 @@ export function journal(options?: {
     balance,
     trialBalance,
     carried,
+    carrying,
   };
   if (history !== undefined) {
     if (!Array.isArray(history)) {

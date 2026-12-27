@@ -356,7 +356,7 @@ describe('checkCommit', () => {
       },
     );
     expect(checkCommit(sale, counted)).toBe('duplicate');
-    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1, 1]);
   });
 });
 
@@ -487,6 +487,7 @@ describe('the books', () => {
       'balance',
       'byId',
       'carried',
+      'carrying',
       'get',
       'holds',
       'lastRecorded',

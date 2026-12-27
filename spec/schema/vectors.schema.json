@@ -1216,6 +1216,7 @@
         "ledger.exchange",
         "ledger.select",
         "ledger.selectExact",
+        "ledger.averageCost",
         "levies.levyRule",
         "levies.assess"
       ]
@@ -3969,6 +3970,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.selectExact"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.averageCost"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.averageCost"
                 }
               }
             }
@@ -8752,6 +8774,7 @@
                 "key",
                 "recorded",
                 "account",
+                "book",
                 "follows",
                 "output",
                 "carried",
@@ -8835,6 +8858,52 @@
                 "account": {},
                 "currency": {}
               }
+            }
+          },
+          "book": {},
+          "carryingQueries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["account", "currency"],
+              "additionalProperties": false,
+              "properties": {
+                "account": {},
+                "currency": {}
+              }
+            }
+          },
+          "carrying": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "null"
+                },
+                {
+                  "type": "object",
+                  "required": ["quantity", "book"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "quantity": {
+                      "$ref": "#/$defs/money"
+                    },
+                    "book": {
+                      "$ref": "#/$defs/money"
+                    }
+                  }
+                },
+                {
+                  "type": "object",
+                  "required": ["error"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "enum": ["type", "range"]
+                    }
+                  }
+                }
+              ]
             }
           },
           "carried": {
@@ -9130,7 +9199,8 @@
               "carried": {},
               "supports": {},
               "available": {},
-              "outputs": {}
+              "outputs": {},
+              "book": {}
             }
           },
           "result": {
@@ -9143,6 +9213,7 @@
               "key",
               "recorded",
               "account",
+              "book",
               "follows",
               "output",
               "carried",
@@ -9166,6 +9237,38 @@
           "strategy": {},
           "result": {
             "type": ["object", "null"]
+          }
+        }
+      },
+      "ledger.averageCost": {
+        "type": "object",
+        "required": ["description", "of", "sold", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "of": {},
+          "sold": {
+            "type": "object"
+          },
+          "rounding": {},
+          "result": {
+            "oneOf": [
+              {
+                "$ref": "#/$defs/money"
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
           }
         }
       },

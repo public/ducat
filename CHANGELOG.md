@@ -29,6 +29,12 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   chart prefix can hold outputs only (`outputs: true`), `journal().unspent` lists them, a hold locks
   what it spends, a spend that can't be made is refused with the new conflict reason `'output'`, and
   `checkCommit` checks a store's table of outputs (feature `'outputs'`).
+- `@ducatjs/money/ledger`: book values. A leg can carry what its amount cost in a reporting
+  currency (`book`, which `debit` and `credit` take), `journal({ book: 'EUR' })` names that currency
+  and refuses another with the new conflict reason `'book'`, `journal().carrying` sums what an
+  account holds and what it is carried at, and `averageCost` gives the cost of a part of it. Outputs
+  keep their book, and a database store lists `'book'` in `found.supports`. Version 1 of the JSON has
+  the new field, and an older ducat refuses it. There is no revaluation yet.
 - `@ducatjs/money/ledger/utxo`, a new entry: `output`, `outputsOf`, `spend`, `select`,
   `selectExact` and `provenance`.
 - A guide, [How to track shares, crypto and points](docs/how-to/track-shares-crypto-and-points.md):

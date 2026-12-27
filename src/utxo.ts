@@ -24,12 +24,12 @@ import { CurrencyMismatchError, fromMinor, negate, toScaledUnits, type Money } f
  * journal wants it in the normal sign of its account.
  */
 export function output(line: Leg, metadata?: Readonly<Record<string, string>>): Leg {
-  const given = fields(line, 'a leg', ['account', 'amount', 'output', 'spends']);
-  const { account, amount } = given;
+  const given = fields(line, 'a leg', ['account', 'amount', 'book', 'output', 'spends']);
+  const { account, amount, book } = given;
   if (given['output'] !== undefined || given['spends'] !== undefined) {
     throw new RangeError('The leg is an output or a spend already');
   }
-  return marked(leg(account, amount), { metadata }, undefined);
+  return marked(leg(account, amount, book), { metadata }, undefined);
 }
 
 /** The outputs `entry` makes, with their ids; none for a hold, which makes them when captured. */
@@ -50,11 +50,12 @@ export function spend(
   if (spent.length === 0) {
     throw new RangeError('A spend needs an input');
   }
-  const spending = spent.map(({ id, account, amount, metadata }) => ({
-    account,
-    amount: negate(amount),
-    spends: metadata === undefined ? { id } : { id, metadata },
-  }));
+  const spending = spent.map(({ id, account, amount, book, metadata }) => {
+    const spends = metadata === undefined ? { id } : { id, metadata };
+    return book === undefined
+      ? { account, amount: negate(amount), spends }
+      : { account, amount: negate(amount), book: negate(book), spends };
+  });
   return transaction([...spending, ...(list(outputs, 'outputs') as Leg[])], about);
 }
 

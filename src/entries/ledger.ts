@@ -4,6 +4,7 @@
 import '../plugins/iso.js';
 
 export {
+  averageCost,
   checkCommit,
   credit,
   debit,
@@ -20,6 +21,7 @@ export {
 export type {
   AccountType,
   Carried,
+  Carrying,
   ChartEntry,
   ExchangeFields,
   Expectations,
