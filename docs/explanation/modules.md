@@ -22,7 +22,7 @@ Installed methods are global at run time, and that is the cost of this design. T
 
 ## The plain functions: `/fn`
 
-`/fn` and `/all` leave out [`@ducatjs/money/ledger`](../reference/ledger.md): names such as `transaction` and `debit` say too little outside it. The ledger is free functions only and installs nothing on `Money`.
+`/fn` and `/all` leave out [`@ducatjs/money/ledger`](../reference/ledger.md): names such as `transaction` and `debit` say too little outside it. The ledger is free functions only and installs nothing on `Money`. Its outputs have their own entry, [`/ledger/utxo`](../reference/ledger-utxo.md), left out of both too, so that double entry doesn't pay for coin selection.
 
 They leave out [`@ducatjs/money/levies`](../reference/levies.md) too, also free functions that install nothing: its type names (`Rounding`, which `/fn` already has for something else, and later `Condition` and `Bound`) are too general outside it.
 

@@ -2,7 +2,8 @@
 """Reference vectors for ducat's ledger journal, computed with Python's standard library from
 docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempotency",
 "Pending transactions",
-"Reversals", "The two dates", "Storage", "Rounding residuals", "Exchange"), independently of ducat's TypeScript:
+"Reversals", "The two dates", "Storage", "Rounding residuals", "Exchange", "UTXO" but not its
+lots), independently of ducat's TypeScript:
 
 - a journal takes transactions one by one. It applies the rules of a transaction (accounts are
   non-empty segments joined by ':' with no ECMAScript white space at a segment's ends; no zero leg;
@@ -39,12 +40,24 @@ docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempo
 - an exchange converts an amount once, at one rate, into the currency of the rate's `to`: legs
   through a trading account that balance each currency, and a note of what rounding left out;
 - settling posts the whole minor units of a carried amount, toward zero, to `on` and `account`,
-  notes them and expects the amount it was computed from.
+  notes them and expects the amount it was computed from;
+- a leg may make an output or spend one. An account the chart marks `outputs` takes only such legs,
+  an output in its normal sign, and no residual note; no other account takes any. A spend names a
+  stored output that is neither spent nor locked, repeats its account and metadata, is exactly its
+  negation and is not effective before it. A hold's spends lock, and what resolves it releases;
+  a capture that involves outputs has the hold's legs exactly; a reversal spends what was made and
+  makes again what was spent;
+- `unspent` lists the outputs of an account and those under it that are neither spent nor locked,
+  in the order stored;
+- `select` takes outputs in the order given, or the largest first, until a positive target is
+  reached; `selectExact` searches them, largest first, for a set that is the target, one output
+  looked at a step, up to a limit; `provenance` walks from an output to what it came from.
 
     spec/vectors/ledger/journal.json
     spec/vectors/ledger/commit.json
     spec/vectors/ledger/settle.json
     spec/vectors/ledger/exchange.json
+    spec/vectors/ledger/select.json
 
 checked by test/spec.test.ts.
 
@@ -63,7 +76,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 from spec_vectors import ISO4217_PUBLISHED, file_text, vector_path, write_or_check  # noqa: E402
 
 SEED = 20261226
-GENERATOR_VERSION = "3"
+GENERATOR_VERSION = "4"
 EXPONENT = {"EUR": 2, "USD": 2, "JPY": 0, "KWD": 3, "CLF": 4}
 # ECMAScript's WhiteSpace and LineTerminator, which String.prototype.trim removes
 WHITE_SPACE = (
@@ -73,7 +86,7 @@ WHITE_SPACE = (
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
 # an exact amount's one written form is in lowest terms; a reader takes any of this shape
 EXACT = re.compile(r"-?(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*)", re.ASCII)
-FEATURES = {"residuals", "rates", "pending", "floors"}
+FEATURES = {"residuals", "rates", "pending", "floors", "outputs"}
 # the kinds of `follows` that resolve a hold
 RESOLVES = ("captures", "voids", "expires")
 # what ratio() reads: a decimal, or one over another
@@ -281,6 +294,36 @@ def read_pending(data) -> tuple:
     return (data.get("expires"),)
 
 
+def read_metadata(data) -> tuple:
+    """Metadata as sorted pairs; none and `{}` are the same."""
+    if not isinstance(data, dict) or not all(isinstance(value, str) for value in data.values()):
+        raise Refused("type")
+    return tuple(sorted(data.items()))
+
+
+def read_mark(leg: dict):
+    """What a leg makes or spends: ("output", None, metadata), ("spends", id, metadata) or None."""
+    if set(leg) - {"account", "amount", "output", "spends"}:
+        raise Refused("type")
+    if "output" in leg and "spends" in leg:
+        raise Refused("range")
+    for kind, known in (("output", {"metadata"}), ("spends", {"id", "metadata"})):
+        if kind not in leg:
+            continue
+        mark = leg[kind]
+        if not isinstance(mark, dict) or set(mark) - known:
+            raise Refused("type")
+        named = None
+        if kind == "spends":
+            named = mark.get("id")
+            if not isinstance(named, str):
+                raise Refused("type")
+            if named == "":
+                raise Refused("range")
+        return kind, named, read_metadata(mark.get("metadata", {}))
+    return None
+
+
 def read_transaction(data: dict) -> dict:
     """A transaction's JSON form, with every rule a transaction has."""
     check_date(data["effective"])
@@ -316,7 +359,7 @@ def read_transaction(data: dict) -> dict:
             raise Refused("range")
     elif not data["legs"] and (kind == "captures" or not notes):
         raise Refused("range")
-    legs, sums = [], {}
+    legs, marks, sums, spent = [], [], {}, set()
     for leg in data["legs"]:
         account, text, currency = leg["account"], leg["amount"]["amount"], leg["amount"]["currency"]
         assert AMOUNT.fullmatch(text), text
@@ -326,6 +369,12 @@ def read_transaction(data: dict) -> dict:
         scale = max(EXPONENT[currency], len(text.partition(".")[2]))
         legs.append((account, currency, value, scale))
         sums[currency] = sums.get(currency, 0) + value
+        mark = read_mark(leg)
+        marks.append(mark)
+        if mark is not None and mark[0] == "spends":
+            if mark[1] in spent:
+                raise Refused("range")
+            spent.add(mark[1])
     if any(sums.values()):
         raise Refused("range")
     return {
@@ -342,11 +391,13 @@ def read_transaction(data: dict) -> dict:
             follows,
             pending,
             tuple((account, currency, value) for account, currency, value, _ in legs),
+            tuple(marks),
             tuple(notes),
             # as text: the published digits are part of the record
             tuple(json.dumps(rate) for rate in rates),
         ),
         "legs": legs,
+        "marks": marks,
         "notes": notes,
         "rates": rates,
     }
@@ -382,7 +433,7 @@ def chart_of(chart) -> dict:
     for name, entry in (chart or {}).items():
         if not valid_account(name):
             raise Refused("range")
-        if not isinstance(entry, dict) or set(entry) - {"type", "floor"} or not entry:
+        if not isinstance(entry, dict) or set(entry) - {"type", "floor", "outputs"} or not entry:
             raise Refused("type")
         read = dict(merged.get(name, {}))
         if "type" in entry:
@@ -399,6 +450,10 @@ def chart_of(chart) -> dict:
             if len(floor) != len(amounts):
                 raise Refused("range")
             read["floor"] = floor
+        if "outputs" in entry:
+            if not isinstance(entry["outputs"], bool):
+                raise Refused("type")
+            read["outputs"] = entry["outputs"]
         merged[name] = read
     return merged
 
@@ -446,8 +501,72 @@ def read_available(data) -> list:
     return entries
 
 
+def read_output(data) -> dict:
+    """An output as a journal or a store gives it."""
+    if not isinstance(data, dict) or set(data) - {"id", "account", "amount", "metadata", "effective"}:
+        raise Refused("type")
+    name, account, effective = data.get("id"), data.get("account"), data.get("effective")
+    if not isinstance(name, str) or not isinstance(account, str) or not isinstance(effective, str):
+        raise Refused("type")
+    currency, value = read_money(data.get("amount"))
+    metadata = read_metadata(data.get("metadata", {}))
+    if name == "" or not valid_account(account) or value == 0:
+        raise Refused("range")
+    check_date(effective)
+    scale = max(EXPONENT[currency], len(data["amount"]["amount"].partition(".")[2]))
+    return {
+        "id": name,
+        "account": account,
+        "currency": currency,
+        "value": value,
+        "scale": scale,
+        "metadata": metadata,
+        "effective": effective,
+        "spentBy": None,
+        "lockedBy": None,
+    }
+
+
+def read_found_outputs(data) -> list:
+    if not isinstance(data, list):
+        raise Refused("type")
+    read = []
+    for item in data:
+        if not isinstance(item, dict) or set(item) - {"output", "spentBy", "lockedBy"}:
+            raise Refused("type")
+        record = read_output(item.get("output"))
+        for name in ("spentBy", "lockedBy"):
+            if name in item:
+                if not isinstance(item[name], str):
+                    raise Refused("type")
+                if item[name] == "":
+                    raise Refused("range")
+                record[name] = item[name]
+        read.append(record)
+    return read
+
+
+def output_json(record: dict) -> dict:
+    out = {
+        "id": record["id"],
+        "account": record["account"],
+        "amount": money(record["value"], record["currency"], record["scale"]),
+    }
+    if record["metadata"]:
+        out["metadata"] = dict(record["metadata"])
+    out["effective"] = record["effective"]
+    return out
+
+
+def spends(transaction: dict):
+    """The legs that spend, each with what it names."""
+    for leg, mark in zip(transaction["legs"], transaction["marks"]):
+        if mark is not None and mark[0] == "spends":
+            yield leg, mark
+
+
 HELD = ("byKey", "byId", "target", "targetFollowedBy")
-FOUND = (*HELD, "lastRecorded", "carried", "supports", "available")
+FOUND = (*HELD, "lastRecorded", "carried", "supports", "available", "outputs")
 
 
 def check_answer(given: dict, found: dict) -> None:
@@ -506,6 +625,9 @@ def check_supports(given: dict, found: dict, expected: list, chart: dict) -> Non
         raise Refused("range")
     if "floors" not in supports and any("floor" in entry for entry in chart.values()):
         raise Refused("range")
+    marked = any(mark is not None for entry in noted for mark in entry["marks"])
+    if "outputs" not in supports and (marked or any(entry.get("outputs") for entry in chart.values())):
+        raise Refused("range")
 
 
 def check_follows(given: dict, found: dict) -> None:
@@ -515,12 +637,21 @@ def check_follows(given: dict, found: dict) -> None:
         raise Refused("follows")
     resolved = target["follows"] is not None and target["follows"][0] in ("voids", "expires")
     if kind == "reverses":
+        swapped = [
+            None
+            if mark is None
+            else ("spends", f"{target['id']}:{index}", mark[2])
+            if mark[0] == "output"
+            else ("output", None, mark[2])
+            for index, mark in enumerate(target["marks"])
+        ]
         if (
             target["pending"] is not None
             or resolved
             or [(a, c, v) for a, c, v, _ in given["legs"]]
             != [(a, c, -v) for a, c, v, _ in target["legs"]]
             or given["notes"] != [(o, a, c, -v) for o, a, c, v in target["notes"]]
+            or given["marks"] != swapped
         ):
             raise Refused("follows")
         return
@@ -528,6 +659,12 @@ def check_follows(given: dict, found: dict) -> None:
         raise Refused("follows")
     expires = target["pending"][0]
     if kind == "captures":
+        if any(mark is not None for mark in target["marks"]):
+            exact = lambda entry: [
+                (a, c, v, mark) for (a, c, v, _), mark in zip(entry["legs"], entry["marks"])
+            ]
+            if exact(given) != exact(target):
+                raise Refused("follows")
         held, taken = {}, {}
         for groups, legs in ((held, target["legs"]), (taken, given["legs"])):
             for account, currency, value, _ in legs:
@@ -554,6 +691,10 @@ def decide(given: dict, found: dict, types: dict, expected: list, replay: bool =
     changes = floor_changes(types, given)
     if len(set(pairs)) != len(pairs) or set(pairs) - legs or set(changes) - set(pairs):
         raise Refused("range")
+    records = found.get("outputs", [])
+    loaded = [record["id"] for record in records]
+    if len(set(loaded)) != len(loaded) or set(loaded) - {mark[1] for _, mark in spends(given)}:
+        raise Refused("range")
     by_id, by_key = found.get("byId"), found.get("byKey")
     if by_id is not None and by_id["key"] != given["key"]:
         raise Refused("id")
@@ -570,8 +711,33 @@ def decide(given: dict, found: dict, types: dict, expected: list, replay: bool =
         named += entry[:2]
     if any(type_of(types, name) is None for name in named):
         raise Refused("account")
+    for (account, _, value, _), mark in zip(given["legs"], given["marks"]):
+        if bool(property_of(types, account, "outputs")) != (mark is not None):
+            raise Refused("account")
+        if mark is not None and mark[0] == "output" and lowers(sign_of(types, account), value):
+            raise Refused("account")
+    for on, account, _, _ in given["notes"]:
+        if property_of(types, on, "outputs") or property_of(types, account, "outputs"):
+            raise Refused("account")
     if given["follows"] is not None:
         check_follows(given, found)
+    stands = {record["id"]: record for record in records}
+    for (account, currency, value, _), mark in spends(given):
+        record = stands.get(mark[1])
+        if record is None or record["spentBy"] is not None:
+            raise Refused("output")
+        own = given["follows"] is not None and given["follows"] == ("captures", record["lockedBy"])
+        if record["lockedBy"] is not None and not own:
+            raise Refused("output")
+        if (account, currency, -value, mark[2]) != (
+            record["account"],
+            record["currency"],
+            record["value"],
+            record["metadata"],
+        ):
+            raise Refused("output")
+        if given["effective"] < record["effective"]:
+            raise Refused("output")
     if any(carried[entry[:3]] != entry[3] for entry in expected):
         raise Refused("carried")
     if not replay:
@@ -596,6 +762,8 @@ def check_commit(data: dict, found: dict, chart=None, expect=None) -> str:
         read["carried"] = read_sums(read["carried"])
     if "available" in read:
         read["available"] = read_available(read["available"])
+    if "outputs" in read:
+        read["outputs"] = read_found_outputs(read["outputs"])
     check_supports(given, read, expected, types)
     return decide(given, read, types, expected)
 
@@ -621,6 +789,9 @@ class Journal:
         self.by_key = {}
         self.followed_by = {}
         self.sums = {}
+        # by id, in the order stored: what a spend is checked against, and who made it
+        self.outputs = {}
+        self.made_by = {}
 
     def carried(self, on, account, currency) -> str:
         if not all(isinstance(value, str) for value in (on, account, currency)):
@@ -654,9 +825,36 @@ class Journal:
         found["available"] = [
             (*pair, self.standing(*pair)) for pair in floor_changes(self.chart, given)
         ]
+        found["outputs"] = [
+            self.outputs[mark[1]] for _, mark in spends(given) if mark[1] in self.outputs
+        ]
         if decide(given, found, self.chart, expected, replay) == "duplicate":
             return "duplicate", found["byKey"]["id"]
         self.stored.append(given)
+        if target is not None and given["follows"][0] in RESOLVES:
+            for _, mark in spends(found["target"]):
+                self.outputs[mark[1]]["lockedBy"] = None
+        for _, mark in spends(given):
+            held = "spentBy" if given["pending"] is None else "lockedBy"
+            self.outputs[mark[1]][held] = given["id"]
+        if given["pending"] is None:
+            for index, ((account, currency, value, scale), mark) in enumerate(
+                zip(given["legs"], given["marks"])
+            ):
+                if mark is not None and mark[0] == "output":
+                    name = f"{given['id']}:{index}"
+                    self.outputs[name] = {
+                        "id": name,
+                        "account": account,
+                        "currency": currency,
+                        "value": value,
+                        "scale": scale,
+                        "metadata": mark[2],
+                        "effective": given["effective"],
+                        "spentBy": None,
+                        "lockedBy": None,
+                    }
+                    self.made_by[name] = given
         for note in given["notes"]:
             self.sums[note[:3]] = self.sums.get(note[:3], Fraction(0)) + note[3]
         self.by_id[given["id"]] = given
@@ -664,6 +862,37 @@ class Journal:
         if target is not None:
             self.followed_by[target] = given
         return "stored", given["id"]
+
+    def unspent(self, account: str, currency: str | None = None) -> list:
+        if not valid_account(account) or self.type_of(account) is None:
+            raise Refused("range")
+        if currency is not None and currency not in EXPONENT:
+            raise Refused("range")
+        return [
+            output_json(record)
+            for record in self.outputs.values()
+            if record["spentBy"] is None
+            and record["lockedBy"] is None
+            and (record["account"] == account or record["account"].startswith(account + ":"))
+            and (currency is None or record["currency"] == currency)
+        ]
+
+    def provenance(self, name: str) -> list:
+        """Breadth first from an output to what it came from, each output once."""
+        if name not in self.outputs:
+            raise Refused("range")
+        queue, seen, steps = [name], {name}, []
+        for current in queue:  # grows as it is walked
+            record, made = self.outputs[current], self.made_by[current]
+            inputs = [mark[1] for leg, mark in spends(made) if leg[1] == record["currency"]]
+            steps.append(
+                {"output": output_json(record), "transaction": made["id"], "inputs": inputs}
+            )
+            for one in inputs:
+                if one not in seen:
+                    seen.add(one)
+                    queue.append(one)
+        return steps
 
     def standing(self, account: str, currency: str) -> Fraction:
         """What is available in one account, by its exact name, in its normal sign."""
@@ -783,7 +1012,7 @@ def attempt(function, *arguments):
 
 def row(
     description, posts, balances=(), trials=({},), chart=None, expects=None, carried=None,
-    history=None, available=None, holds=None,
+    history=None, available=None, holds=None, unspent=None, provenance=None,
 ):
     """Runs the posts and then the queries on the model, and returns the vector's row. `expects`
     holds, by the position of a post, what it expects; `carried` the pairs to ask for."""
@@ -796,13 +1025,14 @@ def row(
         refused = isinstance(outcome, dict)
         outcomes.append(outcome["error"] if refused else outcome[0])
         returned.append(None if refused else outcome[1])
-        if available is not None or holds is not None:
-            steps.append(
-                {
-                    "available": [attempt(journal.available, account) for account in available or []],
-                    "holds": [attempt(journal.holds, at) for at in holds or []],
-                }
-            )
+        if available is not None or holds is not None or unspent is not None:
+            step = {
+                "available": [attempt(journal.available, account) for account in available or []],
+                "holds": [attempt(journal.holds, at) for at in holds or []],
+            }
+            if unspent is not None:
+                step["unspent"] = [attempt(journal.unspent, *query) for query in unspent]
+            steps.append(step)
     out = {"description": description}
     if chart is not None:
         out["chart"] = chart
@@ -826,7 +1056,15 @@ def row(
     if steps:
         out["availableQueries"] = list(available or [])
         out["holdsQueries"] = [dict(at) for at in holds or []]
+        if unspent is not None:
+            out["unspentQueries"] = [
+                {"account": query[0], **({"currency": query[1]} if len(query) > 1 else {})}
+                for query in unspent
+            ]
         out["steps"] = steps
+    if provenance is not None:
+        out["provenanceQueries"] = list(provenance)
+        out["provenance"] = [attempt(journal.provenance, name) for name in provenance]
     if carried is not None:
         out["carriedQueries"] = [
             {"on": on, "account": account, "currency": currency} for on, account, currency in carried
@@ -1189,10 +1427,15 @@ def random_row(rng: random.Random, number: int) -> dict:
 def undo(identifier, of: dict, **more):
     """The reversal of a transaction in JSON form: its legs and notes negated, in order."""
     legs = []
-    for item in of["legs"]:
+    for index, item in enumerate(of["legs"]):
         text = item["amount"]["amount"]
         negated = text[1:] if text.startswith("-") else "-" + text
-        legs.append(leg(item["account"], negated, item["amount"]["currency"]))
+        back = leg(item["account"], negated, item["amount"]["currency"])
+        if "output" in item:
+            back["spends"] = {"id": f"{of['id']}:{index}", **item["output"]}
+        if "spends" in item:
+            back["output"] = {k: v for k, v in item["spends"].items() if k != "id"}
+        legs.append(back)
     more.setdefault("effective", of["effective"])
     more.setdefault("follows", {"kind": "reverses", "id": of["id"]})
     if "residuals" in of:
@@ -1511,6 +1754,7 @@ def commit_rows() -> list:
         commit("a contradiction before a conflict", a | {"key": "new"}, {"byId": a}),
         *noted_commit_rows(commit, held),
         *rated_commit_rows(commit, held) + held_commit_rows(commit, held),
+        *outputs_commit_rows(commit, held),
     ]
 
 
@@ -2632,6 +2876,529 @@ def random_held_row(rng: random.Random, number: int) -> dict:
     )
 
 
+def made(account, amount, currency="EUR", **metadata):
+    """A leg that makes an output."""
+    return leg(account, amount, currency) | {"output": {"metadata": metadata} if metadata else {}}
+
+
+def used(account, amount, name, currency="EUR", **metadata):
+    """A leg that spends the output `name`."""
+    mark = {"id": name}
+    if metadata:
+        mark["metadata"] = metadata
+    return leg(account, amount, currency) | {"spends": mark}
+
+
+VOUCHERS = "liabilities:vouchers"
+ANN, BEN = f"{VOUCHERS}:ann", f"{VOUCHERS}:ben"
+WALLET = "assets:wallet"
+OUTPUTS = {VOUCHERS: {"outputs": True}, WALLET: {"outputs": True}}
+
+
+def issue(identifier, amounts=("50.00",), account=ANN, currency="EUR", metadata=None, **more):
+    """Vouchers sold for cash: leg 0 is the cash, legs 1 on the outputs."""
+    total = sum(Fraction(amount) for amount in amounts)
+    text = money(total, currency, EXPONENT[currency])["amount"]
+    legs = [leg("assets:bank", text, currency)]
+    legs += [made(account, "-" + amount, currency, **(metadata or {})) for amount in amounts]
+    return tx(identifier, legs, **more)
+
+
+def redeem(identifier, inputs, change=None, goods=None, account=ANN, **more):
+    """Spends `inputs`, pairs of id and amount, for goods and change."""
+    total = sum(Fraction(amount) for _, amount in inputs)
+    legs = [used(account, amount, name) for name, amount in inputs]
+    if change is not None:
+        legs.append(made(account, "-" + change))
+    rest = total - Fraction(change or 0)
+    if rest:
+        legs.append(leg("income:sales", "-" + money(rest, "EUR", 2)["amount"]))
+    return tx(identifier, legs, **more)
+
+
+ASK = [(VOUCHERS,), (ANN,), ("liabilities",), (BEN,), (VOUCHERS, "USD")]
+
+
+def output_row(description, posts, **extra):
+    extra.setdefault("chart", OUTPUTS)
+    extra.setdefault("unspent", ASK)
+    return row(
+        description,
+        posts,
+        balances=[(VOUCHERS, {}), (ANN, {})],
+        trials=({},),
+        available=[VOUCHERS, ANN],
+        holds=[{}],
+        **extra,
+    )
+
+
+def output_rows() -> list:
+    sale = issue("i")
+    two = issue("two", ("50.00", "20.00"))
+    use = redeem("u", [("i:1", "50.00")], change="20.00")
+    rows = []
+
+    def add(description, posts, **extra):
+        rows.append(output_row(description, posts, **extra))
+
+    # the life of a voucher
+    add("an output is listed, and spent for goods and change", [sale, use], provenance=["u:1", "i:1", "u:0"])
+    add("an id with colons: the index follows the last", [issue("order:7:a"), redeem("u", [("order:7:a:1", "50.00")])])
+    add("an index with a leading zero names nothing", [sale, redeem("u", [("i:01", "50.00")])])
+    add("the index of an ordinary leg names nothing", [sale, redeem("u", [("i:0", "50.00")])])
+    add("an index past the legs names nothing", [sale, redeem("u", [("i:2", "50.00")])])
+    add("an id that is not stored", [redeem("u", [("i:1", "50.00")])])
+    add("the second spend names nothing", [sale, redeem("u", [("i:1", "50.00"), ("i:9", "1.00")])])
+    add("a spent output", [sale, use, redeem("v", [("i:1", "50.00")])])
+    add("the second spend is of a spent output", [two, redeem("u", [("two:2", "20.00")]), redeem("v", [("two:1", "50.00"), ("two:2", "20.00")])])
+    for name, legs in (
+        ("less than the output", [used(ANN, "49.99", "i:1")]),
+        ("more than the output", [used(ANN, "50.01", "i:1")]),
+        ("another currency than the output", [used(ANN, "50.00", "i:1", "USD")]),
+        ("the sign of the output", [used(ANN, "-50.00", "i:1")]),
+        ("another account than the output", [used(BEN, "50.00", "i:1")]),
+        ("metadata the output does not have", [used(ANN, "50.00", "i:1", note="x")]),
+    ):
+        amount, currency = legs[0]["amount"]["amount"], legs[0]["amount"]["currency"]
+        other = amount[1:] if amount.startswith("-") else "-" + amount
+        add(name, [sale, tx("u", legs + [leg("income:sales", other, currency)])])
+    add("the scale of the amount is put aside", [sale, redeem("u", [("i:1", "50.000")])])
+    kept = issue("m", metadata={"owner": "ann", "expires": "2027-12-31"})
+    add("metadata repeated, in another order", [kept, tx("u", [used(ANN, "50.00", "m:1", expires="2027-12-31", owner="ann"), leg("income:sales", "-50.00")])])
+    add("metadata of another value", [kept, tx("u", [used(ANN, "50.00", "m:1", expires="2027-12-31", owner="ben"), leg("income:sales", "-50.00")])])
+    add("metadata left out", [kept, redeem("u", [("m:1", "50.00")])])
+    add("metadata, one pair of two", [kept, tx("u", [used(ANN, "50.00", "m:1", owner="ann"), leg("income:sales", "-50.00")])])
+    add("effective before the output", [issue("i", effective="2026-03-02"), redeem("u", [("i:1", "50.00")])])
+    add("effective on the day of the output", [issue("i", effective="2026-03-02"), redeem("u", [("i:1", "50.00")], effective="2026-03-02")])
+    add("the second spend is before its output", [sale, issue("j", effective="2026-03-03"), redeem("u", [("i:1", "50.00"), ("j:1", "50.00")], effective="2026-03-02")])
+
+    # the leg
+    plain = leg("income:sales", "-50.00")
+    for name, faulty in (
+        ("both an output and a spend", used(ANN, "50.00", "i:1") | {"output": {}}),
+        ("a spend that is no object", leg(ANN, "50.00") | {"spends": "i:1"}),
+        ("a spend with another field", leg(ANN, "50.00") | {"spends": {"id": "i:1", "cost": "1"}}),
+        ("a spend without an id", leg(ANN, "50.00") | {"spends": {}}),
+        ("a spend with an id that is no string", leg(ANN, "50.00") | {"spends": {"id": 1}}),
+        ("a spend with an empty id", used(ANN, "50.00", "")),
+        ("a spend with metadata that is no object", leg(ANN, "50.00") | {"spends": {"id": "i:1", "metadata": []}}),
+        ("a spend with metadata that is no string", leg(ANN, "50.00") | {"spends": {"id": "i:1", "metadata": {"a": 1}}}),
+        ("a leg with another field", used(ANN, "50.00", "i:1") | {"book": "1"}),
+    ):
+        add(name, [sale, tx("u", [plain, faulty])])
+    for name, mark in (
+        ("an output that is no object", True),
+        ("an output with another field", {"id": "x"}),
+        ("an output with metadata that is no string", {"metadata": {"a": None}}),
+    ):
+        add(name, [tx("u", [leg("assets:bank", "100.00"), made(ANN, "-50.00"), leg(ANN, "-50.00") | {"output": mark}])])
+    add("an output with empty metadata is one without", [tx("i", [leg("assets:bank", "50.00"), leg(ANN, "-50.00") | {"output": {"metadata": {}}}]), redeem("u", [("i:1", "50.00")])])
+    add("two legs spend one output", [sale, redeem("u", [("i:1", "50.00"), ("i:1", "50.00")])])
+
+    # accounts
+    add("an ordinary leg on an account of outputs", [move("p", "assets:bank", ANN)])
+    add("the second leg is ordinary on an account of outputs", [tx("p", [made(ANN, "-50.00"), leg(BEN, "50.00")])])
+    add("an output on an ordinary account", [tx("p", [leg("assets:bank", "50.00"), made("income:sales", "-50.00")])])
+    add("a spend on an ordinary account", [tx("p", [used("assets:bank", "50.00", "i:1"), leg("income:sales", "-50.00")])])
+    add("an output against the normal side of a liability", [tx("p", [made(ANN, "50.00"), leg("assets:bank", "-50.00")])])
+    add("an output against the normal side of an asset", [tx("p", [made(WALLET, "-50.00"), leg("assets:bank", "50.00")])])
+    add("an output of an asset", [tx("p", [made(WALLET, "50.00"), leg("assets:bank", "-50.00")]), tx("q", [used(WALLET, "-50.00", "p:0"), leg("assets:bank", "50.00")])], unspent=[(WALLET,), ("assets",)])
+    add("outputs found by the longest prefix that says", [move("p", "assets:bank", BEN)], chart=OUTPUTS | {BEN: {"outputs": False}})
+    add("a prefix below that says nothing keeps them", [move("p", "assets:bank", BEN)], chart=OUTPUTS | {BEN: {"type": "liability"}})
+    add("an entry of outputs alone types nothing", [tx("p", [made("till", "1.00"), leg("assets:bank", "-1.00")])], chart={"till": {"outputs": True}}, unspent=[("till",)])
+    one = note(ANN, "income:rounding", "1/7")
+    add("a note on an account of outputs", [noted("n", [one])])
+    add("a note to an account of outputs", [noted("n", [note("assets:bank", WALLET, "1/7")])])
+    add("the second note is on an account of outputs", [noted("n", [note(*INTEREST, "1/7"), one])])
+    add("an expectation may name an account of outputs", [move("p", "assets:bank", "income:sales")], expects={0: expecting(note(ANN, "income:rounding", "0/1"))})
+
+    # idempotency
+    retry = use | {"id": "u2"}
+    add("a spend sent again under its key", [sale, use | {"key": "k"}, retry | {"key": "k"}])
+    add("the key with another output spent", [two, redeem("u", [("two:1", "50.00")], key="k"), redeem("v", [("two:2", "50.00")], key="k")])
+    add("the key with an output where there was none", [move("p", "assets:bank", "income:sales", key="k"), tx("q", [leg("assets:bank", "100.00"), made("income:sales", "-100.00")], key="k")])
+    add("the key with other metadata of an output", [issue("i", metadata={"a": "1"}, key="k"), issue("j", metadata={"a": "2"}, key="k")])
+    add("the key with the metadata in another order", [issue("i", metadata={"a": "1", "b": "2"}, key="k"), issue("j", metadata={"b": "2", "a": "1"}, key="k")])
+
+    # holds
+    held = hold("h", [used(ANN, "50.00", "i:1"), made(ANN, "-20.00"), leg("income:sales", "-30.00")])
+    capture = resolve("c", "captures", held, held["legs"])
+    void = resolve("v", "voids", held)
+    add("a hold locks what it spends, and makes nothing", [sale, held, redeem("u", [("h:1", "20.00")])])
+    add("what a hold locks cannot be spent", [sale, held, redeem("u", [("i:1", "50.00")])])
+    add("a second hold of one output", [sale, held, hold("g", held["legs"])])
+    add("a capture spends its own lock and makes the output", [sale, held, capture, redeem("u", [("c:1", "20.00")])], provenance=["c:1"])
+    add("a captured output stays spent", [sale, held, capture, redeem("u", [("i:1", "50.00")])])
+    add("a void releases, in the old place", [two, hold("h", [used(ANN, "50.00", "two:1"), leg("income:sales", "-50.00")]), issue("j"), resolve("v", "voids", hold("h", [])), redeem("u", [("two:1", "50.00")])])
+    add("an expiry releases", [sale, hold("h", held["legs"], expires=TEN), resolve("x", "expires", held, recorded=NOON), redeem("u", [("i:1", "50.00")], recorded=NOON)])
+    add("a hold of an output that is spent", [sale, use, held])
+    add("a hold on an ordinary account of outputs", [hold("h", pair("assets:bank", ANN, "1.00"))])
+    for name, legs in (
+        ("a capture of a part of an issued output", [leg("assets:bank", "49.00"), made(ANN, "-49.00")]),
+        ("a capture with the legs in another order", None),
+        ("a capture with other metadata", [leg("assets:bank", "50.00"), made(ANN, "-50.00", a="1")]),
+        ("a capture that leaves a leg out", [leg("assets:bank", "50.00"), made(ANN, "-25.00"), made(ANN, "-25.00")]),
+    ):
+        pending = hold("h", issue("h")["legs"])
+        add(name, [pending, resolve("c", "captures", pending, legs or pending["legs"][::-1])])
+    pending = hold("h", issue("h")["legs"])
+    add("an issue held and captured", [pending, redeem("u", [("h:1", "50.00")]), resolve("c", "captures", pending, pending["legs"]), redeem("w", [("c:1", "50.00")])], provenance=["h:1", "c:1"])
+    add("a capture with notes of its own", [sale, held, capture | {"residuals": [note(*INTEREST, "1/7")]}])
+
+    # reversal
+    back = undo("b", use)
+    again = undo("bb", back)
+    add("a reversal of a spend", [sale, use, back, redeem("v", [("b:0", "50.00")])], provenance=["b:0", "v:1"])
+    add("a reversal of a spend whose change is spent", [sale, use, redeem("v", [("u:1", "20.00")]), back])
+    add("a reversal of a spend whose change is held", [sale, use, hold("h", [used(ANN, "20.00", "u:1"), leg("income:sales", "-20.00")]), back])
+    add("a reversal of an issue", [sale, undo("b", sale)])
+    add("a reversal of an issue whose output is spent", [sale, use, undo("b", sale)])
+    add("a reversal of an issue whose second output is held", [two, hold("h", [used(ANN, "20.00", "two:2"), leg("income:sales", "-20.00")]), undo("b", two)])
+    add("once a spend is reversed the issue cannot be", [sale, use, back, undo("x", sale)])
+    add("the restored output is spent instead", [sale, use, back, redeem("v", [("b:0", "50.00")], goods="50.00")])
+    add("a reversal of the reversal", [sale, use, back, again, redeem("v", [("bb:1", "20.00")])])
+    add("a reversal effective before the spend it undoes", [issue("i"), redeem("u", [("i:1", "50.00")], effective="2026-03-02"), undo("b", redeem("u", [("i:1", "50.00")]))])
+    for name, second in (
+        ("a reversal that spends another output", used(ANN, "20.00", "u:0")),
+        ("a reversal that spends with metadata of its own", used(ANN, "20.00", "u:1", a="1")),
+    ):
+        add(name, [sale, use, back | {"legs": [back["legs"][0], second, *back["legs"][2:]]}])
+    add("a reversal that restores other metadata", [kept, redeem("u", []) | {"legs": [used(ANN, "50.00", "m:1", expires="2027-12-31", owner="ann"), leg("income:sales", "-50.00")]}, tx("b", [made(ANN, "-50.00", owner="ann"), leg("income:sales", "50.00")], follows={"kind": "reverses", "id": "u"})])
+    add("the second spend is of a locked output", [two, hold("h", [used(ANN, "20.00", "two:2"), leg("income:sales", "-20.00")]), redeem("v", [("two:1", "50.00"), ("two:2", "20.00")])])
+
+    with_note = issue("m", metadata={"owner": "ann"})
+    add("a reversal of an issue repeats its metadata", [with_note, undo("b", with_note)])
+    spent_note = tx("u", [used(ANN, "50.00", "m:1", owner="ann"), leg("income:sales", "-50.00")])
+    add("a reversal of a spend restores the metadata", [with_note, spent_note, undo("b", spent_note)])
+    add("a currency that is not known", [sale], unspent=[(VOUCHERS, "XQZ"), (VOUCHERS, "EUR")])
+
+    # the order of checks
+    add("account before output", [sale, tx("u", [used(ANN, "50.00", "no:1"), leg(BEN, "-50.00")])])
+    add("follows before output", [sale, redeem("u", [("no:1", "50.00")], follows={"kind": "reverses", "id": "i"})])
+    add("output before carried", [sale, redeem("u", [("no:1", "50.00")])], expects={1: expecting(note(*INTEREST, "1/7"))})
+    add("output before the floor", [sale, redeem("u", [("no:1", "50.00")])], chart=OUTPUTS | {VOUCHERS: {"outputs": True, "floor": floored(("1", "EUR"))["floor"]}})
+    add("recorded before output", [sale, redeem("u", [("no:1", "50.00")], recorded="2026-01-01T00:00:00.000Z")])
+
+    # floors on outputs
+    keep = OUTPUTS | {VOUCHERS: {"outputs": True, "floor": floored(("20.00", "EUR"))["floor"]}}
+    add("a floor keeps a minimum of outputs", [two, redeem("u", [("two:1", "50.00")], change="0.01"), redeem("v", [("two:2", "20.00")])], chart=keep)
+    add("a floor asks a hold that locks too much", [two, hold("h", [used(ANN, "50.00", "two:1"), made(ANN, "-45.00"), leg("income:sales", "-5.00")]), hold("g", [used(ANN, "20.00", "two:2"), leg("income:sales", "-20.00")])], chart=keep)
+    return rows
+
+
+def random_output_row(rng: random.Random, number: int) -> dict:
+    """Issues, spends, holds, captures, voids and reversals, guided by what a model says is there."""
+    accounts = (ANN, BEN, WALLET)
+    journal = Journal(OUTPUTS)
+    posts, day_of = [], 1
+    for step in range(rng.randrange(6, 16)):
+        identifier = f"t{step}"
+        day_of += rng.random() < 0.25
+        effective = f"2026-03-{day_of - (rng.random() < 0.08):02d}" if day_of > 1 else "2026-03-01"
+        choice = rng.random()
+        opened = journal.open_holds({})
+        live = [r for r in journal.outputs.values() if r["spentBy"] is None and r["lockedBy"] is None]
+        if choice < 0.3 or not journal.outputs:
+            account = rng.choice(accounts)
+            amounts = [f"{rng.randrange(1, 60)}.00" for _ in range(rng.randrange(1, 4))]
+            sign = "" if account == WALLET else "-"
+            total = sum(Fraction(a) for a in amounts)
+            cash = money(total, "EUR", 2)["amount"]
+            legs = [leg("assets:bank", cash if sign else "-" + cash)]
+            legs += [made(account, sign + a) for a in amounts]
+            data = tx(identifier, legs, effective=effective)
+            if rng.random() < 0.2:
+                data["pending"] = {}
+        elif choice < 0.65:
+            # mostly what can be spent, sometimes anything ever made
+            pool = live if live and rng.random() < 0.85 else list(journal.outputs.values())
+            account = rng.choice(pool)["account"]
+            mine = [r for r in pool if r["account"] == account]
+            chosen = rng.sample(mine, rng.randrange(1, min(3, len(mine)) + 1))
+            legs = [used(account, money(-r["value"], "EUR", 2)["amount"], r["id"]) for r in chosen]
+            total = sum(r["value"] for r in chosen)
+            change = Fraction(rng.randrange(0, int(abs(total)))) * (1 if total > 0 else -1)
+            if change:
+                legs.append(made(account, money(change, "EUR", 2)["amount"]))
+            legs.append(leg("expenses:goods", money(total - change, "EUR", 2)["amount"]))
+            data = tx(identifier, legs, effective=effective)
+            if rng.random() < 0.3:
+                data["pending"] = {}
+        elif choice < 0.8 and opened:
+            held = rng.choice(opened)
+            source = next(p for p in posts if p["id"] == held["id"])
+            if rng.random() < 0.6:
+                data = resolve(identifier, "captures", source, source["legs"], effective=effective)
+            else:
+                data = resolve(identifier, "voids", source, effective=effective)
+        else:
+            done = [p for p in posts if "pending" not in p and p["legs"]]
+            if not done:
+                continue
+            data = undo(identifier, rng.choice(done[-4:]), effective=effective)
+        posts.append(data)
+        attempt(journal.post, data)
+        check_invariants(journal)
+    asked = [(account,) for account in accounts] + [("liabilities",), ("assets",)]
+    names = list(journal.outputs)
+    return row(
+        f"random outputs {number}",
+        posts,
+        balances=[(account, {}) for account in accounts],
+        trials=({}, {"effective": "2026-03-03"}),
+        chart=OUTPUTS,
+        available=list(accounts),
+        holds=[{}],
+        unspent=asked,
+        provenance=rng.sample(names, min(3, len(names))),
+    )
+
+
+def check_invariants(journal: "Journal") -> None:
+    """What the design says holds of every journal, checked on the model itself."""
+    spent = [mark[1] for entry in journal.stored if entry["pending"] is None for _, mark in spends(entry)]
+    assert len(spent) == len(set(spent)), "an output spent twice"
+    dates = sorted({entry["effective"] for entry in journal.stored})
+    for account in (ANN, BEN, WALLET):
+        for upto in dates:
+            for amount in journal.balance(account, {"effective": upto}):
+                assert not amount["amount"].startswith("-"), (account, upto, amount)
+        total = lambda records: sum((r["value"] for r in records), Fraction(0))
+        mine = [r for r in journal.outputs.values() if r["account"] == account and r["spentBy"] is None]
+        sign = sign_of(journal.chart, account)
+        read = lambda bag: sum((Fraction(amount["amount"]) for amount in bag), Fraction(0))
+        assert read(journal.balance(account, {})) == sign * total(mine), account
+        assert read(journal.available(account)) == sign * total(r for r in mine if r["lockedBy"] is None), account
+
+
+# --- selection ------------------------------------------------------------------------------------
+
+
+def coin(name, amount, currency="EUR", account=WALLET):
+    return {"id": name, "account": account, "amount": {"amount": amount, "currency": currency}, "effective": "2026-03-01"}
+
+
+def coins(*amounts):
+    return [coin(f"c:{n}", amount) for n, amount in enumerate(amounts)]
+
+
+def chosen_from(unspent, target) -> tuple:
+    """The list and the target, checked as select() and selectExact() check them."""
+    if not isinstance(unspent, list):
+        raise Refused("type")
+    records = [read_output(item) for item in unspent]
+    currency, value = read_money(target)
+    if value <= 0:
+        raise Refused("range")
+    if len({record["value"] > 0 for record in records}) > 1:
+        raise Refused("range")
+    if len({record["id"] for record in records}) != len(records):
+        raise Refused("range")
+    if any(record["currency"] != currency for record in records):
+        raise Refused("type")  # a CurrencyMismatchError, which is a TypeError
+    scale = max(EXPONENT[currency], len(target["amount"].partition(".")[2]))
+    return records, currency, value, scale
+
+
+def select(unspent, target, strategy):
+    records, currency, goal, scale = chosen_from(unspent, target)
+    if not isinstance(strategy, str):
+        raise Refused("type")
+    if strategy not in ("inOrder", "largestFirst"):
+        raise Refused("range")
+    order = records if strategy == "inOrder" else sorted(records, key=lambda r: -abs(r["value"]))
+    total, taken = Fraction(0), []
+    for record in order:
+        taken.append(record["id"])
+        total += abs(record["value"])
+        scale = max(scale, record["scale"])
+        if total >= goal:
+            return {"inputs": taken, "change": money(total - goal, currency, scale)}
+    return None
+
+
+def search(values: list, goal: Fraction, limit: int) -> tuple:
+    """The positions taken from `values`, largest first, or None; whether that is certain; and the
+    steps used."""
+    rest = [Fraction(0)] * (len(values) + 1)
+    for position in range(len(values) - 1, -1, -1):
+        rest[position] = rest[position + 1] + values[position]
+    # where each run of equal values ends
+    after = [len(values)] * len(values)
+    for position in range(len(values) - 2, -1, -1):
+        after[position] = after[position + 1] if values[position + 1] == values[position] else position + 1
+    taken, position, total, steps = [], 0, Fraction(0), 0
+    while total != goal:
+        if total + rest[position] < goal:
+            if not taken:
+                return None, True, steps
+            last = taken.pop()
+            total -= values[last]
+            position = after[last]
+            continue
+        if steps == limit:
+            return None, False, steps
+        steps += 1
+        if total + values[position] <= goal:
+            taken.append(position)
+            total += values[position]
+            position += 1
+        else:
+            # none of this value fits
+            position = after[position]
+    return taken, True, steps
+
+
+def select_exact(unspent, target, limit=100_000) -> dict:
+    records, _, goal, _ = chosen_from(unspent, target)
+    if isinstance(limit, bool) or not isinstance(limit, (int, float)):
+        raise Refused("type")
+    if limit != int(limit) or not 0 < limit <= 2**53 - 1:
+        raise Refused("range")
+    order = sorted(range(len(records)), key=lambda n: -abs(records[n]["value"]))
+    taken, finished, _ = search([abs(records[n]["value"]) for n in order], goal, limit)
+    if taken is None:
+        return {"finished": finished}
+    return {"inputs": [records[n]["id"] for n in sorted(order[i] for i in taken)], "finished": True}
+
+
+def select_row(description, unspent, target, strategy) -> dict:
+    result = attempt(select, unspent, target, strategy)
+    return {"description": description, "unspent": unspent, "target": target, "strategy": strategy, "result": result}
+
+
+def exact_row(description, unspent, target, *limit) -> dict:
+    out = {"description": description, "unspent": unspent, "target": target}
+    if limit:
+        out["limit"] = limit[0]
+    out["result"] = attempt(select_exact, unspent, target, *limit)
+    return out
+
+
+def eur(amount):
+    return {"amount": amount, "currency": "EUR"}
+
+
+def selection_faults() -> list:
+    """What both refuse, one fault each, in the second output where there is a list."""
+    good = coin("a", "5.00")
+    return [
+        ("a target of zero", [good], eur("0.00")),
+        ("a target below zero", [good], eur("-1.00")),
+        ("outputs of both signs", [good, coin("b", "-1.00")], eur("1.00")),
+        ("one id twice", [good, coin("a", "1.00")], eur("1.00")),
+        ("the second output in another currency", [good, coin("b", "1.00", "USD")], eur("1.00")),
+        ("a target in another currency", [good], {"amount": "1.00", "currency": "USD"}),
+        ("an output of zero", [good, coin("b", "0.00")], eur("1.00")),
+        ("an output with another field", [good, coin("b", "1.00") | {"spent": True}], eur("1.00")),
+        ("an output without an account", [good, without(coin("b", "1.00"), "account")], eur("1.00")),
+        ("an output that is no object", [good, "b"], eur("1.00")),
+        ("outputs that are no list", {}, eur("1.00")),
+    ]
+
+
+def select_rows() -> list:
+    four = coins("5.00", "20.00", "10.00", "20.00")
+    rows = []
+    for strategy in ("inOrder", "largestFirst"):
+        for name, unspent, target in (
+            ("the first is enough", four, eur("4.00")),
+            ("several, with change", four, eur("26.00")),
+            ("several, without change", four, eur("25.00")),
+            ("all of them", four, eur("55.00")),
+            ("a cent too few", four, eur("55.01")),
+            ("nothing to take from", [], eur("1.00")),
+            ("outputs that are credits", coins("-5.00", "-20.00", "-10.00"), eur("12.00")),
+            ("a finer output sets the scale of the change", coins("5.000", "1.00"), eur("2.00")),
+            ("a finer output that is not taken does not", coins("5.00", "1.000"), eur("2.00")),
+            ("a finer target sets it too", coins("5.00"), eur("2.000")),
+        ):
+            rows.append(select_row(f"{strategy}: {name}", unspent, target, strategy))
+    rows += [select_row(name, unspent, target, "inOrder") for name, unspent, target in selection_faults()]
+    rows += [
+        select_row("a strategy that is not known", four, eur("1.00"), "oldestFirst"),
+        select_row("a strategy that is no string", four, eur("1.00"), 1),
+    ]
+    rng = random.Random(SEED + 400)
+    for number in range(60):
+        sign = "-" if number % 2 else ""
+        unspent = coins(*(f"{sign}{rng.randrange(1, 9)}.00" for _ in range(rng.randrange(1, 8))))
+        rows.append(select_row(f"random {number}", unspent, eur(f"{rng.randrange(1, 25)}.00"), rng.choice(("inOrder", "largestFirst"))))
+    return rows
+
+
+def exact_rows() -> list:
+    four = coins("5.00", "20.00", "10.00", "20.00")
+    rows = [
+        exact_row("one output is the target", four, eur("10.00")),
+        exact_row("inputs are in the order given", four, eur("35.00")),
+        exact_row("ties are taken as given", four, eur("20.00")),
+        exact_row("no set is the target", four, eur("22.00")),
+        exact_row("more than all of them: no step is needed", four, eur("56.00"), 1),
+        exact_row("nothing to search", [], eur("1.00")),
+        exact_row("outputs that are credits", coins("-5.00", "-20.00"), eur("25.00")),
+        exact_row("the first choice has to be undone", coins("8.00", "5.00", "5.00", "1.00"), eur("10.00")),
+        exact_row("equal values are passed over on the way back", coins("5.00", "5.00", "5.00", "3.00", "3.00"), eur("11.00")),
+        exact_row("a fraction of a cent no output has", coins("2.00", "1.00"), eur("1.005")),
+    ]
+    # a run that doesn't fit is one step: with each limit, what one look at each would not give
+    for name, unspent, target, steps in (
+        ("a run too large before the one that fits", coins("40.00", "40.00", "40.00", "40.00", "40.00", "10.00"), "10.00", 2),
+        ("a run too large after one is taken", coins("75.00", "40.00", "40.00", "40.00", "40.00", "25.00"), "100.00", 3),
+    ):
+        rows.append(exact_row(f"{name}: just enough steps", unspent, eur(target), steps))
+        rows.append(exact_row(f"{name}: one step too few", unspent, eur(target), steps - 1))
+    rows += [exact_row(name, unspent, target) for name, unspent, target in selection_faults()]
+    for name, limit in (
+        ("a limit of zero", 0),
+        ("a limit below zero", -1),
+        ("a limit that is no whole number", 1.5),
+        ("a limit past the safe integers", 2**53),
+        ("a limit that is a string", "3"),
+        ("a limit that is null", None),
+    ):
+        rows.append(exact_row(name, four, eur("10.00"), limit))
+    # each search, with the steps it needs and one fewer
+    searched = [(f"equal outputs, {name}", ["2.00"] * 12, target) for name, target in (("found", "12.00"), ("none", "11.00"))]
+    rng = random.Random(SEED + 500)
+    for number in range(70):
+        values = [f"{rng.randrange(1, 40)}.00" for _ in range(rng.randrange(1, 11))]
+        if number % 2:
+            target = money(sum(Fraction(v) for v in rng.sample(values, rng.randrange(1, len(values) + 1))), "EUR", 2)["amount"]
+        else:
+            target = f"{rng.randrange(1, 120)}.00"
+        searched.append((f"random {number}", values, target))
+    for name, values, target in searched:
+        unspent = coins(*values)
+        ordered = sorted((Fraction(v) for v in values), reverse=True)
+        taken, finished, steps = search(ordered, Fraction(target), 10**9)
+        # against every subset
+        reachable = {Fraction(0)}
+        for value in ordered:
+            reachable |= {one + value for one in reachable}
+        assert finished and (taken is not None) == (Fraction(target) in reachable), name
+        rows.append(exact_row(name, unspent, eur(target)))
+        if steps:
+            rows.append(exact_row(f"{name}: with just the steps it needs", unspent, eur(target), steps))
+        if steps > 1:
+            rows.append(exact_row(f"{name}: with one step fewer", unspent, eur(target), steps - 1))
+    return rows
+
+
+def build_select() -> str:
+    return file_text(
+        "ledger",
+        "select",
+        "Choosing outputs to spend: the two strategies, and the search for an exact set.",
+        provenance(),
+        [
+            {"op": "ledger.select", "description": "One case per row.", "rows": select_rows()},
+            {"op": "ledger.selectExact", "description": "One case per row.", "rows": exact_rows()},
+        ],
+    )
+
+
 def build_exchange() -> str:
     rng = random.Random(SEED + 70)
     return file_text(
@@ -2876,6 +3643,109 @@ def held_commit_rows(commit, held) -> list:
     return rows
 
 
+def outputs_commit_rows(commit, held) -> list:
+    sale = issue("i", ("50.00", "20.00"), key="ki")
+    use = redeem("u", [("i:1", "50.00"), ("i:2", "20.00")], change="10.00", key="ku")
+    holding = hold("h", use["legs"], key="kh")
+    capture = resolve("c", "captures", holding, holding["legs"], key="kc")
+    void = resolve("v", "voids", holding, key="kv")
+    back = undo("b", use, key="kb")
+    both = ["pending", "outputs"]
+
+    def stands(name, amount="-50.00", account=ANN, currency="EUR", effective="2026-03-01", metadata=None, **held_by):
+        output = {"id": name, "account": account, "amount": {"amount": amount, "currency": currency}, "effective": effective}
+        if metadata is not None:
+            output["metadata"] = metadata
+        return {"output": output, **held_by}
+
+    first, second = stands("i:1"), stands("i:2", "-20.00")
+
+    def loads(*outputs, features=("outputs",), **found):
+        return held(supports=list(features), outputs=list(outputs), **found)
+
+    def able(features=("outputs",), **found):
+        return held(supports=list(features), **found)
+
+    def on(description, data, found, chart=OUTPUTS, expect=None):
+        return commit(description, data, found, chart, expect)
+
+    rows = [
+        on("outputs, to a store that lists them", sale, able()),
+        on("outputs, to a store that lists nothing", sale, held()),
+        commit("an output leg with no outputs in the chart, not listed", sale, held()),
+        commit("outputs in the chart alone ask for the feature", move("p", "assets:bank", "income:sales"), held(), OUTPUTS),
+        commit("outputs true before outputs false asks for the feature", move("p", "assets:bank", "income:sales"), held(), {VOUCHERS: {"outputs": True}, WALLET: {"outputs": False}}),
+        commit("a chart that says outputs false asks for nothing", move("p", "assets:bank", "income:sales"), held(), {VOUCHERS: {"outputs": False}}),
+        commit("a found byKey that spends, not listed", move("p", "assets:bank", "income:sales", key="ku"), held(byKey=use)),
+        commit("a found byId with an output, not listed", move("i", "assets:bank", "income:sales"), held(byId=sale | {"key": "i"})),
+        commit("a found target with an output, not listed", undo("x", move("i", "assets:bank", "income:sales")), held(target=sale)),
+        on("not listed, before a conflict", sale | {"effective": "2026-03-02"}, held(byKey=sale, byId=sale)),
+        on("a spend of what stands", use, loads(first, second)),
+        on("what stands, given in another order", use, loads(second, first)),
+        on("nothing loaded", use, able()),
+        on("the second is not loaded", use, loads(first)),
+        on("the second is spent", use, loads(first, stands("i:2", "-20.00", spentBy="z"))),
+        on("the second is locked", use, loads(first, stands("i:2", "-20.00", lockedBy="z"))),
+        on("the second has another amount", use, loads(first, stands("i:2", "-21.00"))),
+        on("the second has another currency", use, loads(first, stands("i:2", "-20.00", currency="USD"))),
+        on("the second is on another account", use, loads(first, stands("i:2", "-20.00", account=BEN))),
+        on("the second has metadata", use, loads(first, stands("i:2", "-20.00", metadata={"a": "1"}))),
+        on("the second has empty metadata", use, loads(first, stands("i:2", "-20.00", metadata={}))),
+        on("the second was made later", use, loads(first, stands("i:2", "-20.00", effective="2026-03-02"))),
+        on("a capture of a lock of its own", capture, loads(stands("i:1", lockedBy="h"), stands("i:2", "-20.00", lockedBy="h"), features=both, target=holding)),
+        on("a capture of another lock", capture, loads(stands("i:1", lockedBy="h"), stands("i:2", "-20.00", lockedBy="z"), features=both, target=holding)),
+        on("a capture of what is not locked", capture, loads(first, second, features=both, target=holding)),
+        on("a capture of what is spent", capture, loads(first, stands("i:2", "-20.00", spentBy="h"), features=both, target=holding)),
+        on("a reversal is no capture of a lock", back, loads(stands("u:2", "-10.00", lockedBy="u"), target=use)),
+        on("a void needs no outputs", void, held(supports=both, target=holding)),
+        on("a reversal of a spend needs what it spends", back, loads(stands("u:2", "-10.00"), target=use)),
+        on("a reversal of a spend whose change is not loaded", back, able(target=use)),
+        on("a retry is a duplicate although its outputs are spent", use, loads(stands("i:1", spentBy="u"), stands("i:2", "-20.00", spentBy="u"), byKey=use, byId=use)),
+        on("a retry needs no outputs", use, able(byKey=use, byId=use)),
+        on("an output that is not spent", use, loads(first, second, stands("i:3"))),
+        on("the second output is there twice", use, loads(first, second, second)),
+        on("outputs for a transaction that spends none", sale, loads(first)),
+        on("outputs that are no list", use, held(supports=["outputs"], outputs={})),
+    ]
+    for name, faulty in (
+        ("an entry with another field", second | {"at": NINE}),
+        ("an entry without an output", {}),
+        ("an entry with an empty spentBy", second | {"spentBy": ""}),
+        ("an entry with a lockedBy that is no string", second | {"lockedBy": 1}),
+        ("an output with another field", {"output": second["output"] | {"book": "1"}}),
+        ("an output without effective", {"output": without(second["output"], "effective")}),
+        ("an output with an empty id", stands("", "-20.00")),
+        ("an output on an account that is no name", stands("i:2", "-20.00", account="liabilities:")),
+        ("an output of zero", stands("i:2", "0.00")),
+        ("an output effective on no date", stands("i:2", "-20.00", effective="2026-02-30")),
+        ("an output with metadata that is no string", stands("i:2", "-20.00", metadata={"a": 1})),
+    ):
+        rows.append(on(name, use, loads(first, faulty)))
+
+    floored_chart = {VOUCHERS: {"outputs": True, "floor": floored(("1.00", "EUR"))["floor"]}}
+    standing = lambda amount: [{"account": ANN, "amount": {"amount": amount, "currency": "EUR"}}]
+    with_floors = ["outputs", "floors"]
+    rows += [
+        on("outputs and a floor: enough", use, loads(first, second, features=with_floors, available=standing("70.00")), floored_chart),
+        on("outputs and a floor: enough by the change", use, loads(first, second, features=with_floors, available=standing("61.00")), floored_chart),
+        on("outputs and a floor: too little", use, loads(first, second, features=with_floors, available=standing("60.99")), floored_chart),
+        on("outputs and a floor: available is missing", use, loads(first, second, features=with_floors), floored_chart),
+        on("output comes before the floor", use, loads(first, features=with_floors, available=standing("0.00")), floored_chart),
+        on("output comes before carried", use, loads(first, features=["residuals", "outputs"], carried=[note(*INTEREST, "1/1")]), OUTPUTS, expecting(note(*INTEREST, "1/7"))),
+        on("follows comes before output", use | {"follows": {"kind": "reverses", "id": "no"}}, loads(first)),
+        on("recorded comes before output", use | {"recorded": "2026-01-01T00:00:00.000Z"}, loads(first)),
+        on("account comes before output", redeem("u", [("i:1", "50.00")], account="assets:bank"), loads()),
+    ]
+    charts = (
+        ("outputs that is no boolean", {"shop": {"outputs": 1}}),
+        ("outputs that is null", {"shop": {"outputs": None}}),
+        ("a chart entry of outputs alone", {"shop": {"outputs": True}}),
+    )
+    for name, chart in charts:
+        rows.append(commit(name, move("p", "assets:bank", "income:sales"), able(), chart))
+    return rows
+
+
 def build_commit() -> str:
     return file_text(
         "ledger",
@@ -2931,6 +3801,12 @@ def build() -> str:
             "description": "Random sequences of holds, what resolves them and reversals, with floors.",
             "rows": [random_held_row(random.Random(SEED + 200 + number), number) for number in range(80)],
         },
+        {"op": "ledger.journal", "description": "Outputs, spends and what is unspent.", "rows": output_rows()},
+        {
+            "op": "ledger.journal",
+            "description": "Random sequences of issues, spends, holds, what resolves them and reversals.",
+            "rows": [random_output_row(random.Random(SEED + 300 + number), number) for number in range(80)],
+        },
     ]
     return file_text(
         "ledger",
@@ -2948,6 +3824,7 @@ if __name__ == "__main__":
             vector_path("ledger", "commit"): build_commit(),
             vector_path("ledger", "settle"): build_settle(),
             vector_path("ledger", "exchange"): build_exchange(),
+            vector_path("ledger", "select"): build_select(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

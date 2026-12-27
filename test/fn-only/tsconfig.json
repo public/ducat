@@ -42,6 +42,7 @@
     "../../src/entries/testing-jest.ts",
     "../../src/entries/testing-vitest.ts",
     "../../src/entries/typeorm.ts",
+    "../../src/entries/utxo.ts",
     "../../src/entries/valibot.ts",
     "../../src/entries/wire.ts",
     "../../src/entries/zod.ts",

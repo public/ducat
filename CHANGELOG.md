@@ -25,6 +25,12 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   posting or a hold that lowers it further (reason `floor`). A database store lists `'pending'` and
   `'floors'` in `found.supports` and gives `found.available`. Version 1 of the JSON has the new fields,
   and an older ducat refuses them.
+- `@ducatjs/money/ledger`: outputs. A leg can make an output or spend one (`output`, `spends`), a
+  chart prefix can hold outputs only (`outputs: true`), `journal().unspent` lists them, a hold locks
+  what it spends, a spend that can't be made is refused with the new conflict reason `'output'`, and
+  `checkCommit` checks a store's table of outputs (feature `'outputs'`).
+- `@ducatjs/money/ledger/utxo`, a new entry: `output`, `outputsOf`, `spend`, `select`,
+  `selectExact` and `provenance`.
 - A guide, [How to track shares, crypto and points](docs/how-to/track-shares-crypto-and-points.md):
   commodities as currencies in `/ledger`, with a price history.
 - A guide, [How to round tax on an invoice](docs/how-to/round-tax-on-an-invoice.md): per line or once

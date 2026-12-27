@@ -39,7 +39,7 @@ A leg with one signed amount: `debit` keeps the positive `amount`, `credit` nega
 The legs and fields, [`residuals`](#residuals) and [`rates`](#rates) among them, as one transaction, or an error:
 
 - `UnbalancedTransactionError` unless the amounts of each currency sum to zero. Legs of different scales are summed exactly.
-- `RangeError`: neither a leg nor a residual (but for a [void or expiry](#holds), which has neither), a [hold or what resolves one](#holds) that breaks its rules, a leg or residual of zero, a residual whose `on` is its `account` or whose currency is unknown, an invalid account name, an empty `id` or `key`, a `follows` of another `kind` than `'reverses'`, `'captures'`, `'voids'` or `'expires'` or with an empty `id`, [`rates`](#rates) beside a `follows` of `'reverses'`, or a date that isn't in its exact form or isn't a real day and time (`2026-02-30`, `24:00`, a second of 60).
+- `RangeError`: neither a leg nor a residual (but for a [void or expiry](#holds), which has neither), a [hold or what resolves one](#holds) that breaks its rules, a leg or residual of zero, a leg that is [both an output and a spend, an empty spent id or two legs spending one output](#outputs), a residual whose `on` is its `account` or whose currency is unknown, an invalid account name, an empty `id` or `key`, a `follows` of another `kind` than `'reverses'`, `'captures'`, `'voids'` or `'expires'` or with an empty `id`, [`rates`](#rates) beside a `follows` of `'reverses'`, or a date that isn't in its exact form or isn't a real day and time (`2026-02-30`, `24:00`, a second of 60).
 - `TypeError`: an unknown field, a leg's amount that isn't Money or a residual's that isn't an [`ExactMoney`](exact.md) (those of a second installed copy of ducat included), or a wrong type, `null` included.
 
 When a value breaks several rules, which error is thrown isn't promised; the sums are checked last.
@@ -54,7 +54,7 @@ A field set to `undefined` counts as absent. An unknown field is any other enume
 
 `reversal(t: Transaction, fields: Omit<TransactionFields, 'follows' | 'pending' | 'residuals' | 'rates'>): Transaction`
 
-The transaction that undoes `t`: its legs and residuals negated, in order, with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted: you post it beside `t`. It applies the rules of a transaction to `t` and to the result, and takes nothing else from `t`: `key`, `recorded`, `description` and `metadata` are those you give. `fields` with a `follows`, `pending`, `residuals` or `rates` is a `TypeError`. A [hold, void or expiry](#holds) as `t` is a `RangeError`: void the hold instead. A capture can be reversed. A reversal has no `rates`, whatever `t` has: it undoes a conversion and makes none, and `follows` names the original.
+The transaction that undoes `t`: its legs and residuals negated, in order, [what was made now spent and what was spent made](#outputs), with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted: you post it beside `t`. It applies the rules of a transaction to `t` and to the result, and takes nothing else from `t`: `key`, `recorded`, `description` and `metadata` are those you give. `fields` with a `follows`, `pending`, `residuals` or `rates` is a `TypeError`. A [hold, void or expiry](#holds) as `t` is a `RangeError`: void the hold instead. A capture can be reversed. A reversal has no `rates`, whatever `t` has: it undoes a conversion and makes none, and `follows` names the original.
 
 It only builds. **A reversal whose `effective` is before `t`'s is built, and refused when it is posted** (`follows`): the books would show the undoing of something not yet there. On the same date, the pair drops out of every balance by effective date; a later date shows that `t` stood until then. ducat doesn't know which periods are closed. To move a wrong date, reverse on that date and post again.
 
@@ -308,13 +308,13 @@ It returns `undefined` if `w` is zero: there is nothing to post, as a monthly ru
 
 ## Holds
 
-A hold reserves money that hasn't moved yet: a card authorisation, an order not yet shipped. It is a balanced transaction with `pending: { expires? }`, stored and **not posted**, and another transaction then resolves it, once: a capture posts it or a part of it, a void or an expiry releases it. There are no builders of their own:
+A hold reserves money that hasn't moved yet: a card authorisation, an order not yet shipped. It is a balanced transaction with `pending: { expires? }`, stored and **not posted**, and another transaction then resolves it, once: a capture posts it or a part of it (a hold of [outputs](#outputs) only whole), a void or an expiry releases it. There are no builders of their own:
 
 | you want to    | `transaction(legs, { …, follows })`                                    |
 | -------------- | ---------------------------------------------------------------------- |
 | hold           | legs, with `pending: {}` or `pending: { expires }` and no `follows`    |
 | capture it all | `hold.legs`, `follows: { kind: 'captures', id: hold.id }`              |
-| capture a part | smaller legs, the same `follows`                                       |
+| capture a part | smaller legs, the same `follows`; not for [outputs](#outputs)          |
 | give it up     | `[]`, `follows: { kind: 'voids', id: hold.id }`                        |
 | expire it      | `[]`, `follows: { kind: 'expires', id: hold.id }`, once it has expired |
 
@@ -360,6 +360,7 @@ books.holds(); // → []
 
 - A hold has legs, no residuals and no `follows`. It may have `rates`: they record what the reserve was reckoned with. `pending` is `{}` or `{ expires }`, an instant in the form of `recorded`, and with both it is later than `recorded`. A `pending` that is no plain object, an unknown field of it or an `expires` that is no string is a `TypeError`.
 - A void or an expiry has no legs, no residuals and no `rates`.
+- A capture of a hold with an output or a spend has [exactly its legs](#outputs).
 - A capture has a leg: residuals alone are refused, since taking nothing is a void. It may have residuals and `rates` of its own.
 
 **What a journal or store refuses**, each with reason `follows` and a message that names the cause:
@@ -394,6 +395,82 @@ It takes no date: every posted transaction counts, one dated in the future too (
 
 The open holds, expired ones included, in the order stored, as a new frozen array. With [`at`](#reading-the-books), those that `at` includes and whose capture, void or expiry it doesn't.
 
+## Outputs
+
+An output is a leg that can be spent **once, as a whole**: a voucher, a coin, a lot of points. A leg makes one with `output`, and spends one with `spends`. [`@ducatjs/money/ledger/utxo`](ledger-utxo.md) builds such legs and chooses what to spend; the rules here are the journal's, and hold without it.
+
+- `output: { metadata? }` makes an output of the leg. `spends: { id, metadata? }` spends the output `id`. A leg with both is a `RangeError`, as is an empty `id` and two legs of one transaction that spend one id. An unknown field or a wrong type in either is a `TypeError`. Their `metadata` is strings in a plain object, as a transaction's, and `{}` is the same as none; `output: {}` is an output without metadata.
+- An output's id is `${transaction.id}:${leg index}`, of the stored transaction. The index is what follows the last `:`, so an id may hold colons.
+- Such legs take part in the zero rule like any other: **change** is another output, and a **fee** is an ordinary leg that you write. Nothing is implied by a difference.
+
+**Accounts of outputs** are those a [chart](#the-chart) entry with `outputs: true` covers. They take only legs that make or spend outputs, and no other account takes one. **An output has its account's normal sign**: a voucher you owe is a credit on a liability. So such an account never goes below zero. A [residual](#residuals) can't be `on` or go to one, since it could never be settled there. Each of these is refused with reason `account`. An account that already has ordinary legs can't become one of outputs, since a [replay](#replay) would refuse those: use a new name. `checkCommit` is given one transaction and can't see the older legs: a store that changes its chart checks that itself.
+
+**A spend is checked against the stored output**, and refused with `LedgerConflictError`, reason `output`, and a message that names the id and why:
+
+- no such output is stored;
+- it is spent already;
+- a hold locks it;
+- the leg names another account than the output's, another amount than exactly its negation (currency and value; the scale doesn't matter), or other metadata;
+- the transaction is effective before the one that made the output, so that no balance by effective date is below zero.
+
+**Holds.** What a [hold](#holds) spends is **locked** until its capture, void or expiry: it can't be spent or locked again, and still counts in the balance. What a hold would make doesn't exist until it is captured, and then has the capture's id. **The capture of a hold with an output or a spend has exactly the hold's legs, in order** (reason `follows`); it may add residuals and `rates`. For another amount, void the hold and post anew.
+
+**Reversal.** [`reversal`](#reversal) turns each output into a spend of it, and each spend into an output of the same amount and metadata, which has **a new id**. It is refused (`output`) if something the transaction made is spent or locked. So **once a spend has been reversed, the transaction that made the original output can't be reversed any more**: that output stays spent, and the restored one has another id. Spend the restored one in an ordinary transaction instead.
+
+**JSON and retries.** `output` or `spends` follows a leg's `amount` in the JSON, only where there is one, in version 1; a release without outputs refuses such a file for the unknown field. Both are part of a retry's [content](#post), their metadata as a set of pairs.
+
+### unspent
+
+`journal().unspent(account: string, currency?: string): readonly Output[]`
+
+The outputs of `account` and everything under it that are neither spent nor locked, in the order stored (by transaction, then leg): a new frozen list of frozen [`Output`s](ledger-utxo.md). One that a void or an expiry unlocks is back in its old place. The account is refused as [`balance`](#reading-the-books) refuses it, and an unknown currency is a `RangeError`, a non-string a `TypeError`.
+
+For one account of outputs, `balance` is the sum of its unspent and locked outputs, and [`available`](#available) the sum of the unspent ones. A floor there is a minimum of unspent outputs to keep.
+
+### Converting outputs
+
+[`exchange`](#exchange) makes ordinary legs, so an account of outputs refuses what it returns. Write the same legs with a spend and an output, and the note on the trading account. The rate is an illustration.
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+import { exchangeRate } from '@ducatjs/money/convert';
+import { credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+import { output, spend } from '@ducatjs/money/ledger/utxo';
+
+const books = journal({ chart: { 'assets:wallet': { outputs: true } } });
+const at = { effective: '2026-03-01', recorded: '2026-03-01T09:00:00.000Z' };
+const eur = money('100', 'EUR');
+books.post(
+  transaction([output(debit('assets:wallet', eur)), credit('equity:capital', eur)], {
+    id: 'in',
+    ...at,
+  }),
+);
+
+const rate = exchangeRate('EUR', 'USD', '1.083712');
+const { value, residual } = exact(eur).convert(rate).roundWithResidual();
+books.post(
+  spend(
+    books.unspent('assets:wallet', 'EUR'),
+    [
+      debit('equity:trading:EUR-USD', eur),
+      credit('equity:trading:EUR-USD', value),
+      output(debit('assets:wallet', value)),
+    ],
+    {
+      id: 'fx',
+      ...at,
+      residuals: [
+        { on: 'equity:trading:EUR-USD', account: 'income:rounding', amount: residual.negate() },
+      ],
+      rates: [rate.toJSON()],
+    },
+  ),
+);
+books.unspent('assets:wallet').map((o) => `${o.id} ${o.amount}`); // → ['fx:3 108.37 USD']
+```
+
 ## The journal
 
 `journal(options?: { chart?, history? }): Journal`
@@ -418,9 +495,9 @@ books.trialBalance().totals.map((total) => `${total.debit} = ${total.credit}`); 
 
 ### The chart
 
-A chart types accounts by prefix, and may set [floors](#floors): `'asset' | 'liability' | 'equity' | 'income' | 'expense'`. It starts with `assets`, `liabilities`, `equity`, `income` and `expenses`; yours are added, and one of the same name replaces what it gives of that one only. The longest prefix of whole segments that has a property gives it, the type and the floor each by itself: `assets:bank` types `assets:bank:eur` and not `assets:banking`. An account no prefix types can't be posted to, so a misspelt `asset:bank` doesn't open a second set of books.
+A chart types accounts by prefix (`'asset' | 'liability' | 'equity' | 'income' | 'expense'`), and may set [floors](#floors) and mark [accounts of outputs](#outputs). It starts with `assets`, `liabilities`, `equity`, `income` and `expenses`; yours are added, and one of the same name replaces what it gives of that one only. The longest prefix of whole segments that has a property gives it, `type`, `floor` and `outputs` each by itself: `assets:bank` types `assets:bank:eur` and not `assets:banking`. An account no prefix types can't be posted to, so a misspelt `asset:bank` doesn't open a second set of books.
 
-An entry is `{ type?, floor? }` with at least one of them. An entry with neither, a non-string `type`, a `floor` that is no array of Money, an unknown field, an entry that is no object, or a `chart` that isn't a plain object is a `TypeError`; an unknown type, two floors of one currency or an invalid name is a `RangeError`. An entry, or a property of it, set to `undefined` is absent. The chart is copied.
+An entry is `{ type?, floor?, outputs? }` with at least one of them. An entry with none, an `outputs` that is no boolean, a non-string `type`, a `floor` that is no array of Money, an unknown field, an entry that is no object, or a `chart` that isn't a plain object is a `TypeError`; an unknown type, two floors of one currency or an invalid name is a `RangeError`. An entry, or a property of it, set to `undefined` is absent. The chart is copied.
 
 #### Floors
 
@@ -454,6 +531,7 @@ tooMuch(); // → 'assets:bank would have -50.01 EUR available, below its floor 
 - **A floor holds for each account by its exact name**, and counts only the legs that name that account, not those under it. So money in `x:child` can't be spent from `x`, though `available('x')` shows both, and a limit shared by several accounts isn't offered. The reason: one sum for each leg, which a database reads by equality.
 - A **list replaces** a shorter prefix's list as a whole, and there is no lifting a floor below a prefix that has one: put it on narrower prefixes.
 - A plain transaction changes what is available in an account by the net of its legs there, a hold by its lowering legs alone. It is refused, with `LedgerConflictError` of reason `floor`, if that change is below zero and leaves the account below its floor. So a plain transaction that raises an account, or nets to nothing on it, never is, also when the account is below already. A [settlement](#settle) and an [exchange](#exchange) are plain transactions.
+- An account of [outputs](#outputs) may have a floor: what is available there is the sum of its unspent outputs.
 - **Captures, voids, expiries, reversals and [replay](#replay) are not asked**: they correct or complete what is already recorded. So an account can be below its floor after a reversal, or after a floor is added.
 
 ### post
@@ -467,16 +545,19 @@ tooMuch(); // → 'assets:bank would have -50.01 EUR available, below its floor 
    - A stored one has this key and other content: `LedgerConflictError`, `key`.
    - A stored one has this key and the same content: that stored transaction is returned with `duplicate: true`, and nothing is written, whatever `id` and `recorded` say now; use the one returned.
 2. `recorded` is missing: `RangeError`. It is before the last stored one: `LedgerConflictError`, `recorded`. An equal one is accepted. So once something recorded after a time T is stored, the books as recorded at T never change; up to then, another transaction recorded at T can still join them. `effective` has no such order: backdating is ordinary. Writers whose clocks differ each stamp the later of their own time and the last stored one, and try again if refused.
-3. An account of a leg, of a residual (`on` or `account`) or of an expectation has no type: `LedgerConflictError`, `account`.
-4. With `follows`: the transaction it names (by id, not key) is stored, nothing follows it yet and `effective` is not before its own; a reversal's legs and residuals are its exact reversal in order, and what resolves a hold keeps the [rules above](#holds). Otherwise `LedgerConflictError`, `follows`. A transaction built by hand with `follows` passes the same checks. The scale of an amount doesn't matter here: `1 EUR` reverses `1.00 EUR`.
-5. What is carried differs from an amount of `expect`: `LedgerConflictError`, `carried`.
-6. It would take an account below its [floor](#floors): `LedgerConflictError`, `floor`.
+3. An account of a leg, of a residual (`on` or `account`) or of an expectation has no type, or a leg or residual breaks the rules of the [accounts of outputs](#outputs): `LedgerConflictError`, `account`.
+4. With `follows`: the transaction it names (by id, not key) is stored, nothing follows it yet and `effective` is not before its own; a reversal's legs and residuals are its exact reversal in order, what they make and spend too, and what resolves a hold keeps the [rules above](#holds). Otherwise `LedgerConflictError`, `follows`. A transaction built by hand with `follows` passes the same checks. The scale of an amount doesn't matter here: `1 EUR` reverses `1.00 EUR`.
+5. A leg spends what it [can't](#outputs): `LedgerConflictError`, `output`.
+6. What is carried differs from an amount of `expect`: `LedgerConflictError`, `carried`.
+7. It would take an account below its [floor](#floors): `LedgerConflictError`, `floor`.
+
+When several legs fail a check, which one the message names isn't promised.
 
 A retry is step 1, so the retry of a settlement that was stored is a duplicate although what is carried has changed since.
 
-A reversal can be reversed, once, which restores the original's effect. The original stays reversed: to undo again, reverse the last one.
+A reversal can be reversed, once, which restores the original's effect (its [outputs](#outputs) under new ids). The original stays reversed: to undo again, reverse the last one.
 
-Content is every field but `id`, `key` and `recorded`: `effective`, `description`, `follows` (its kind and id), `pending` (whether it is there, and `expires` as text), the legs in order, by account, currency and value (1.5 EUR is 1.50 EUR), the residuals in order, by `on`, `account`, currency and value, the rates in order, field by field and as text, trails included (`'1.10'` is not `'1.1'`, since the published digits are part of the record; the order of an object's fields doesn't matter), and metadata as a set of pairs. Send a retry again as it was; don't compute it again. Give a `key` when a retry may make a new `id`:
+Content is every field but `id`, `key` and `recorded`: `effective`, `description`, `follows` (its kind and id), `pending` (whether it is there, and `expires` as text), the legs in order, by account, currency and value (1.5 EUR is 1.50 EUR) and by their [`output` or `spends`](#outputs), the residuals in order, by `on`, `account`, currency and value, the rates in order, field by field and as text, trails included (`'1.10'` is not `'1.1'`, since the published digits are part of the record; the order of an object's fields doesn't matter), and metadata as a set of pairs. Send a retry again as it was; don't compute it again. Give a `key` when a retry may make a new `id`:
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -497,7 +578,7 @@ again.transaction.id; // → 'inv-7'
 books.get('inv-7'); // → undefined (get is by key, byId by id)
 ```
 
-A refused post writes nothing. `LedgerConflictError` is an `Error` with a `reason`: `'id'`, `'key'`, `'recorded'`, `'account'`, `'follows'`, `'carried'` or `'floor'`. Later releases may add reasons, so handle one you don't know.
+A refused post writes nothing. `LedgerConflictError` is an `Error` with a `reason`: `'id'`, `'key'`, `'recorded'`, `'account'`, `'follows'`, `'output'`, `'carried'` or `'floor'`. Later releases may add reasons, so handle one you don't know.
 
 A sale, its payment and the payment's reversal:
 
@@ -535,6 +616,7 @@ j.balance('assets:bank', { effective: '2026-03-02' }).get('EUR'); // → 100.00 
 - `get(key)` and `byId(id)`: the stored transaction, or `undefined`. `get` is by key (`key`, or the id of a transaction without one), `byId` by id.
 - `carried(on, account, currency)`: the exact sum, an `ExactMoney`, of the stored notes of exactly that pair and currency, zero if there are none. Unlike `balance`, it doesn't include the accounts under `on`, and it takes no date: a settlement posts to one account and must match all that is stored. A name that is invalid or untyped, or an unknown currency, is a `RangeError`; a non-string is a `TypeError`.
 - [`available(account)`](#available) and [`holds(at?)`](#holds): what open holds leave, and the holds themselves.
+- [`unspent(account, currency?)`](#unspent): the outputs that can be spent.
 - `transactions()`: a frozen list, in the order stored, holds, voids and expiries among them. `lastRecorded()`: the last one's `recorded`, or `undefined`.
 - `balance(account, at?)`: a [`MoneyBag`](convert.md) of the posted legs (no [hold's](#holds)) of the account and everything under it, in the account's **normal sign**: debits less credits for assets and expenses, credits less debits for the rest. An invalid or untyped account is a `RangeError`; the account, its form and then its type, is checked before `at`; a typed one without legs gives an empty bag. Currencies are in the order they first appear among the legs summed, a zero total stays in, and each total has the largest scale summed.
 - `trialBalance(at?)`: `rows` of `account`, `currency`, `debit` and `credit`, one per account and currency with legs, not rolled up, sorted by account and then currency in code-unit order (not the locale's). The net is in one column, never negative, and the other is zero. `totals` has per currency the two sums, which are equal.
@@ -568,11 +650,11 @@ books.balance('assets').total('EUR', rates, 'halfEven'); // → 145.00 EUR
 
 ### Replay
 
-`journal({ chart, history: books.transactions() })` posts each transaction of `history` in order, by the same rules but the [floors](#floors), and gives the same transactions and reports, what is available and the open holds among them. A repeated key with the same content is a retry. No floor is asked, so one added later doesn't refuse the past; what is stored still counts for the next post. No expectations are replayed: each held, or did not, when its transaction was first stored. It throws what `post` throws, and `TypeError` for a `history` that isn't an array.
+`journal({ chart, history: books.transactions() })` posts each transaction of `history` in order, by the same rules but the [floors](#floors), and gives the same transactions and reports, what is available and the open holds among them. A repeated key with the same content is a retry. No floor is asked, so one added later doesn't refuse the past; what is stored still counts for the next post. No expectations are replayed: each held, or did not, when its transaction was first stored. It throws what `post` throws, and `TypeError` for a `history` that isn't an array. The rules of [outputs](#outputs) are applied too.
 
 ### Cost
 
-`post` without expectations takes time in proportion to the transaction and, for a capture, void or expiry, the hold it resolves, however long the history. `balance` and `trialBalance` read every stored leg on each call, `available` reads them and the legs of the open holds, `holds()` the open holds (with `at`, the history), and `transactions()` copies the list. ducat keeps no running totals for reports: keep the figure if you ask for it often. It does keep, for a chart with floors, what is available in each account that has one. Measured once, in Node on one core of the development machine: 100,000 postings to one floored account in about 0.8 s, 20,000 holds on it in 0.16 s and their voids in 0.14 s, a hold of 10,000 legs or its capture in 15 to 40 ms, and `available` over 100,000 transactions and 20,000 open holds in about 20 ms a call. What is carried is the exception: the journal keeps a sum of numerators for each pair, currency and denominator, and `carried`, or a `post` that expects an amount, adds those up. So it takes longer the more **different** denominators the notes of the pair have, not the more notes: on one machine, 20,000 daily interest notes of amounts in cents add up in under 1 ms, 2,000 notes whose seven-digit denominators are all different in about 0.15 s, and 4,000 of those in about 0.7 s. The sum of such notes is thousands of digits long, and the time grows faster than the number of different denominators; if notes come from sources you don't trust, limit them. `checkCommit` reads the chart and copies `t` and everything in `found` on each call, so it takes time in proportion to all of them.
+`post` without expectations takes time in proportion to the transaction and, for a capture, void or expiry, the hold it resolves, however long the history. `balance` and `trialBalance` read every stored leg on each call, `available` reads them and the legs of the open holds, `holds()` the open holds (with `at`, the history), and `transactions()` copies the list. ducat keeps no running totals for reports: keep the figure if you ask for it often. It does keep, for a chart with floors, what is available in each account that has one, and every output, with the unspent ones by account: `unspent` takes time in proportion to the unspent outputs under the account (sorted into the order stored), however many were spent. Measured once, in Node on one core of the development machine: 100,000 postings to one floored account in about 0.8 s, 20,000 holds on it in 0.16 s and their voids in 0.14 s, a hold of 10,000 legs or its capture in 15 to 40 ms, and `available` over 100,000 transactions and 20,000 open holds in about 20 ms a call. What is carried is the exception: the journal keeps a sum of numerators for each pair, currency and denominator, and `carried`, or a `post` that expects an amount, adds those up. So it takes longer the more **different** denominators the notes of the pair have, not the more notes: on one machine, 20,000 daily interest notes of amounts in cents add up in under 1 ms, 2,000 notes whose seven-digit denominators are all different in about 0.15 s, and 4,000 of those in about 0.7 s. The sum of such notes is thousands of digits long, and the time grows faster than the number of different denominators; if notes come from sources you don't trust, limit them. `checkCommit` reads the chart and copies `t` and everything in `found` on each call, so it takes time in proportion to all of them.
 
 ## A database
 
@@ -597,26 +679,31 @@ ducat ships the type and the check, not a store, and promises no durability, con
 
 What `journal().post` decides, for a store that has looked up what bears on `t`: `'write'` it; or `'duplicate'`, in which case `found.byKey` is what to return and nothing is written; or it throws what `post` throws, in the same order. It applies every rule of `transaction()` to `t` and to each transaction in `found`, and reads `expect` as `post` does. Without a `chart`, the five default prefixes type accounts. It looks nothing up and writes nothing.
 
-| `found`            | load                                                                                    |
-| ------------------ | --------------------------------------------------------------------------------------- |
-| `byKey`            | the stored transaction with `t`'s key, `t.key ?? t.id`                                  |
-| `byId`             | the one with `t.id`                                                                     |
-| `target`           | with `t.follows`: the one whose id is `t.follows.id`                                    |
-| `targetFollowedBy` | with `t.follows`: the one whose `follows.id` is `t.follows.id`                          |
-| `lastRecorded`     | the last stored `recorded`, on **every** commit, retries too; absent in an empty ledger |
-| `carried`          | with `expect`: what is stored for each pair and currency it names, retries too          |
-| `supports`         | the features your store handles: `'residuals'`, `'rates'`, `'pending'`, `'floors'`      |
-| `available`        | with floors: what stands in the accounts `t` lowers, [below](#floors-in-a-store)        |
+| `found`            | load                                                                                            |
+| ------------------ | ----------------------------------------------------------------------------------------------- |
+| `byKey`            | the stored transaction with `t`'s key, `t.key ?? t.id`                                          |
+| `byId`             | the one with `t.id`                                                                             |
+| `target`           | with `t.follows`: the one whose id is `t.follows.id`                                            |
+| `targetFollowedBy` | with `t.follows`: the one whose `follows.id` is `t.follows.id`                                  |
+| `lastRecorded`     | the last stored `recorded`, on **every** commit, retries too; absent in an empty ledger         |
+| `carried`          | with `expect`: what is stored for each pair and currency it names, retries too                  |
+| `supports`         | the features your store handles: `'residuals'`, `'rates'`, `'pending'`, `'floors'`, `'outputs'` |
+| `available`        | with floors: what stands in the accounts `t` lowers, [below](#floors-in-a-store)                |
+| `outputs`          | the outputs `t` spends that are stored, [below](#outputs-in-a-store)                            |
 
 Leave out, or set to `undefined`, what isn't there. An unknown field is a `TypeError`.
 
-**`supports`** says what the store does, so that one which would drop something is not given it. Without `'residuals'`, a `t` with residuals, an `expect` that names an amount, or a found transaction with residuals is a `RangeError` that names the feature, before any conflict. List it only once the store keeps the notes, loads `carried` and passes `expect` on. Without `'rates'`, a `t` or a found transaction with rates is a `RangeError` that names it; list it once the store keeps them. An exchange that leaves a remainder needs both. Without `'pending'`, a hold, capture, void or expiry, as `t` or in `found`, is refused the same way, a reversal of a capture among them, since `found` holds the capture; list it once the store keeps `pending` and lets one transaction follow a hold. Without `'floors'`, a chart with any `floor` is refused; list it once the store loads `available`. Another string is a `RangeError`, so that a misspelt one doesn't look like a missing feature; a value that is no array of strings is a `TypeError`.
+**`supports`** says what the store does, so that one which would drop something is not given it. Without `'residuals'`, a `t` with residuals, an `expect` that names an amount, or a found transaction with residuals is a `RangeError` that names the feature, before any conflict. List it only once the store keeps the notes, loads `carried` and passes `expect` on. Without `'rates'`, a `t` or a found transaction with rates is a `RangeError` that names it; list it once the store keeps them. An exchange that leaves a remainder needs both. Without `'pending'`, a hold, capture, void or expiry, as `t` or in `found`, is refused the same way, a reversal of a capture among them, since `found` holds the capture; list it once the store keeps `pending` and lets one transaction follow a hold. Without `'floors'`, a chart with any `floor` is refused; list it once the store loads `available`. Without `'outputs'`, a `t` or a found transaction with an output or a spend, or a chart with any `outputs: true`, is refused; list it once the store keeps the two leg fields and a table of outputs and loads `outputs`. Another string is a `RangeError`, so that a misspelt one doesn't look like a missing feature; a value that is no array of strings is a `TypeError`.
 
 #### Floors in a store
 
 `available` is `{ account, amount }[]`: what stands before `t`, **by exact account name**, as the [floors](#floors) count it, in the account's normal sign. It needs an entry for each account and currency whose available `t` lowers where the chart has a floor, zero too; one missing is a `RangeError`, for a retry as well. Another account and currency of `t`'s legs may be given and is ignored, so you may load one for each. One for a pair that no leg of `t` has, or two for one pair, are a `RangeError`. A capture, void, expiry or reversal needs none.
 
 `carried` is `{ on, account, amount }` for each pair and currency of `expect`, zero included, and no others: one missing, one not asked for or one twice is a `RangeError`. It is what stands before `t` is written.
+
+#### Outputs in a store
+
+`outputs` is `{ output, spentBy?, lockedBy? }[]`: what stands before `t`, one entry for each output `t` spends **that is stored**, `spentBy` being the id of the transaction that spent it and `lockedBy` that of the hold that locks it. **One that is missing means "not stored"**, and is refused with `output`: check the query. An entry for an id `t` doesn't spend, or two for one, is a `RangeError`, as is an empty `spentBy` or `lockedBy`; a wrong type or an unknown field is a `TypeError`. The capture of a hold accepts `lockedBy` equal to `follows.id`. A reversal spends what its target made, so it needs them too. With a floor on an account of outputs, give both `outputs` and `available`.
 
 **The answer must say one consistent thing**, or it is a `RangeError`, so that a wrong query doesn't pass for "not found": each transaction in `found` is the one asked for, and is a stored one.
 
@@ -665,12 +752,26 @@ CREATE TABLE ledger_leg (
   PRIMARY KEY (seq, line)
 );
 CREATE INDEX ledger_leg_account ON ledger_leg (account, currency);
+CREATE TABLE ledger_output (
+  id        text NOT NULL PRIMARY KEY, -- the transaction's id, ':' and the leg's index
+  seq       bigint NOT NULL REFERENCES ledger (seq), -- with line, the order stored
+  line      integer NOT NULL,
+  account   text NOT NULL,
+  currency  text NOT NULL,
+  amount    numeric NOT NULL,
+  metadata  text,             -- as JSON; null for none
+  effective text NOT NULL,
+  spent_by  text,             -- a transaction's id
+  locked_by text              -- a hold's id
+);
+CREATE INDEX ledger_output_account ON ledger_output (account, currency)
+  WHERE spent_by IS NULL AND locked_by IS NULL;
 ```
 
 1. Take one copy of the argument, `transactionToJSON(t)`, and read it back with `transactionFromJSON`: what is checked is then what is written.
 2. Begin, and lock the row of `ledger_head` (`SELECT … FOR UPDATE`) before reading anything else.
-3. Load the table above and call `checkCommit`, with `supports: ['residuals', 'rates', 'pending', 'floors']`, your chart and the `expect` that `commit` was given. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
-4. For `'write'`, insert the row, its notes and its legs, and set `last_recorded`. For `'duplicate'`, write nothing and return `found.byKey`. Commit.
+3. Load the table above and call `checkCommit`, with `supports: ['residuals', 'rates', 'pending', 'floors', 'outputs']`, your chart and the `expect` that `commit` was given. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
+4. For `'write'`, insert the row, its notes and its legs, set `last_recorded` and keep the [outputs](#the-table-of-outputs). For `'duplicate'`, write nothing and return `found.byKey`. Commit.
 
 For `found.available`, run this once for each account and currency among `t`'s legs, after the row is locked. `$3` is `1` for an asset or expense account and `-1` for another, by your chart, and the answer is `$3` times the sum:
 
@@ -689,6 +790,23 @@ SELECT body FROM ledger h
 WHERE pending AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.follows_id = h.id)
 ORDER BY seq;
 ```
+
+#### The table of outputs
+
+After the locked row and in the same transaction, for each id that `t` spends:
+
+```sql
+SELECT id, account, currency, amount, metadata, effective, spent_by, locked_by
+FROM ledger_output WHERE id = $1;
+```
+
+For a `'write'`, in this order:
+
+1. If `t` captures, voids or expires: `UPDATE ledger_output SET locked_by = NULL WHERE locked_by = $1`, with `t.follows.id`.
+2. For each spend of `t`: set `spent_by` to `t.id`, or for a hold `locked_by`.
+3. Unless `t` is a hold: insert a row for each output leg. [`outputsOf(t)`](ledger-utxo.md#outputsof) gives them with their ids.
+
+What can be spent is then `WHERE spent_by IS NULL AND locked_by IS NULL`, `ORDER BY seq, line`, for an account and, with `OR`, the accounts under it (by a prefix that ends in `:`, compared exactly).
 
 For `found.carried`, sum the numerators of each denominator in the database and add the few fractions in JavaScript, **in pairs**: one running sum grows with every denominator, and each addition with it. For each entry of `expect.carried`:
 
@@ -945,7 +1063,7 @@ Non-empty segments joined by `:`, case-sensitive (`assets:bank:eur`), with no wh
 
 ## Types
 
-- `Leg`: `account: string` and `amount: Money`. A positive amount is a debit, a negative one a credit.
+- `Leg`: `account: string`, `amount: Money` and at most one of `output` (`{ metadata? }`) and `spends` (`{ id, metadata? }`), for [outputs](#outputs). A positive amount is a debit, a negative one a credit. `Output` is on the [page of the entry](ledger-utxo.md).
 - `TransactionFields`: `id` (the caller's), `effective` (`'YYYY-MM-DD'`, the day it counts in the books), and optionally `recorded` (`'YYYY-MM-DDTHH:mm:ss.sssZ'`, when the books learned of it), `key` (the idempotency key), `follows` (`{ kind: 'reverses' | 'captures' | 'voids' | 'expires', id }`), `pending` (`{ expires? }`), `description`, `metadata` (string values), `residuals` and `rates`.
 - `Transaction`: the fields and `legs`.
 - `TransactionJSON`: the fields, `version: 1`, `legs` with their amounts as [`Money`'s JSON](money.md), `residuals` with theirs as `{ amount: 'numerator/denominator', currency }`, and `rates` as [`RateJSON`](convert.md).

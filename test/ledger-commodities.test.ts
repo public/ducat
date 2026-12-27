@@ -202,6 +202,49 @@ describe('the value of what is held', () => {
   });
 });
 
+describe('beside the page', () => {
+  it('prices points like any other code', () => {
+    const own = books();
+    own.post(move('equity:points', 'liabilities:points', money('300', 'PTS'), 'p', '2026-03-05'));
+    const priced = reversed(rateHistory([day('2026-03-05', { PTS: '0.01' })]));
+    const owed = own.balance('liabilities').total('EUR', priced, 'halfExpand', {
+      asOf: '2026-03-05',
+    });
+    expect(String(owed)).toBe('3.00 EUR');
+  });
+
+  it('takes all that was ever posted when effective is left out, at the prices of asOf', () => {
+    const own = books();
+    own.post(
+      exchange({
+        ...acme,
+        amount: money('9.1667', 'ACME'),
+        rate: exchangeRate('ACME', 'EUR', '21.10'),
+        id: 'sell-all',
+        ...on('2026-03-06'),
+      }),
+    );
+    const asOf = { asOf: '2026-03-05' };
+    const wallet = own.balance('assets:broker').total('EUR', prices, 'halfExpand', asOf);
+    expect(String(wallet)).toBe('0.00 EUR');
+    const then = own.balance('assets:broker', { effective: '2026-03-05' });
+    expect(String(then.total('EUR', prices, 'halfExpand', asOf))).toBe('195.71 EUR');
+  });
+
+  it('keeps a prefixed code through JSON, a balance and a price', () => {
+    defineCurrency('XEXA.ACME', 4);
+    const share = money('2', 'XEXA.ACME');
+    const gift = move('assets:broker', 'income:gifts', share, 'gift', '2026-03-05');
+    const read = transactionFromJSON(JSON.stringify(transactionToJSON(gift)));
+    expect(read).toStrictEqual(gift);
+    const own = journal();
+    own.post(read);
+    const priced = reversed(rateHistory([day('2026-03-05', { 'XEXA.ACME': '21.35' })]));
+    const total = own.balance('assets').total('EUR', priced, 'halfExpand', { asOf: '2026-03-05' });
+    expect(String(total)).toBe('42.70 EUR');
+  });
+});
+
 describe('codes', () => {
   it('cannot redefine an ISO code or give one code two exponents', () => {
     expect(() => defineCurrency('ALL', 4)).toThrow(TypeError);

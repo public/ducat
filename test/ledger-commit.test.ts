@@ -346,6 +346,7 @@ describe('checkCommit', () => {
         lastRecorded: at,
         carried: undefined,
         supports: undefined,
+        outputs: undefined,
       },
       {
         get(target, name: string) {
@@ -355,7 +356,7 @@ describe('checkCommit', () => {
       },
     );
     expect(checkCommit(sale, counted)).toBe('duplicate');
-    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1, 1]);
+    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1, 1, 1]);
   });
 });
 
@@ -492,6 +493,7 @@ describe('the books', () => {
       'post',
       'transactions',
       'trialBalance',
+      'unspent',
     ]);
     const { transaction: stored } = books.post(move('a'));
     const before = view(books);

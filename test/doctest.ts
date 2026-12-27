@@ -3,6 +3,7 @@ import { ValiError } from 'valibot';
 import { ZodError } from 'zod';
 import { FetchRatesError } from '../src/fetch.js';
 import { Fixed } from '../src/fixed.js';
+import { LedgerConflictError } from '../src/ledger.js';
 import { CurrencyMismatchError, isMoney } from '../src/money.js';
 import { RateUnavailableError } from '../src/provider.js';
 import { RateExpiredError } from '../src/rate.js';
@@ -59,6 +60,7 @@ export function check(line: number, value: unknown, expected: string): void {
 const ERROR_CLASSES: Record<string, abstract new (...args: never[]) => Error> = {
   CurrencyMismatchError,
   FetchRatesError,
+  LedgerConflictError,
   RateExpiredError,
   RateUnavailableError,
   RoundingError,

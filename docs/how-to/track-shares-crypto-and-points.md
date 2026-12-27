@@ -130,7 +130,7 @@ books.balance('assets:broker').get('ACME'); // → 9.1667 ACME
 books.balance('assets:bank').get('EUR'); // → 524.67 EUR
 ```
 
-What rounding left out is noted, as for [any conversion](keep-books.md#what-rounding-left-out). The transaction also keeps its price, in `rates`. To refuse a sale of more than an account has available, give it `floor: []` in the chart ([floors](../reference/ledger.md#floors)).
+What rounding left out is noted, as for [any conversion](keep-books.md#change-currency). The transaction also keeps its price, in `rates`. To refuse a sale of more than an account has available, give it `floor: []` in the chart ([floors](../reference/ledger.md#floors)).
 
 ## Loyalty points
 
@@ -164,7 +164,8 @@ Prices are quoted from the thing to money (`ACME` in `EUR`), but a table has one
 import { reversed, via } from '@ducatjs/money/convert';
 import { quotedTable, rateHistory } from '@ducatjs/money/convert/history';
 
-const day = (asOf: string, rates: Record<string, string>) =>
+type Rates = Record<string, string | { rate: string; inverted: boolean }>;
+const day = (asOf: string, rates: Rates) =>
   quotedTable({ base: 'EUR', inverted: true, asOf, rates });
 const history = rateHistory([
   day('2026-03-05', { ACME: '21.35', BTC: '60000' }), // Thursday
@@ -176,7 +177,22 @@ history.rate('ACME', 'EUR'); // → undefined
 prices.rate('ACME', 'EUR', { asOf: '2026-03-06' })?.toString(); // → '21.10'
 ```
 
-To value in another currency too, ask through [`via('EUR', history)`](../reference/convert.md#via) instead, and give that currency's rate in the tables. An exchange rate quoted per euro is not inverted: `USD: { rate: '1.10', inverted: false }`.
+A price for your points goes in a table like any other. To value in another currency too, ask through [`via('EUR', history)`](../reference/convert.md#via) instead, and give that currency's rate in the tables. An exchange rate quoted per euro is not inverted:
+
+<!-- doctest: continue -->
+
+```ts
+const fuller = rateHistory([
+  day('2026-03-05', { ACME: '21.35', PTS: '0.01', USD: { rate: '1.10', inverted: false } }),
+]);
+const then = { effective: '2026-03-05' };
+const onThatDay = { asOf: '2026-03-05' };
+
+// 300 points at 0.01 EUR
+books.balance('liabilities', then).total('EUR', reversed(fuller), 'halfExpand', onThatDay); // → 3.00 EUR
+// 9.1667 shares in USD
+books.balance('assets:broker', then).total('USD', via('EUR', fuller), 'halfExpand', onThatDay); // → 215.28 USD
+```
 
 ## Value on a day
 
@@ -204,7 +220,20 @@ value('2026-03-04'); // throws RateUnavailableError
 books.balance('liabilities').total('EUR', prices, 'halfExpand'); // throws RateUnavailableError
 ```
 
-A holding without a price is an error, never left out or counted as zero. **That holds for a balance of zero too**: something you sold out of still needs a price, unless you leave the zero amounts out before you total.
+A holding without a price is an error, never left out or counted as zero. **That holds for a balance of zero too**: something you sold out of still needs a price, unless you leave the zero amounts out before you total:
+
+<!-- doctest: continue -->
+
+```ts
+import { bag } from '@ducatjs/money/convert';
+
+// the rest of the points are redeemed: 0 PTS stays in the balance
+points('redeem-2', 'liabilities:points:ann', 'equity:points', '300', '2026-03-08');
+const owed = books.balance('liabilities');
+owed.total('EUR', prices, 'halfExpand'); // throws RateUnavailableError
+const nonZero = bag(...owed.values().filter((amount) => !amount.isZero()));
+nonZero.total('EUR', prices, 'halfExpand'); // → 0.00 EUR
+```
 
 A history looks back 4 days for a price unless you say otherwise. For things priced seldom, give a longer [`lookback`](../reference/rate-sources.md#ratehistory): how old a price may be is your choice.
 

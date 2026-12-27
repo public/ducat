@@ -212,7 +212,7 @@ describe('the chart', () => {
     const cases: [unknown, unknown][] = [
       [{ bank: {} }, TypeError],
       [{ bank: { type: 'asset', floor: 0 } }, TypeError],
-      [{ bank: Object.create({ outputs: true }, { type: { value: 'asset' } }) }, TypeError],
+      [{ bank: Object.create({ ceiling: true }, { type: { value: 'asset' } }) }, TypeError],
       [{ bank: null }, TypeError],
       [{ bank: 'asset' }, TypeError],
       [{ bank: { type: 1 } }, TypeError],

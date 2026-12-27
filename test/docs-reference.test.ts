@@ -27,6 +27,7 @@ const PAGES: Record<string, string> = {
   './allocate': 'allocate.md',
   './tax': 'tax.md',
   './ledger': 'ledger.md',
+  './ledger/utxo': 'ledger-utxo.md',
   './levies': 'levies.md',
   './math': 'math.md',
   './convert': 'convert.md',

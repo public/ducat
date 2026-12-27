@@ -54,7 +54,7 @@ money('1', 'EUR').add(money('1', 'USD')); // compile error, and throws
 
   Tax and duty rates, tariff schedules, thresholds and product classifications are inputs the caller supplies: they change often, differ by goods and place, and a stale copy gives a wrong amount without an error. ducat does the arithmetic on them exactly: see [the design for taxes and duties](tax-design.md).
 
-- **The ledger is `@ducatjs/money/ledger`, and its outputs will be `/ledger/utxo`** (Alex, 2026-12-26), so double entry doesn't pay for coin selection.
+- **The ledger is `@ducatjs/money/ledger`, and its outputs are `/ledger/utxo`** (Alex, 2026-12-26), so double entry doesn't pay for coin selection.
 - **Version 1 of a transaction's JSON stays readable in later releases** (Alex, 2026-12-26): stored books outlive the code that wrote them, and a stored file is to be a fixture every release reads.
 - **The ledger's journal refuses a transaction recorded earlier than the last one** (Alex, 2026-12-26). Accepting it would alter past reports without a sign, and relaxing the rule is compatible where tightening it is not.
 - **Commodities will be currencies, in the one global list** (Alex, 2026-12-26). A second quantity type would need every rule twice; the price is that a code can mean only one thing in a program.

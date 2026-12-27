@@ -25,6 +25,21 @@ import type { Rate, RateJSON, RateQuote } from './rate.js';
 export interface Leg {
   readonly account: string;
   readonly amount: Money;
+  /** This leg makes an output, which can be spent once, as a whole. Never with `spends`. */
+  readonly output?: { readonly metadata?: Readonly<Record<string, string>> };
+  /** This leg spends the output `id`: it is its negation, with its account and metadata. */
+  readonly spends?: { readonly id: string; readonly metadata?: Readonly<Record<string, string>> };
+}
+
+/** What an output leg made: what a later transaction spends. */
+export interface Output {
+  /** `${transaction.id}:${the leg's index}`. */
+  readonly id: string;
+  readonly account: string;
+  readonly amount: Money;
+  readonly metadata?: Readonly<Record<string, string>>;
+  /** Of the transaction that made it. */
+  readonly effective: string;
 }
 
 /**
@@ -123,7 +138,9 @@ export interface Transaction extends TransactionFields {
 /** The JSON form, version 1, which later releases keep reading. */
 export interface TransactionJSON extends Omit<TransactionFields, 'residuals' | 'rates'> {
   readonly version: 1;
-  readonly legs: readonly { readonly account: string; readonly amount: MoneyJSON }[];
+  readonly legs: readonly (Pick<Leg, 'account' | 'output' | 'spends'> & {
+    readonly amount: MoneyJSON;
+  })[];
   /** `amount.amount` is the exact value in major units as 'numerator/denominator'. */
   readonly residuals?: readonly {
     readonly account: string;
@@ -157,10 +174,13 @@ const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
 const EXCHANGE = [...REVERSAL, 'from', 'to', 'trading', 'account', 'amount', 'rate', 'rounding'];
 const FIELDS = [...REVERSAL, 'follows', 'pending', 'residuals', 'rates'];
 const TRANSACTION = [...FIELDS, 'legs'];
-const LEG = ['account', 'amount'];
+const LEG = ['account', 'amount', 'output', 'spends'];
+const AVAILABLE = ['account', 'amount'];
+const OUTPUT = ['id', 'account', 'amount', 'metadata', 'effective'];
+const STANDING = ['output', 'spentBy', 'lockedBy'];
 const NOTE = ['account', 'on', 'amount'];
 // what a store can list in found.supports
-const FEATURES = ['residuals', 'rates', 'pending', 'floors'] as const;
+const FEATURES = ['residuals', 'rates', 'pending', 'floors', 'outputs'] as const;
 // what `follows` can do, each with what a message calls it
 const KINDS = {
   reverses: 'a reversal',
@@ -214,7 +234,7 @@ function fromObjectPrototype(source: object, name: string): boolean {
  * Refuses a field that isn't `known`, so that a misspelt one, or one from a later ducat, is not
  * dropped without a word. Inherited ones count, since they can be read; `undefined` is absent.
  */
-function fields(value: unknown, what: string, known: readonly string[]): Values {
+export function fields(value: unknown, what: string, known: readonly string[]): Values {
   const source = object(value, what);
   for (const name in source) {
     if (!known.includes(name) && !fromObjectPrototype(source, name) && source[name] !== undefined) {
@@ -224,7 +244,7 @@ function fields(value: unknown, what: string, known: readonly string[]): Values 
   return source;
 }
 
-function string(value: unknown, what: string): string {
+export function string(value: unknown, what: string): string {
   if (typeof value !== 'string') {
     throw new TypeError(`${what} must be a string`);
   }
@@ -235,7 +255,7 @@ function string(value: unknown, what: string): string {
  * A copy of an array, the length and each index read once, so that what is checked is what is kept:
  * an array's iterator, which a subclass or a Proxy can change, is not asked. A hole is `undefined`.
  */
-function list(value: unknown, what: string): unknown[] {
+export function list(value: unknown, what: string): unknown[] {
   if (!Array.isArray(value)) {
     throw new TypeError(`${what} must be an array`);
   }
@@ -254,7 +274,7 @@ function accountName(value: unknown): string {
  * A frozen copy of a Money. Money instances aren't frozen, so JavaScript can change one that a
  * caller still holds; `fromMinor` also checks what it is given.
  */
-function amountCopy(value: unknown): Money {
+export function amountCopy(value: unknown): Money {
   if (!isMoney(value)) {
     throw new TypeError('amount must be Money (from this copy of ducat)');
   }
@@ -262,13 +282,80 @@ function amountCopy(value: unknown): Money {
 }
 
 /** A leg with a good account and a non-zero amount. */
-function leg(account: unknown, amount: unknown): Leg {
+export function leg(account: unknown, amount: unknown): Leg {
   const checked = { account: accountName(account), amount: amountCopy(amount) };
   // fromMinor keeps zero as the number 0
   if (checked.amount.minor === 0) {
     throw new RangeError(`A leg of ${checked.account} is zero`);
   }
   return Object.freeze(checked);
+}
+
+function nonEmpty(value: unknown, what: string): string {
+  const text = string(value, what);
+  if (text === '') {
+    throw new RangeError(`${what} is empty`);
+  }
+  return text;
+}
+
+/** `metadata` as an object to spread: none and `{}` are the same, and are left out. */
+function optionalMetadata(value: unknown): { metadata?: Readonly<Record<string, string>> } {
+  const copy = value === undefined ? undefined : metadataCopy(value);
+  return copy === undefined ? {} : { metadata: copy };
+}
+
+/** `line` with what it makes or spends, frozen copies: one of the two, or neither. */
+export function marked(line: Leg, output: unknown, spends: unknown): Leg {
+  const makes = output !== undefined;
+  if (makes && spends !== undefined) {
+    throw new RangeError(`A leg of ${line.account} is both an output and a spend`);
+  }
+  if (!makes && spends === undefined) {
+    return line;
+  }
+  const name = makes ? 'output' : 'spends';
+  const known = makes ? ['metadata'] : ['id', 'metadata'];
+  const { id, metadata } = fields(plain(makes ? output : spends, name), name, known);
+  const mark = {
+    ...(makes ? {} : { id: nonEmpty(id, 'spends.id') }),
+    ...optionalMetadata(metadata),
+  };
+  return Object.freeze({ ...line, [name]: Object.freeze(mark) });
+}
+
+/** A frozen copy of an output as a caller or a store gives it, each value read once. */
+export function outputCopy(value: unknown): Output {
+  const { id, account, amount, metadata, effective } = fields(value, 'an output', OUTPUT);
+  const line = leg(account, amount);
+  return Object.freeze({
+    id: nonEmpty(id, 'id'),
+    ...line,
+    ...optionalMetadata(metadata),
+    effective: day(effective, 'effective'),
+  });
+}
+
+/** The outputs a checked transaction makes; none for a hold, which makes them when captured. */
+export function outputsMadeBy({ id, effective, pending, legs }: Transaction): Output[] {
+  if (pending !== undefined) {
+    return [];
+  }
+  return legs.flatMap(({ account, amount, output }, index) =>
+    output === undefined
+      ? []
+      : [Object.freeze({ id: `${id}:${index}`, account, amount, ...output, effective })],
+  );
+}
+
+/** The ids that the legs spend. */
+function spentIds(legs: readonly Leg[]): string[] {
+  return legs.flatMap(({ spends }) => (spends ? [spends.id] : []));
+}
+
+/** Whether a leg makes or spends an output. */
+function isMarked({ output, spends }: Leg): boolean {
+  return Boolean(output ?? spends);
 }
 
 /** A frozen copy of an ExactMoney, judged from the values it keeps, each read once. */
@@ -573,12 +660,7 @@ function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates
   if (description !== undefined && string(description, 'description') !== '') {
     result.description = description as string;
   }
-  if (metadata !== undefined) {
-    const copy = metadataCopy(metadata);
-    if (copy !== undefined) {
-      result.metadata = copy;
-    }
-  }
+  Object.assign(result, optionalMetadata(metadata));
   return result;
 }
 
@@ -586,14 +668,22 @@ function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates
  * The rules of a transaction, applied to a transaction-like value from anywhere. It returns a frozen
  * copy that shares nothing with `value`, each field of which was read once.
  */
-function check(value: unknown): Transaction {
+export function check(value: unknown): Transaction {
   const source = fields(value, 'the transaction', TRANSACTION);
   const head = header(source);
   const { legs, residuals, rates } = source;
   const lines = list(legs, 'legs').map((item) => {
-    const { account, amount } = fields(item, 'a leg', LEG);
-    return leg(account, amount);
+    const { account, amount, output, spends } = fields(item, 'a leg', LEG);
+    return marked(leg(account, amount), output, spends);
   });
+  const spent = spentIds(lines);
+  const seen = new Set<string>();
+  for (const id of spent) {
+    if (seen.has(id)) {
+      throw new RangeError(`Two legs spend the output ${JSON.stringify(id)}`);
+    }
+    seen.add(id);
+  }
   const notes = residuals === undefined ? [] : list(residuals, 'residuals').map(noteCopy);
   const used = rates === undefined ? [] : list(rates, 'rates').map((item) => rateCopy(item, 0));
   if (used.length > 0 && head.follows?.kind === 'reverses') {
@@ -648,6 +738,17 @@ export function transaction(legs: readonly Leg[], about: TransactionFields): Tra
   return check({ ...given, residuals, rates, legs });
 }
 
+/** The legs that undo those of `entry`: negated, what it made now spent and what it spent made. */
+function undone({ id, legs }: Transaction): Leg[] {
+  return legs.map(({ account, amount, output, spends }, index) => {
+    const line = { account, amount: negate(amount) };
+    if (output !== undefined) {
+      return { ...line, spends: { id: `${id}:${index}`, ...output } };
+    }
+    return spends === undefined ? line : { ...line, output: optionalMetadata(spends.metadata) };
+  });
+}
+
 /**
  * The transaction that undoes `entry`: its legs and residuals negated, in order, with `follows`
  * naming its id.
@@ -675,7 +776,7 @@ export function reversal(
     follows: { kind: 'reverses', id: target.id },
     description,
     metadata,
-    legs: target.legs.map(({ account, amount }) => ({ account, amount: negate(amount) })),
+    legs: undone(target),
     residuals: target.residuals?.map(({ account, on, amount }) => ({
       account,
       on,
@@ -773,6 +874,12 @@ export function exchange(about: ExchangeFields): Transaction {
   });
 }
 
+/** A checked leg as JSON, its marks copied, since they are frozen. */
+function legJSON({ account, amount, ...marks }: Leg): TransactionJSON['legs'][number] {
+  const copies = JSON.parse(JSON.stringify(marks)) as Pick<Leg, 'output' | 'spends'>;
+  return { account, amount: amount.toJSON(), ...copies };
+}
+
 /** The JSON form of a transaction, which is checked first. */
 export function transactionToJSON(entry: Transaction): TransactionJSON {
   const { legs, residuals, rates, follows, pending, metadata, ...rest } = check(entry);
@@ -782,7 +889,7 @@ export function transactionToJSON(entry: Transaction): TransactionJSON {
     ...(follows === undefined ? {} : { follows: { ...follows } }),
     ...(pending === undefined ? {} : { pending: { ...pending } }),
     ...(metadata === undefined ? {} : { metadata: { ...metadata } }),
-    legs: legs.map(({ account, amount }) => ({ account, amount: amount.toJSON() })),
+    legs: legs.map(legJSON),
     ...(residuals === undefined
       ? {}
       : {
@@ -844,8 +951,8 @@ export function transactionFromJSON(json: unknown): Transaction {
     description,
     metadata,
     legs: list(legs, 'legs').map((item) => {
-      const { account, amount } = fields(item, 'a leg', LEG);
-      return { account, amount: readAmount(amount) };
+      const { account, amount, output, spends } = fields(item, 'a leg', LEG);
+      return { account, amount: readAmount(amount), output, spends };
     }),
     residuals:
       residuals === undefined
@@ -906,6 +1013,11 @@ export interface Journal {
    * `at`, as the books stood.
    */
   holds(at?: Bounds): readonly Transaction[];
+  /**
+   * The outputs of `account` and everything under it that are neither spent nor locked by a hold,
+   * in the order stored.
+   */
+  unspent(account: string, currency?: string): readonly Output[];
   /** By effective key: `key`, or the id of a transaction without one. */
   get(key: string): Transaction | undefined;
   byId(id: string): Transaction | undefined;
@@ -932,7 +1044,15 @@ export interface LedgerStore {
 /** Thrown when a journal or `checkCommit` refuses a transaction because of what is stored. */
 export class LedgerConflictError extends Error {
   override name = 'LedgerConflictError';
-  readonly reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried' | 'floor';
+  readonly reason:
+    | 'id'
+    | 'key'
+    | 'recorded'
+    | 'account'
+    | 'follows'
+    | 'output'
+    | 'carried'
+    | 'floor';
   constructor(reason: LedgerConflictError['reason'], message: string) {
     super(message);
     this.reason = reason;
@@ -948,7 +1068,7 @@ const DEFAULT_CHART: readonly (readonly [string, AccountType])[] = [
 ];
 const ACCOUNT_TYPES: readonly string[] = DEFAULT_CHART.map(([, type]) => type);
 
-/** What a chart gives the accounts under a prefix; at least one of the two. */
+/** What a chart gives the accounts under a prefix; at least one of the three. */
 export interface ChartEntry {
   readonly type?: AccountType;
   /**
@@ -956,6 +1076,8 @@ export interface ChartEntry {
    * floored at zero. A negative figure allows an overdraft.
    */
   readonly floor?: readonly Money[];
+  /** Whether these accounts hold outputs: they take output and spend legs, and no others. */
+  readonly outputs?: boolean;
 }
 
 type Floor = ReadonlyMap<string, Money>;
@@ -964,30 +1086,36 @@ type Floor = ReadonlyMap<string, Money>;
  * The chart as a tree of segments, so that looking an account up takes time in proportion to its
  * name: cutting and hashing each of its prefixes would be quadratic in the segments.
  */
-interface ChartNode {
-  readonly has: { type?: AccountType; floor?: Floor };
-  readonly under: Map<string, ChartNode>;
+interface Tree<T> {
+  readonly has: T;
+  readonly under: Map<string, Tree<T>>;
 }
+
+type ChartNode = Tree<{ type?: AccountType; floor?: Floor; outputs?: boolean }>;
 
 interface Chart {
   readonly root: ChartNode;
   /** Whether any entry has a floor. */
   readonly floored: boolean;
+  /** Whether any entry has `outputs: true`. */
+  readonly holding: boolean;
 }
 
 /** The node of the prefix `name`, made if it isn't there. */
-function nodeOf(root: ChartNode, name: string): ChartNode {
+function nodeOf<T>(root: Tree<T>, name: string, empty: () => T): Tree<T> {
   let node = root;
   for (const segment of name.split(':')) {
     let next = node.under.get(segment);
     if (next === undefined) {
-      next = { has: {}, under: new Map() };
+      next = { has: empty(), under: new Map() };
       node.under.set(segment, next);
     }
     node = next;
   }
   return node;
 }
+
+const nothingSet = (): ChartNode['has'] => ({});
 
 /** A frozen copy of a floor, one amount for a currency. */
 function floorCopy(value: unknown, what: string): Floor {
@@ -1003,8 +1131,9 @@ function floorCopy(value: unknown, what: string): Floor {
 function chartTree(chart: unknown): Chart {
   const root: ChartNode = { has: {}, under: new Map() };
   let floored = false;
+  let holding = false;
   for (const [name, type] of DEFAULT_CHART) {
-    nodeOf(root, name).has.type = type;
+    nodeOf(root, name, nothingSet).has.type = type;
   }
   const source = chart === undefined ? {} : plain(chart, 'chart');
   for (const name of Object.keys(source)) {
@@ -1014,11 +1143,11 @@ function chartTree(chart: unknown): Chart {
     }
     accountName(name);
     const what = `chart entry ${JSON.stringify(name)}`;
-    const { type, floor } = fields(entry, what, ['type', 'floor']);
-    if (type === undefined && floor === undefined) {
-      throw new TypeError(`${what} needs a type or a floor`);
+    const { type, floor, outputs } = fields(entry, what, ['type', 'floor', 'outputs']);
+    if (type === undefined && floor === undefined && outputs === undefined) {
+      throw new TypeError(`${what} needs a type, a floor or outputs`);
     }
-    const node = nodeOf(root, name);
+    const node = nodeOf(root, name, nothingSet);
     if (type !== undefined) {
       const given = string(type, `the type of ${what}`);
       if (!ACCOUNT_TYPES.includes(given)) {
@@ -1030,8 +1159,15 @@ function chartTree(chart: unknown): Chart {
       node.has.floor = floorCopy(floor, `the floor of ${what}`);
       floored = true;
     }
+    if (outputs !== undefined) {
+      if (typeof outputs !== 'boolean') {
+        throw new TypeError(`outputs of ${what} must be a boolean`);
+      }
+      node.has.outputs = outputs;
+      holding ||= outputs;
+    }
   }
-  return { root, floored };
+  return { root, floored, holding };
 }
 
 /** For each property, what the longest prefix of whole segments that has it gives. */
@@ -1110,11 +1246,40 @@ function keyOf({ key, id }: Transaction): string {
   return key ?? id;
 }
 
+/** Whether two copies of metadata have the same pairs. */
+function sameMetadata(
+  before: Readonly<Record<string, string>> = {},
+  after: Readonly<Record<string, string>> = {},
+): boolean {
+  const names = Object.keys(before);
+  return (
+    names.length === Object.keys(after).length &&
+    names.every((name) => Object.hasOwn(after, name) && after[name] === before[name])
+  );
+}
+
+/** Whether two checked legs agree: account, value and what they make or spend. */
+function sameLeg(stored: Leg, given: Leg): boolean {
+  return (
+    stored.account === given.account &&
+    equals(stored.amount, given.amount) &&
+    !stored.output === !given.output &&
+    stored.spends?.id === given.spends?.id &&
+    sameMetadata(
+      (stored.output ?? stored.spends)?.metadata,
+      (given.output ?? given.spends)?.metadata,
+    )
+  );
+}
+
+function sameLegs(stored: readonly Leg[], given: readonly Leg[]): boolean {
+  return (
+    stored.length === given.length && stored.every((line, index) => sameLeg(line, given[index]!))
+  );
+}
+
 /** Whether two checked transactions agree in all but id, `key` and `recorded`. */
 function sameContent(stored: Transaction, given: Transaction): boolean {
-  const before = stored.metadata ?? {};
-  const after = given.metadata ?? {};
-  const names = Object.keys(before);
   return (
     stored.effective === given.effective &&
     stored.follows?.id === given.follows?.id &&
@@ -1122,13 +1287,8 @@ function sameContent(stored: Transaction, given: Transaction): boolean {
     (stored.pending === undefined) === (given.pending === undefined) &&
     stored.pending?.expires === given.pending?.expires &&
     stored.description === given.description &&
-    names.length === Object.keys(after).length &&
-    names.every((name) => Object.hasOwn(after, name) && after[name] === before[name]) &&
-    stored.legs.length === given.legs.length &&
-    stored.legs.every((line, index) => {
-      const other = given.legs[index]!;
-      return line.account === other.account && equals(line.amount, other.amount);
-    }) &&
+    sameMetadata(stored.metadata, given.metadata) &&
+    sameLegs(stored.legs, given.legs) &&
     sameNotes(stored.residuals, given.residuals, (amount) => amount) &&
     // both are copies of rateCopy, with their fields in one order: as text, trails and all
     JSON.stringify(stored.rates) === JSON.stringify(given.rates)
@@ -1186,13 +1346,7 @@ function within(capture: Transaction, hold: Transaction): boolean {
 function objection(given: Transaction, target: Transaction, named: string): string | undefined {
   const { kind } = given.follows!;
   if (kind === 'reverses') {
-    const reversed =
-      given.legs.length === target.legs.length &&
-      given.legs.every((line, index) => {
-        const other = target.legs[index]!;
-        return line.account === other.account && equals(line.amount, negate(other.amount));
-      });
-    if (!reversed) {
+    if (!sameLegs(undone(target), given.legs)) {
       return `The legs are not those of ${named} reversed`;
     }
     return sameNotes(target.residuals, given.residuals, (amount) => amount.negate())
@@ -1201,6 +1355,9 @@ function objection(given: Transaction, target: Transaction, named: string): stri
   }
   const { expires } = target.pending!;
   const late = expires !== undefined && given.recorded! >= expires;
+  if (kind === 'captures' && target.legs.some(isMarked) && !sameLegs(target.legs, given.legs)) {
+    return `A capture of ${named}, which has outputs or spends, has exactly its legs`;
+  }
   if (kind === 'captures' && !within(given, target)) {
     return `The capture takes more than ${named} holds`;
   }
@@ -1234,9 +1391,49 @@ function checkFollows(given: Transaction, { target, targetFollowedBy }: Found): 
   }
 }
 
+/** An output as a journal or a store has it. */
+interface Standing {
+  readonly output: Output;
+  /** The id of the transaction that spent it. */
+  spentBy?: string | undefined;
+  /** The id of the hold that locks it. */
+  lockedBy?: string | undefined;
+}
+
+/** Why `line` of `given` can't spend what stands under the id it names. */
+function unspendable(given: Transaction, line: Leg, found: Standing | undefined) {
+  if (found === undefined) {
+    return 'not stored';
+  }
+  const { output, spentBy, lockedBy } = found;
+  if (spentBy !== undefined) {
+    return `spent by ${JSON.stringify(spentBy)}`;
+  }
+  // a capture spends what its own hold locks
+  if (
+    lockedBy !== undefined &&
+    !(given.follows?.kind === 'captures' && given.follows.id === lockedBy)
+  ) {
+    return `locked by the hold ${JSON.stringify(lockedBy)}`;
+  }
+  if (line.account !== output.account) {
+    return `of ${output.account}, not of ${line.account}`;
+  }
+  if (!equals(line.amount, negate(output.amount))) {
+    return `${output.amount}, which a spend takes whole and not as ${line.amount}`;
+  }
+  if (!sameMetadata(output.metadata, line.spends!.metadata)) {
+    return 'of other metadata than the leg has';
+  }
+  return given.effective < output.effective
+    ? `effective ${output.effective}, after the transaction`
+    : undefined;
+}
+
 /**
  * What a commit of the checked `given` does: the rules `journal()` and `checkCommit` share.
- * `carried` says what is stored for the pair and currency of an expectation, and `standing` what is
+ * `spendable` says what stands under an output id, `carried` what is stored for the pair and
+ * currency of an expectation, and `standing` what is
  * available in a share's account, in its normal sign; without it, as in a replay, no floor is asked.
  */
 function decide(
@@ -1244,6 +1441,7 @@ function decide(
   given: Transaction,
   found: Found,
   expected: readonly Carried[],
+  spendable: (id: string) => Standing | undefined,
   carried: (of: Carried) => ExactMoney,
   standing: ((key: string, of: Share) => Sum) | undefined,
 ): 'write' | 'duplicate' {
@@ -1277,8 +1475,35 @@ function decide(
       throw new LedgerConflictError('account', `No prefix of the chart types ${account}`);
     }
   }
+  for (const line of given.legs) {
+    const { type, outputs = false } = lookUp(chart, line.account);
+    if (outputs !== isMarked(line)) {
+      const why = outputs ? 'takes only outputs and spends' : 'is no account of outputs';
+      throw new LedgerConflictError('account', `${line.account} ${why}`);
+    }
+    if (line.output && lowers(type!, line)) {
+      const why = `An output of ${line.account} has the sign of its ${type} account`;
+      throw new LedgerConflictError('account', why);
+    }
+  }
+  const noted = (given.residuals ?? [])
+    .flatMap(({ on, account }) => [on, account])
+    .find((name) => lookUp(chart, name).outputs);
+  if (noted !== undefined) {
+    const why = `A residual can't be on or to ${noted}, an account of outputs`;
+    throw new LedgerConflictError('account', why);
+  }
   if (given.follows !== undefined) {
     checkFollows(given, found);
+  }
+  for (const line of given.legs) {
+    if (line.spends) {
+      const why = unspendable(given, line, spendable(line.spends.id));
+      if (why !== undefined) {
+        const named = JSON.stringify(line.spends.id);
+        throw new LedgerConflictError('output', `Can't spend output ${named}: it is ${why}`);
+      }
+    }
   }
   for (const one of expected) {
     const stored = carried(one);
@@ -1319,6 +1544,7 @@ function foundCopy(
 ): Found & {
   readonly carried: ReadonlyMap<string, ExactMoney>;
   readonly available: ReadonlyMap<string, Sum>;
+  readonly outputs: ReadonlyMap<string, Standing>;
 } {
   const source = fields(value, 'found', [
     'byKey',
@@ -1329,9 +1555,10 @@ function foundCopy(
     'carried',
     'supports',
     'available',
+    'outputs',
   ]);
   const { byKey, byId, target, targetFollowedBy, lastRecorded, carried, supports } = source;
-  const { available } = source;
+  const { available, outputs } = source;
   const features =
     supports === undefined
       ? []
@@ -1357,6 +1584,7 @@ function foundCopy(
       ]),
     ),
     available: new Map<string, Sum>(),
+    outputs: new Map<string, Standing>(),
   };
   const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
     (entry) => entry !== undefined,
@@ -1370,6 +1598,7 @@ function foundCopy(
         pending !== undefined || (follows !== undefined && follows.kind !== 'reverses'),
     ),
     floors: chart.floored,
+    outputs: chart.holding || entries.some((entry) => entry.legs.some(isMarked)),
   };
   // a store that does not list a feature would drop what it names, or check no expectation
   for (const feature of FEATURES) {
@@ -1387,7 +1616,7 @@ function foundCopy(
     given.legs.map(({ account, amount }) => JSON.stringify([account, amount.currency])),
   );
   for (const item of available === undefined ? [] : list(available, 'found.available')) {
-    const { account, amount } = fields(item, 'an entry of found.available', LEG);
+    const { account, amount } = fields(item, 'an entry of found.available', AVAILABLE);
     const name = accountName(account);
     const stands = amountCopy(amount);
     const key = JSON.stringify([name, stands.currency]);
@@ -1400,6 +1629,21 @@ function foundCopy(
     if (!found.available.has(key)) {
       refuse(`available lacks ${account} in ${currency}`);
     }
+  }
+  // one for each output spent at most, and only for those
+  const spent = new Set(spentIds(given.legs));
+  for (const item of outputs === undefined ? [] : list(outputs, 'found.outputs')) {
+    const { output, spentBy, lockedBy } = fields(item, 'found.outputs', STANDING);
+    const stands: Standing = {
+      output: outputCopy(output),
+      spentBy: spentBy === undefined ? undefined : nonEmpty(spentBy, 'spentBy'),
+      lockedBy: lockedBy === undefined ? undefined : nonEmpty(lockedBy, 'lockedBy'),
+    };
+    const { id } = stands.output;
+    if (!spent.delete(id)) {
+      refuse(`outputs has ${id} twice, or for no spend`);
+    }
+    found.outputs.set(id, stands);
   }
   const named = given.follows?.id;
   if (found.byKey !== undefined && keyOf(found.byKey) !== keyOf(given)) {
@@ -1463,8 +1707,10 @@ function foundCopy(
  * A store that keeps residuals says so with `supports: ['residuals']`, loads into `carried` what is
  * stored for each pair and currency of `expect`, and passes `expect` on. One that keeps the rates
  * lists 'rates', and one that keeps `pending` and lets one transaction follow a hold lists
- * 'pending'. For a chart with floors it lists 'floors' and loads into `available` what stands, by
- * exact account name, in each account and currency whose available `entry` lowers.
+ * 'pending'. One that keeps a table of outputs lists 'outputs' and loads into `outputs` each one
+ * that `entry` spends and that is stored. For a chart with floors it lists 'floors' and loads into
+ * `available` what stands, by exact account name, in each account and currency whose available
+ * `entry` lowers.
  */
 export function checkCommit(
   entry: Transaction,
@@ -1475,7 +1721,17 @@ export function checkCommit(
     readonly targetFollowedBy?: Transaction | undefined;
     readonly lastRecorded?: string | undefined;
     readonly carried?: readonly Carried[] | undefined;
-    readonly supports?: readonly ('residuals' | 'rates' | 'pending' | 'floors')[] | undefined;
+    readonly supports?:
+      | readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs')[]
+      | undefined;
+    /** What stands before `entry`, for the outputs it spends that are stored. */
+    readonly outputs?:
+      | readonly {
+          readonly output: Output;
+          readonly spentBy?: string | undefined;
+          readonly lockedBy?: string | undefined;
+        }[]
+      | undefined;
     /** By exact account name, in its normal sign, as it stands before `entry`. */
     readonly available?:
       | readonly { readonly account: string; readonly amount: Money }[]
@@ -1493,6 +1749,7 @@ export function checkCommit(
     given,
     held,
     expected,
+    (id) => held.outputs.get(id),
     (one) => held.carried.get(pairKey(one))!,
     (key) => held.available.get(key)!,
   );
@@ -1536,6 +1793,59 @@ function carriedSum(sums: Sums, one: Carried): ExactMoney {
   return terms[0] ?? new ExactMoney(currency, 0, 1);
 }
 
+/** A stored output, with its place in the order stored. */
+interface Held extends Standing {
+  readonly place: number;
+}
+
+/** The unspent outputs by the segments of their account, with no empty branch. */
+type Holdings = Tree<Map<string, Held>>;
+
+function shelve(root: Holdings, held: Held): void {
+  nodeOf(root, held.output.account, () => new Map()).has.set(held.output.id, held);
+}
+
+/** Takes an output out, and the branches it leaves empty, so that no walk meets them. */
+function unshelve(root: Holdings, { output }: Held): void {
+  const path: [Holdings, string][] = [];
+  let node = root;
+  for (const segment of output.account.split(':')) {
+    const next = node.under.get(segment);
+    if (next === undefined) {
+      return;
+    }
+    path.push([node, segment]);
+    node = next;
+  }
+  node.has.delete(output.id);
+  for (let at = path.length - 1; at >= 0 && node.has.size + node.under.size === 0; at--) {
+    const [parent, segment] = path[at]!;
+    parent.under.delete(segment);
+    node = parent;
+  }
+}
+
+/** What is unspent in `account` and under it, in the order stored; a loop, for a long name. */
+function unspentUnder(root: Holdings, account: string, currency: string | undefined): Output[] {
+  let top: Holdings | undefined = root;
+  for (const segment of account.split(':')) {
+    top = top?.under.get(segment);
+  }
+  const found: Held[] = [];
+  const next = top === undefined ? [] : [top];
+  for (let node = next.pop(); node !== undefined; node = next.pop()) {
+    for (const held of node.has.values()) {
+      if (currency === undefined || held.output.amount.currency === currency) {
+        found.push(held);
+      }
+    }
+    for (const child of node.under.values()) {
+      next.push(child);
+    }
+  }
+  return found.sort((left, right) => left.place - right.place).map((held) => held.output);
+}
+
 /**
  * A journal of `history`, stored as `post` stores it, typed by `chart` over the default prefixes
  * assets, liabilities, equity, income and expenses.
@@ -1557,6 +1867,28 @@ export function journal(options?: {
   const open = new Map<string, Transaction>();
   // what is available in each account with a floor, in its normal sign, kept as entries are stored
   const standing = new Map<string, Sum>();
+  // every output stored, by id, and the unspent and unlocked ones by account
+  const outputs = new Map<string, Held>();
+  const free: Holdings = { has: new Map(), under: new Map() };
+
+  /** Lifts the locks of a resolved hold, locks or spends what `entry` spends, adds what it makes. */
+  function move(entry: Transaction, resolved: Transaction | undefined): void {
+    for (const id of resolved === undefined ? [] : spentIds(resolved.legs)) {
+      const held = outputs.get(id)!;
+      held.lockedBy = undefined;
+      shelve(free, held);
+    }
+    for (const id of spentIds(entry.legs)) {
+      const held = outputs.get(id)!;
+      held[entry.pending === undefined ? 'spentBy' : 'lockedBy'] = entry.id;
+      unshelve(free, held);
+    }
+    for (const output of outputsMadeBy(entry)) {
+      const held = { output, place: outputs.size };
+      outputs.set(output.id, held);
+      shelve(free, held);
+    }
+  }
 
   /** Adds what `entry` adds to `standing`, or takes it off. */
   function count(entry: Transaction, times: 1n | -1n): void {
@@ -1587,6 +1919,7 @@ export function journal(options?: {
       given,
       found,
       expected,
+      (id) => outputs.get(id),
       (one) => carriedSum(carriedSums, one),
       replay ? undefined : (key) => standing.get(key) ?? NOTHING,
     );
@@ -1600,12 +1933,15 @@ export function journal(options?: {
       followers.set(named, given);
     }
     count(given, 1n);
+    let resolved: Transaction | undefined;
     if (given.pending !== undefined) {
       open.set(given.id, given);
     } else if (named !== undefined && given.follows!.kind !== 'reverses') {
       count(found.target!, -1n);
       open.delete(named);
+      resolved = found.target;
     }
+    move(given, resolved);
     for (const note of given.residuals ?? []) {
       addNote(carriedSums, note);
     }
@@ -1707,6 +2043,14 @@ export function journal(options?: {
     return carriedSum(carriedSums, { account, on, amount: new ExactMoney(code, 0, 1) });
   }
 
+  function unspent(account: string, currency?: string): readonly Output[] {
+    typed(account);
+    if (currency !== undefined) {
+      currencyExponent(string(currency, 'currency'));
+    }
+    return Object.freeze(unspentUnder(free, account, currency));
+  }
+
   function trialBalance(at?: Bounds): TrialBalance {
     const accounts = new Map<string, Money[]>();
     for (const { account, amount } of legsAt(at)) {
@@ -1746,6 +2090,7 @@ export function journal(options?: {
     post: (entry, expect) => store(entry, expect, false),
     available,
     holds,
+    unspent,
     get: (key) => keys.get(string(key, 'key')),
     byId: (id) => ids.get(string(id, 'id')),
     transactions: () => Object.freeze([...stored]),

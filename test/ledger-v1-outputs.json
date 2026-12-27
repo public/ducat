@@ -1,0 +1,169 @@
+[
+  {
+    "version": 1,
+    "id": "sale:1",
+    "effective": "2026-03-01",
+    "recorded": "2026-03-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:bank",
+        "amount": {
+          "amount": "70.00",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "-50.00",
+          "currency": "EUR"
+        },
+        "output": {
+          "metadata": {
+            "expires": "2027-12-31"
+          }
+        }
+      },
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "EUR"
+        },
+        "output": {}
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "order-1",
+    "effective": "2026-03-02",
+    "recorded": "2026-03-02T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "50.00",
+          "currency": "EUR"
+        },
+        "spends": {
+          "id": "sale:1:1",
+          "metadata": {
+            "expires": "2027-12-31"
+          }
+        }
+      },
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "EUR"
+        },
+        "output": {}
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "-30.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "auth-1",
+    "effective": "2026-03-02",
+    "recorded": "2026-03-02T09:00:00.000Z",
+    "pending": {},
+    "legs": [
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "20.00",
+          "currency": "EUR"
+        },
+        "spends": {
+          "id": "sale:1:2"
+        }
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "cap-1",
+    "effective": "2026-03-03",
+    "recorded": "2026-03-03T09:00:00.000Z",
+    "follows": {
+      "kind": "captures",
+      "id": "auth-1"
+    },
+    "legs": [
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "20.00",
+          "currency": "EUR"
+        },
+        "spends": {
+          "id": "sale:1:2"
+        }
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "-20.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "rev-1",
+    "effective": "2026-03-04",
+    "recorded": "2026-03-04T09:00:00.000Z",
+    "follows": {
+      "kind": "reverses",
+      "id": "order-1"
+    },
+    "legs": [
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "-50.00",
+          "currency": "EUR"
+        },
+        "output": {
+          "metadata": {
+            "expires": "2027-12-31"
+          }
+        }
+      },
+      {
+        "account": "liabilities:vouchers:ann",
+        "amount": {
+          "amount": "20.00",
+          "currency": "EUR"
+        },
+        "spends": {
+          "id": "order-1:1"
+        }
+      },
+      {
+        "account": "income:sales",
+        "amount": {
+          "amount": "30.00",
+          "currency": "EUR"
+        }
+      }
+    ]
+  }
+]

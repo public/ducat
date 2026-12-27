@@ -61,6 +61,9 @@
       "ledger": [
         "./dist/entries/ledger.d.ts"
       ],
+      "ledger/utxo": [
+        "./dist/entries/utxo.d.ts"
+      ],
       "levies": [
         "./dist/entries/levies.d.ts"
       ],
@@ -263,6 +266,10 @@
     "./ledger": {
       "types": "./dist/entries/ledger.d.ts",
       "default": "./dist/entries/ledger.js"
+    },
+    "./ledger/utxo": {
+      "types": "./dist/entries/utxo.d.ts",
+      "default": "./dist/entries/utxo.js"
     },
     "./levies": {
       "types": "./dist/entries/levies.d.ts",

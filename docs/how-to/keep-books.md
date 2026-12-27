@@ -139,7 +139,7 @@ Shares, crypto and points change hands the same way: [how to track them](track-s
 
 ## Authorise now, capture later
 
-A hold reserves money that hasn't moved: a card authorisation, a deposit for a booking, an order not yet shipped. It is a transaction marked `pending`, which is stored and not posted: it lowers what is [`available`](../reference/ledger.md#holds) and leaves every balance as it was. Later you capture it, all or part, or void it. The names and figures here are illustrations.
+A hold reserves money that hasn't moved: a card authorisation, a deposit for a booking, an order not yet shipped. It is a transaction marked `pending`, which is stored and not posted: it lowers what is [`available`](../reference/ledger.md#holds) and leaves every balance as it was. Later you capture it, all or part (a hold of [outputs](#vouchers-and-wallets) only whole), or void it. The names and figures here are illustrations.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -205,6 +205,89 @@ refused('c', '20'); // → 'stored'
 ```
 
 A floor holds for the account a leg names, not for what is under it, and captures and reversals are not asked: see [the rules](../reference/ledger.md#floors).
+
+## Vouchers and wallets
+
+A voucher, a gift card or a wallet's coin is spent once, as a whole, and what is left over is a new one. Say so in the chart with `outputs: true`: the accounts there take only [outputs and spends](../reference/ledger.md#outputs), and [`@ducatjs/money/ledger/utxo`](../reference/ledger-utxo.md) builds them. The names and figures are made up, and nothing here says what a voucher is in your law or your accounts.
+
+```ts
+import { money } from '@ducatjs/money';
+import { credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+import { output, select, spend } from '@ducatjs/money/ledger/utxo';
+
+const books = journal({ chart: { 'liabilities:vouchers': { outputs: true } } });
+const eur = (n: string) => money(n, 'EUR');
+const at = (day: string) => ({ effective: day, recorded: `${day}T12:00:00.000Z` });
+const ann = 'liabilities:vouchers:ann';
+
+// Ann buys two vouchers; what the shop owes is a credit output
+books.post(
+  transaction(
+    [
+      debit('assets:bank', eur('70')),
+      output(credit(ann, eur('50')), { expires: '2027-12-31' }),
+      output(credit(ann, eur('20')), { expires: '2026-02-28' }),
+    ],
+    { id: 'sale-1', ...at('2026-03-01') },
+  ),
+);
+
+// ducat reads no clock and refuses nothing for an expiry: filter before you choose
+const usable = (day: string) =>
+  books.unspent(ann).filter((o) => (o.metadata?.['expires'] ?? day) >= day);
+usable('2026-03-02').map((o) => `${o.id} ${o.amount}`); // → ['sale-1:1 -50.00 EUR']
+
+// 30 EUR of goods: the 50 is spent, 20 comes back as a new voucher
+const chosen = select(usable('2026-03-02'), eur('30'), 'inOrder')!;
+chosen.change; // → 20.00 EUR
+// an exact payment has a change of zero, and a leg can't be zero: then there is none
+const back = chosen.change.isZero()
+  ? []
+  : [output(credit(ann, chosen.change), { expires: '2027-12-31' })];
+const order = spend(chosen.inputs, [...back, credit('income:sales', eur('30'))], {
+  id: 'order-1',
+  ...at('2026-03-02'),
+});
+books.post(order);
+books.balance(ann).get('EUR'); // → 40.00 EUR
+```
+
+A voucher can't be spent twice, and a [hold](#authorise-now-capture-later) keeps one from being spent while an order is open:
+
+<!-- doctest: continue -->
+
+```ts
+const again = spend(chosen.inputs, [credit('income:sales', eur('50'))], {
+  id: 'again',
+  ...at('2026-03-03'),
+});
+books.post(again); // throws LedgerConflictError
+
+const reserved = spend(usable('2026-03-03'), [credit('income:sales', eur('20'))], {
+  id: 'auth-1',
+  ...at('2026-03-03'),
+  pending: {},
+});
+books.post(reserved);
+books.unspent(ann).map((o) => o.id); // → ['sale-1:2']
+books.post(
+  transaction([], { id: 'void-1', ...at('2026-03-03'), follows: { kind: 'voids', id: 'auth-1' } }),
+);
+books.unspent(ann).map((o) => o.id); // → ['sale-1:2', 'order-1:1']
+```
+
+**Consolidating** is spending many outputs to one, the expired one too if you still honour it. A fee would be one more leg.
+
+<!-- doctest: continue -->
+
+```ts
+books.post(
+  spend(books.unspent(ann), [output(credit(ann, eur('40')))], { id: 'merge', ...at('2026-03-04') }),
+);
+books.unspent(ann).map((o) => `${o.id} ${o.amount}`); // → ['merge:2 -40.00 EUR']
+```
+
+For a set of outputs that needs no change, ask [`selectExact`](../reference/ledger-utxo.md#selectexact); to show where one came from, [`provenance`](../reference/ledger-utxo.md#provenance). A [reversal](../reference/ledger.md#outputs) restores a spent voucher under a new id.
 
 ## Before you rely on it
 

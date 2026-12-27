@@ -1214,6 +1214,8 @@
         "ledger.checkCommit",
         "ledger.settle",
         "ledger.exchange",
+        "ledger.select",
+        "ledger.selectExact",
         "levies.levyRule",
         "levies.assess"
       ]
@@ -3925,6 +3927,48 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.exchange"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.select"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.select"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.selectExact"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.selectExact"
                 }
               }
             }
@@ -8683,6 +8727,9 @@
                   "items": {
                     "type": "object"
                   }
+                },
+                "outputs": {
+                  "type": "boolean"
                 }
               }
             }
@@ -8706,6 +8753,7 @@
                 "recorded",
                 "account",
                 "follows",
+                "output",
                 "carried",
                 "floor"
               ]
@@ -8744,9 +8792,37 @@
                 },
                 "holds": {
                   "type": "array"
+                },
+                "unspent": {
+                  "type": "array"
                 }
               }
             }
+          },
+          "unspentQueries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["account"],
+              "additionalProperties": false,
+              "properties": {
+                "account": {
+                  "type": "string"
+                },
+                "currency": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "provenanceQueries": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "provenance": {
+            "type": "array"
           },
           "carriedQueries": {
             "type": "array",
@@ -9053,7 +9129,8 @@
               "lastRecorded": {},
               "carried": {},
               "supports": {},
-              "available": {}
+              "available": {},
+              "outputs": {}
             }
           },
           "result": {
@@ -9067,9 +9144,46 @@
               "recorded",
               "account",
               "follows",
+              "output",
               "carried",
               "floor"
             ]
+          }
+        }
+      },
+      "ledger.select": {
+        "type": "object",
+        "required": ["description", "unspent", "target", "strategy", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "unspent": {},
+          "target": {
+            "type": "object"
+          },
+          "strategy": {},
+          "result": {
+            "type": ["object", "null"]
+          }
+        }
+      },
+      "ledger.selectExact": {
+        "type": "object",
+        "required": ["description", "unspent", "target", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "unspent": {},
+          "target": {
+            "type": "object"
+          },
+          "limit": {},
+          "result": {
+            "type": "object"
           }
         }
       },
@@ -9558,6 +9672,9 @@
               "account": {
                 "type": "string"
               },
+              "output": {},
+              "spends": {},
+              "book": {},
               "amount": {
                 "type": "object",
                 "required": ["amount", "currency"],
