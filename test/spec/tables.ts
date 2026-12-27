@@ -30,6 +30,7 @@ import {
   transactionFromJSON,
   type Journal,
   settle,
+  exchange,
   transactionToJSON,
   type Carried,
   type Expectations,
@@ -1331,7 +1332,7 @@ function checkCommitRow(row: Row): string[] {
         ...found,
         ...(lastRecorded === undefined ? {} : { lastRecorded: lastRecorded as string }),
         ...(carried === undefined ? {} : { carried: ledgerEntries(carried) as Carried[] }),
-        ...(supports === undefined ? {} : { supports: supports as 'residuals'[] }),
+        ...(supports === undefined ? {} : { supports: supports as ('residuals' | 'rates')[] }),
       },
       row['chart'] as Parameters<typeof checkCommit>[2],
       ledgerExpect(row['expect']),
@@ -1366,6 +1367,26 @@ function checkSettleRow(row: Row): string[] {
   });
   // as JSON, in which the row's Money has no scale
   const actual = JSON.parse(JSON.stringify(settled)) as unknown;
+  return isDeepStrictEqual(actual, row['result'])
+    ? []
+    : [`${String(row['description'])}: ${JSON.stringify(actual)}`];
+}
+
+function checkExchangeRow(row: Row): string[] {
+  const made = ledgerOutcome(() => {
+    const { amount, rate, ...rest } = row['fields'] as Row;
+    const { amount: written, currency } = amount as { amount: string; currency: string };
+    const scale = Math.max(currencyExponent(currency), written.split('.')[1]?.length ?? 0);
+    const transaction = exchange({
+      ...(rest as { from: string; to: string; trading: string; account: string; id: string }),
+      effective: rest['effective'] as string,
+      amount: money(written, currency, { scale }),
+      rate: rateFromJSON(rate as RateJSON),
+    });
+    return { transaction: transactionToJSON(transaction) };
+  });
+  // as JSON, in which the row's Money has no scale
+  const actual = JSON.parse(JSON.stringify(made)) as unknown;
   return isDeepStrictEqual(actual, row['result'])
     ? []
     : [`${String(row['description'])}: ${JSON.stringify(actual)}`];
@@ -1508,6 +1529,7 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   },
   'ledger.checkCommit': { expects: ['result'], checkRow: checkCommitRow },
   'ledger.settle': { expects: ['result'], checkRow: checkSettleRow },
+  'ledger.exchange': { expects: ['result'], checkRow: checkExchangeRow },
   ...RATE_OPERATIONS,
   ...SOURCE_OPERATIONS,
   ...WIRE_OPERATIONS,

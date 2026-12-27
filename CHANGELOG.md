@@ -28,8 +28,14 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   `journal.carried(on, account, currency)` sums them, and `settle()` posts the whole minor units of
   that sum, with expectations (`post(t, expect)`, `commit(t, expect)`, `checkCommit`'s fourth
   argument) so that it can't be posted twice: a `LedgerConflictError` with reason `carried`. A store
-  lists `supports: ['residuals']` once it keeps the notes; without it `checkCommit` refuses them.
+  lists `supports: ['residuals']` once it keeps the notes, loads `carried` and passes `expect` on; without it `checkCommit` refuses them.
   `/ledger` adds 7.30 kB gzipped over the core.
+- Exchange in `@ducatjs/money/ledger`: `exchange()` converts an amount through a trading account, so
+  that each currency balances, and notes what rounding left out. Any transaction may keep `rates`,
+  the `rate.toJSON()` of the conversions it books, which are part of its content. A store lists
+  `supports: ['rates']` once it keeps them; without it `checkCommit` refuses them. An older ducat
+  refuses the JSON of a transaction with rates. With them `/ledger` adds 8.28 kB gzipped over the
+  core.
 - `@ducatjs/money/levies`, the first part of an engine for taxes, duties and fees set by law:
   `levyRule` checks a rule given as plain data, and `assess` applies it to a document's lines, with
   percent levies, rates per unit of a line's `quantity`, sums and the greatest or least of rates,

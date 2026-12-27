@@ -231,6 +231,7 @@ Not ported yet: Rust follows once the TypeScript API is used.
 |---|---|---|---|
 | `AccountType` | | missing | |
 | `Carried` | | missing | |
+| `ExchangeFields` | | missing | |
 | `Expectations` | | missing | |
 | `Journal` | | missing | |
 | `Journal#balance` | | missing | |
@@ -260,6 +261,7 @@ Not ported yet: Rust follows once the TypeScript API is used.
 | `checkCommit` | | missing | |
 | `credit` | | missing | |
 | `debit` | | missing | |
+| `exchange` | | missing | |
 | `journal` | | missing | |
 | `reversal` | | missing | |
 | `transaction` | | missing | |
@@ -1401,7 +1403,7 @@ Re-exports every plugin entry and `./fn`'s functions, and installs every plugin'
 Every `missing` row, grouped into pull requests in the order users would hit them. None is decided yet; they are
 proposals.
 
-1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Carried`, `./ledger` `Expectations`, `./ledger` `Journal`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#carried`, `./ledger` `Journal#get`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `LedgerStore`, `./ledger` `LedgerStore#commit`, `./ledger` `Leg`, `./ledger` `Residual`, `./ledger` `SettlementFields`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `checkCommit`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `journal`, `./ledger` `reversal`, `./ledger` `settle`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`.
+1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Carried`, `./ledger` `ExchangeFields`, `./ledger` `Expectations`, `./ledger` `Journal`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#carried`, `./ledger` `Journal#get`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `LedgerStore`, `./ledger` `LedgerStore#commit`, `./ledger` `Leg`, `./ledger` `Residual`, `./ledger` `SettlementFields`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `checkCommit`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `exchange`, `./ledger` `journal`, `./ledger` `reversal`, `./ledger` `settle`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`.
 2. Taxes and duties, once their format has settled (`./levies`, design: [Taxes and duties](../../docs/explanation/tax-design.md)): `./levies` `Assessment`, `./levies` `Bound`, `./levies` `Condition`, `./levies` `Conversion`, `./levies` `LevyCell`, `./levies` `LevyDocument`, `./levies` `LevyRate`, `./levies` `LevyRule`, `./levies` `LevyTotal`, `./levies` `Mode`, `./levies` `Rounding`, `./levies` `assess`, `./levies` `levyRule`.
 
 ### Follow-ups, not parity

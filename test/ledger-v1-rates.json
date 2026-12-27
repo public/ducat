@@ -1,0 +1,81 @@
+{
+  "version": 1,
+  "id": "fx-1",
+  "effective": "2026-03-01",
+  "recorded": "2026-03-01T09:00:00.000Z",
+  "legs": [
+    {
+      "account": "assets:bank:eur",
+      "amount": {
+        "amount": "-10.01",
+        "currency": "EUR"
+      }
+    },
+    {
+      "account": "equity:trading",
+      "amount": {
+        "amount": "10.01",
+        "currency": "EUR"
+      }
+    },
+    {
+      "account": "equity:trading",
+      "amount": {
+        "amount": "-1627",
+        "currency": "JPY"
+      }
+    },
+    {
+      "account": "assets:bank:jpy",
+      "amount": {
+        "amount": "1627",
+        "currency": "JPY"
+      }
+    }
+  ],
+  "residuals": [
+    {
+      "account": "income:rounding",
+      "on": "equity:trading",
+      "amount": {
+        "amount": "-6049/31250",
+        "currency": "JPY"
+      }
+    }
+  ],
+  "rates": [
+    {
+      "from": "EUR",
+      "to": "JPY",
+      "rate": "162.5568",
+      "asOf": "2026-02-27",
+      "availableAt": "2026-02-27T15:00:00.000Z",
+      "validUntil": "2026-03-02",
+      "type": "mid",
+      "derivedFrom": [
+        {
+          "from": "EUR",
+          "to": "USD",
+          "rate": "1.083712",
+          "source": "desk",
+          "asOf": "2026-02-27",
+          "validUntil": "2026-03-02",
+          "type": "mid"
+        },
+        {
+          "from": "USD",
+          "to": "JPY",
+          "rate": "150",
+          "source": "board",
+          "asOf": "2026-02-27",
+          "availableAt": "2026-02-27T15:00:00.000Z",
+          "type": "mid",
+          "quote": {
+            "rate": "15000",
+            "per": 100
+          }
+        }
+      ]
+    }
+  ]
+}

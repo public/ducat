@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference vectors for ducat's ledger journal, computed with Python's standard library from
 docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempotency",
-"Reversals", "The two dates", "Storage", "Rounding residuals"), independently of ducat's TypeScript:
+"Reversals", "The two dates", "Storage", "Rounding residuals", "Exchange"), independently of ducat's TypeScript:
 
 - a journal takes transactions one by one. It applies the rules of a transaction (accounts are
   non-empty segments joined by ':' with no ECMAScript white space at a segment's ends; no zero leg;
@@ -24,12 +24,17 @@ docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempo
   the stored notes of exactly that pair;
 - a commit may expect carried amounts. After idempotency and `follows`, one that differs refuses it.
   A store lists the feature `residuals` to be given any of this;
+- a transaction may keep the rates it was converted at, plain JSON with every rule a rate has; they
+  are part of the content, as text, a reversal has none, and a store lists `rates` to be given them;
+- an exchange converts an amount once, at one rate, into the currency of the rate's `to`: legs
+  through a trading account that balance each currency, and a note of what rounding left out;
 - settling posts the whole minor units of a carried amount, toward zero, to `on` and `account`,
   notes them and expects the amount it was computed from.
 
     spec/vectors/ledger/journal.json
     spec/vectors/ledger/commit.json
     spec/vectors/ledger/settle.json
+    spec/vectors/ledger/exchange.json
 
 checked by test/spec.test.ts.
 
@@ -58,7 +63,10 @@ WHITE_SPACE = (
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
 # an exact amount's one written form is in lowest terms; a reader takes any of this shape
 EXACT = re.compile(r"-?(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*)", re.ASCII)
-FEATURES = {"residuals"}
+FEATURES = {"residuals", "rates"}
+# what ratio() reads: a decimal, or one over another
+DECIMAL = re.compile(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[eE][+-]?[0-9]+)?", re.ASCII)
+RATE_FIELDS = ("from", "to", "rate", "source", "asOf", "availableAt", "validUntil", "type", "quote", "derivedFrom")
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 INSTANT = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})\.[0-9]{3}Z", re.ASCII)
 DEFAULT_CHART = {
@@ -172,6 +180,86 @@ def read_expect(data) -> list:
     return read_sums(data["carried"]) if "carried" in data else []
 
 
+def read_number(text: str) -> Fraction:
+    """What `ratio()` reads: a decimal of at most 1,000 places and exponent, or one of its texts
+    over another, split at the first '/'."""
+    slash = text.find("/")
+    if slash > 0:
+        num, den = read_number(text[:slash]), read_number(text[slash + 1 :])
+        if den == 0:
+            raise Refused("range")
+        return num / den
+    if not DECIMAL.fullmatch(text):
+        raise Refused("range")
+    mantissa, _, exponent = text.lower().partition("e")
+    places = len(mantissa.partition(".")[2]) - int(exponent or 0)
+    if abs(int(exponent or 0)) > 1000 or places > 1000:
+        raise Refused("range")
+    return Fraction(text)
+
+
+def read_ratio(text) -> Fraction:
+    """A positive rate from the text of one."""
+    if not isinstance(text, str):
+        raise Refused("type")
+    value = read_number(text)
+    if value <= 0:
+        raise Refused("range")
+    return value
+
+
+def check_time(text):
+    if not isinstance(text, str):
+        raise Refused("type")
+    (check_instant if "T" in text else check_date)(text)
+
+
+def check_quote(quote, rate: Fraction):
+    if not isinstance(quote, dict) or set(quote) - {"rate", "per", "inverted"}:
+        raise Refused("type")
+    published = read_ratio(quote.get("rate"))
+    per, inverted = quote.get("per", 1), quote.get("inverted", False)
+    if not isinstance(per, (int, float)) or isinstance(per, bool) or not isinstance(inverted, bool):
+        raise Refused("type")
+    if per != int(per) or per <= 0 or per > 2**53 - 1:
+        raise Refused("range")
+    if (per / published if inverted else published / per) != rate:
+        raise Refused("range")
+
+
+def read_rate(data, depth=0) -> dict:
+    """A rate as `toJSON()` writes it, with every rule it has, and its fields in one order."""
+    if not isinstance(data, dict) or set(data) - set(RATE_FIELDS):
+        raise Refused("type")
+    for name in ("from", "to"):
+        if not isinstance(data.get(name), str):
+            raise Refused("type")
+        if data[name] == "":
+            raise Refused("range")
+    value = read_ratio(data.get("rate"))
+    for name in ("source", "type"):
+        if name in data and not isinstance(data[name], str):
+            raise Refused("type")
+    for name in ("asOf", "availableAt", "validUntil"):
+        if name in data:
+            check_time(data[name])
+    if "quote" in data:
+        check_quote(data["quote"], value)
+    kept = {name: data[name] for name in RATE_FIELDS[:-2] if name in data}
+    if "quote" in data:
+        quote = data["quote"]
+        kept["quote"] = {name: quote[name] for name in ("rate", "per", "inverted") if name in quote}
+    if "derivedFrom" in data:
+        inputs = data["derivedFrom"]
+        if not isinstance(inputs, list):
+            raise Refused("type")
+        if inputs:
+            if depth == 100:
+                raise Refused("range")
+            kept["derivedFrom"] = [read_rate(item, depth + 1) for item in inputs]
+    return kept
+
+
 def read_transaction(data: dict) -> dict:
     """A transaction's JSON form, with every rule a transaction has."""
     check_date(data["effective"])
@@ -187,6 +275,12 @@ def read_transaction(data: dict) -> dict:
     if not isinstance(notes, list):
         raise Refused("type")
     notes = [read_note(item) for item in notes]
+    rates = data.get("rates", [])
+    if not isinstance(rates, list):
+        raise Refused("type")
+    rates = [read_rate(item) for item in rates]
+    if rates and follows is not None:
+        raise Refused("range")
     if data["id"] == "" or not (data["legs"] or notes):
         raise Refused("range")
     legs, sums = [], {}
@@ -214,9 +308,12 @@ def read_transaction(data: dict) -> dict:
             follows,
             tuple((account, currency, value) for account, currency, value, _ in legs),
             tuple(notes),
+            # as text: the published digits are part of the record
+            tuple(json.dumps(rate) for rate in rates),
         ),
         "legs": legs,
         "notes": notes,
+        "rates": rates,
     }
 
 
@@ -277,7 +374,7 @@ def check_answer(given: dict, found: dict) -> None:
 
 
 def check_supports(given: dict, found: dict, expected: list) -> None:
-    """A store that doesn't list `residuals` is not given any."""
+    """A store that doesn't list a feature is not given what needs it."""
     supports = found.get("supports", [])
     if not isinstance(supports, list) or not all(isinstance(name, str) for name in supports):
         raise Refused("type")
@@ -285,6 +382,8 @@ def check_supports(given: dict, found: dict, expected: list) -> None:
         raise Refused("range")
     noted = [given] + [found[name] for name in HELD if name in found]
     if "residuals" not in supports and (expected or any(entry["notes"] for entry in noted)):
+        raise Refused("range")
+    if "rates" not in supports and any(entry["rates"] for entry in noted):
         raise Refused("range")
 
 
@@ -1185,6 +1284,7 @@ def commit_rows() -> list:
         commit("a stored transaction of a later kind", back, held(target=a | {"follows": {"kind": "captures", "id": "x"}})),
         commit("a contradiction before a conflict", a | {"key": "new"}, {"byId": a}),
         *noted_commit_rows(commit, held),
+        *rated_commit_rows(commit, held),
     ]
 
 
@@ -1485,6 +1585,140 @@ def residual_rows() -> list:
     return rows
 
 
+def booked(identifier, rates, **more):
+    """A transaction of the caller's own legs, with rates."""
+    return move(identifier, "assets:bank", "income:sales", rates=rates, **more)
+
+
+def rate_faults() -> list:
+    """Rates that break one rule each, at the top and in the trail. The limit of 100 levels has no row:
+    JSON that deep is more than some readers parse."""
+    quoted = EUR_USD | {"quote": {"rate": "1.083712"}}
+    scaled = EUR_USD | {"quote": {"rate": "108.3712", "per": 100}}
+    turned = {"from": "USD", "to": "EUR", "rate": "0.8", "quote": {"rate": "1.25", "inverted": True}}
+    bad = [
+        ("no from", without(EUR_USD, "from")),
+        ("no to", without(EUR_USD, "to")),
+        ("no rate", without(EUR_USD, "rate")),
+        ("an empty from", EUR_USD | {"from": ""}),
+        ("an empty to", EUR_USD | {"to": ""}),
+        ("a from that is no string", EUR_USD | {"from": 1}),
+        ("a rate that is a number", EUR_USD | {"rate": 2}),
+        ("a rate that is no number's text", EUR_USD | {"rate": "one"}),
+        ("a rate with a comma", EUR_USD | {"rate": "1,5"}),
+        ("a rate of zero", EUR_USD | {"rate": "0"}),
+        ("a rate below zero", EUR_USD | {"rate": "-1.5"}),
+        ("a rate over zero", EUR_USD | {"rate": "1/0"}),
+        ("a source that is no string", EUR_USD | {"source": 1}),
+        ("a type that is null", EUR_USD | {"type": None}),
+        ("an asOf that is no day", EUR_USD | {"asOf": "2026-02-30"}),
+        ("an asOf that is no string", EUR_USD | {"asOf": 20260301}),
+        ("an availableAt without milliseconds", EUR_USD | {"availableAt": "2026-03-01T09:00:00Z"}),
+        ("a validUntil with an offset", EUR_USD | {"validUntil": "2026-03-01T09:00:00.000+01:00"}),
+        ("a field a rate doesn't have", EUR_USD | {"bid": "1"}),
+        ("a quote that is a string", EUR_USD | {"quote": "1.083712"}),
+        ("a quote without its rate", EUR_USD | {"quote": {"per": 1}}),
+        ("a quote with an unknown field", EUR_USD | {"quote": {"rate": "1.083712", "side": "bid"}}),
+        ("a quote of another rate", EUR_USD | {"quote": {"rate": "1.083713"}}),
+        ("a quote per the wrong units", EUR_USD | {"quote": {"rate": "108.3712", "per": 10}}),
+        ("a quote per nothing", EUR_USD | {"quote": {"rate": "1.083712", "per": 0}}),
+        ("a quote per a number that is not safe", EUR_USD | {"rate": "1", "quote": {"rate": "9007199254740992", "per": 9007199254740992}}),
+        ("a quote per a half", EUR_USD | {"quote": {"rate": "0.541856", "per": 0.5}}),
+        ("a quote per a string", EUR_USD | {"quote": {"rate": "108.3712", "per": "100"}}),
+        ("a quote inverted by a string", EUR_USD | {"quote": {"rate": "1.083712", "inverted": "no"}}),
+        ("a quote that should be inverted", without(turned, "quote") | {"quote": {"rate": "1.25"}}),
+        ("a derivedFrom that is no list", EUR_USD | {"derivedFrom": {}}),
+        ("a derivedFrom that holds no rate", EUR_USD | {"derivedFrom": [1]}),
+        ("a second rate in the trail that is wrong", EUR_USD | {"derivedFrom": [EUR_USD, EUR_USD | {"rate": "0"}]}),
+        ("an unknown field deep in the trail", EUR_USD | {"derivedFrom": [EUR_USD | {"derivedFrom": [EUR_USD | {"x": 1}]}]}),
+        ("a rate of 1001 decimals", EUR_USD | {"rate": "0." + "1" * 1001}),
+        ("a rate with an exponent beyond 1000", EUR_USD | {"rate": "1e1001"}),
+    ]
+    good = [
+        ("a quote of the rate itself", quoted),
+        ("a quote per 100", scaled),
+        ("an inverted quote", turned),
+        ("times as toJSON writes them", EUR_USD | {"asOf": "2026-03-01", "availableAt": "2026-03-01T09:00:00.000Z"}),
+        ("currencies this program doesn't know", {"from": "points", "to": "ZZZ", "rate": "2"}),
+        ("a currency to itself, in a trail", {"from": "EUR", "to": "EUR", "rate": "1"}),
+        ("an empty source", EUR_USD | {"source": ""}),
+        ("an empty derivedFrom", EUR_USD | {"derivedFrom": []}),
+        ("every field", COMPOSITE),
+        ("a rate over a fraction, as ratio() reads it", EUR_USD | {"rate": "1/2/2"}),
+        ("a rate of 1000 decimals", EUR_USD | {"rate": "0." + "1" * 1000}),
+    ]
+    return bad, good
+
+
+def rate_rows() -> list:
+    bad, good = rate_faults()
+    rows = [row(f"a rate with {name}", [booked("a", [rate])]) for name, rate in bad]
+    rows += [row(f"rates kept: {name}", [booked("a", [rate])]) for name, rate in good]
+    one = booked("a", [EUR_USD, COMPOSITE], key="k")
+    retry = lambda rates, identifier="b": booked(identifier, rates, key="k")
+    other = lambda change: retry([EUR_USD, COMPOSITE | change])
+    deep = COMPOSITE | {"derivedFrom": [COMPOSITE["derivedFrom"][0], COMPOSITE["derivedFrom"][1] | {"source": "other"}]}
+    reordered = dict(reversed(list(EUR_USD.items())))
+    reverse = undo("u", booked("a", [EUR_USD]))
+    rows += [
+        row("the second rate is wrong", [booked("a", [EUR_USD, EUR_USD | {"rate": "0"}])]),
+        row("rates that are no list", [booked("a", EUR_USD)]),
+        row("rates that are null", [booked("a", None)]),
+        row("an empty list of rates is none", [booked("a", [], key="k"), move("b", "assets:bank", "income:sales", key="k")]),
+        row("rates alone are no transaction", [tx("a", [], rates=[EUR_USD])]),
+        row("a retry with the same rates", [one, retry([EUR_USD, COMPOSITE])]),
+        row("a retry with the fields of a rate in another order", [one, retry([reordered, COMPOSITE])]),
+        row("the rates in another order", [one, retry([COMPOSITE, EUR_USD])]),
+        row("one rate less", [one, retry([EUR_USD])]),
+        row("no rates", [one, move("b", "assets:bank", "income:sales", key="k")]),
+        row("rates added", [move("a", "assets:bank", "income:sales", key="k"), retry([EUR_USD])]),
+        row("the same value in other digits", [one, retry([EUR_USD | {"rate": "1.0837120"}, COMPOSITE])]),
+        row("another source in the trail", [one, retry([EUR_USD, deep])]),
+        row("another validUntil", [one, other({"validUntil": "2026-03-03"})]),
+        row("without its type", [one, retry([EUR_USD, without(COMPOSITE, "type")])]),
+        row("an empty derivedFrom is none", [one, retry([EUR_USD | {"derivedFrom": []}, COMPOSITE])]),
+        row("a quote of the same digits added", [one, retry([EUR_USD | {"quote": {"rate": "1.083712"}}, COMPOSITE])]),
+        row("a reversal has no rates", [booked("a", [EUR_USD]), reverse]),
+        row("a reversal with rates is refused", [booked("a", [EUR_USD]), reverse | {"rates": [EUR_USD]}]),
+        row("a reversal with an empty list of rates", [booked("a", [EUR_USD]), reverse | {"rates": []}]),
+    ]
+    return rows
+
+
+def converted_row(rng: random.Random, number: int) -> dict:
+    """Exchanges, settlements of what they carry, reversals and retries."""
+    journal, posts = Journal(), []
+    pairs = set()
+    queries = set()
+    for step in range(rng.randrange(6, 14)):
+        identifier = f"t{step}"
+        choice = rng.random()
+        carried = [(key, value) for key, value in journal.sums.items() if abs(value) * 10 ** EXPONENT[key[2]] >= 1]
+        if posts and choice < 0.15:
+            data = rng.choice(posts) | {"id": f"again{step}"}
+            data.setdefault("key", data["id"])
+        elif posts and choice < 0.3:
+            data = undo(identifier, rng.choice(posts))
+        elif carried and choice < 0.6:
+            (on, account, currency), value = rng.choice(carried)
+            made = settle(value, currency, on, account, identifier, effective="2026-03-01", recorded="2026-03-01T09:00:00.000Z")
+            data = made[0]
+        else:
+            fields = random_fx(rng, identifier)
+            fields["rounding"] = rng.choice(MODES)
+            data = exchange(fields)
+        posts.append(data)
+        attempt(journal.post, data)
+        for item in data.get("residuals", []):
+            queries.add((item["on"], item["account"], item["amount"]["currency"]))
+    return row(
+        f"random conversions {number}",
+        posts,
+        [("assets", {}), ("equity", {}), ("equity:trading", {}), ("income", {})],
+        carried=sorted(queries),
+    )
+
+
 def noted_row(rng: random.Random, number: int) -> dict:
     """A random sequence of notes, settlements with their expectations, reversals and retries."""
     ons = ["assets:receivable", "liabilities:tax", "assets:fx"]
@@ -1622,6 +1856,205 @@ def settle_rows() -> list:
     ]
 
 
+MODES = ("halfEven", "halfExpand", "halfTrunc", "halfCeil", "halfFloor", "expand", "trunc", "ceil", "floor")
+
+
+def round_units(value: Fraction, mode: str) -> int:
+    """`value` as a whole number, rounded by the mode."""
+    low = value.numerator // value.denominator
+    if value == low:
+        return low
+    if mode == "unnecessary":
+        raise Refused("range")
+    high = low + 1
+    toward_zero, away = (low, high) if value > 0 else (high, low)
+    simple = {"floor": low, "ceil": high, "trunc": toward_zero, "expand": away}
+    if mode in simple:
+        return simple[mode]
+    half = value - low
+    if half != Fraction(1, 2):
+        return low if half < Fraction(1, 2) else high
+    ties = {"halfEven": low if low % 2 == 0 else high, "halfExpand": away, "halfTrunc": toward_zero,
+            "halfCeil": high, "halfFloor": low}
+    return ties[mode]
+
+
+def money_text(value: Fraction, scale: int) -> str:
+    units = value * 10**scale
+    assert units.denominator == 1
+    digits = str(abs(units.numerator)).rjust(scale + 1, "0")
+    if scale:
+        digits = f"{digits[:-scale]}.{digits[-scale:]}"
+    return ("-" if units < 0 else "") + digits
+
+
+def exchange(data: dict) -> dict:
+    """The transaction of an exchange, from its fields: the amount as Money's JSON and the rate as
+    `toJSON()` writes it."""
+    fields = dict(data)
+    taken = ("from", "to", "trading", "account", "amount", "rate", "rounding")
+    source, target, trading, account, amount, rate, rounding = (fields.pop(name, None) for name in taken)
+    if set(fields) - {"id", "effective", "recorded", "key", "description", "metadata"}:
+        raise Refused("type")
+    names = (source, target, trading, account)
+    if not all(isinstance(name, str) for name in names):
+        raise Refused("type")
+    if not all(valid_account(name) for name in names) or trading in (source, target, account):
+        raise Refused("range")
+    text, currency = amount["amount"], amount["currency"]
+    given = Fraction(text)
+    if given == 0:
+        raise Refused("range")
+    rate = read_rate(rate)
+    if rate["from"] == rate["to"] or rate["to"] not in EXPONENT:
+        raise Refused("range")
+    if currency != rate["from"]:
+        raise Refused("type")
+    into, scale = rate["to"], EXPONENT[rate["to"]]
+    exact = given * read_ratio(rate["rate"])
+    value = Fraction(round_units(exact * 10**scale, rounding or "halfExpand"), 10**scale)
+    back = money_text(-given, max(EXPONENT[currency], len(text.partition(".")[2])))
+    there = money_text(given, max(EXPONENT[currency], len(text.partition(".")[2])))
+    legs = [leg(source, back, currency), leg(trading, there, currency)]
+    if value != 0:
+        legs += [leg(trading, money_text(-value, scale), into), leg(target, money_text(value, scale), into)]
+    made = {"version": 1}
+    made.update({name: value for name, value in fields.items() if (name, value) not in (("description", ""), ("metadata", {}))})
+    made["legs"] = legs
+    if value != exact:
+        made["residuals"] = [note(trading, account, exact_text(value - exact), into)]
+    made["rates"] = [rate]
+    read_transaction(made)
+    return made
+
+
+EUR_USD = {"from": "EUR", "to": "USD", "rate": "1.083712"}
+# every field a rate has: a composite of a quoted one and an inverse, with dates
+COMPOSITE = {
+    "from": "EUR",
+    "to": "JPY",
+    "rate": "162.5568",
+    "asOf": "2026-02-27",
+    "availableAt": "2026-02-27T15:00:00.000Z",
+    "validUntil": "2026-03-02",
+    "type": "mid",
+    "derivedFrom": [
+        EUR_USD | {"source": "desk", "asOf": "2026-02-27", "type": "mid", "validUntil": "2026-03-02"},
+        {
+            "from": "USD",
+            "to": "JPY",
+            "rate": "150",
+            "source": "board",
+            "asOf": "2026-02-27",
+            "availableAt": "2026-02-27T15:00:00.000Z",
+            "type": "mid",
+            "quote": {"rate": "15000", "per": 100},
+        },
+    ],
+}
+
+
+def fx(identifier="fx", amount="100.00", currency="EUR", rate=EUR_USD, **more):
+    data = {
+        "from": f"assets:bank:{currency.lower()}",
+        "to": f"assets:bank:{rate['to'].lower()}",
+        "trading": "equity:trading",
+        "account": "income:rounding",
+        "amount": {"amount": amount, "currency": currency},
+        "rate": rate,
+        "id": identifier,
+        "effective": "2026-03-01",
+        "recorded": "2026-03-01T09:00:00.000Z",
+    }
+    data.update(more)
+    return data
+
+
+def exchange_row(description: str, data: dict) -> dict:
+    return {"description": description, "fields": data, "result": attempt(lambda: {"transaction": exchange(data)})}
+
+
+def exchange_rows() -> list:
+    whole = {"from": "EUR", "to": "USD", "rate": "1.25"}
+    half = {"from": "EUR", "to": "USD", "rate": "1.005"}
+    tiny = {"from": "JPY", "to": "KWD", "rate": "0.000001"}
+    rows = [
+        ("100 EUR to dollars: the legs, the note and the rate", fx()),
+        ("the other sign mirrors them all", fx(amount="-100.00")),
+        ("no note when nothing is left out", fx(rate=whole)),
+        ("a value of zero has no legs in its currency", fx(amount="1", currency="JPY", rate=tiny)),
+        ("a value of zero, the other sign", fx(amount="-1", currency="JPY", rate=tiny)),
+        ("from and to may be one account", fx(**{"from": "assets:wallet", "to": "assets:wallet"})),
+        ("account may be from", fx(account="assets:bank:eur")),
+        ("a composite rate with a quote and dates, into no decimals", fx(rate=COMPOSITE, amount="10.01")),
+        ("into three decimals", fx(rate={"from": "EUR", "to": "KWD", "rate": "0.33355"}, amount="3.00")),
+        ("an amount finer than its currency keeps its decimals", fx(amount="1.005")),
+        ("a rate as num/den", fx(rate={"from": "EUR", "to": "USD", "rate": "10/9"})),
+        ("beyond 2^53 minor units", fx(amount="900000000000000.01")),
+        ("every other field is taken", fx(key="k", description="d", metadata={"a": "b"})),
+        ("an empty description and metadata are left out", fx(description="", metadata={})),
+        ("the rate's dates are not compared with effective", fx(rate=COMPOSITE, effective="2027-01-01")),
+        ("exact, so that unnecessary passes", fx(rate=whole, rounding="unnecessary")),
+        ("unnecessary, though something is left out", fx(rounding="unnecessary")),
+        ("trading is from", fx(trading="assets:bank:eur")),
+        ("trading is to", fx(trading="assets:bank:usd")),
+        ("trading is account", fx(account="equity:trading")),
+        ("trading is account, with nothing to note", fx(account="equity:trading", rate=whole)),
+        ("a from that is no account name", fx(**{"from": "assets:"})),
+        ("a to that is none", fx(to="")),
+        ("a trading that is none", fx(trading="equity: x")),
+        ("an account that is none, with nothing to note", fx(account=":", rate=whole)),
+        ("a zero amount", fx(amount="0.00")),
+        ("an amount in another currency than the rate takes", fx(currency="USD")),
+        ("a rate from a currency to itself", fx(rate={"from": "EUR", "to": "EUR", "rate": "2"})),
+        ("an unknown target currency", fx(rate={"from": "EUR", "to": "ZZZ", "rate": "2"})),
+        ("an empty id", fx(identifier="")),
+        ("a date that is none", fx(effective="2026-02-30")),
+    ]
+    # each mode on a tie of both signs and on a remainder of both signs
+    for mode in MODES:
+        for amount in ("1.00", "-1.00", "3.00", "-3.00"):
+            rows.append((f"{mode} of {amount} at a tie", fx(amount=amount, rate=half, rounding=mode)))
+        for amount in ("100.00", "-100.00"):
+            rows.append((f"{mode} of {amount}", fx(amount=amount, rounding=mode)))
+    return [exchange_row(description, data) for description, data in rows]
+
+
+def sevenths(rng: random.Random) -> str:
+    """A rate as num/den in lowest terms, whose decimals don't end."""
+    den = rng.choice([7, 11, 13])
+    return f"{rng.randrange(0, 9) * den + rng.randrange(1, den)}/{den}"
+
+
+def random_fx(rng: random.Random, identifier: str) -> dict:
+    currency, into = rng.sample(["EUR", "USD", "JPY", "KWD"], 2)
+    scale = EXPONENT[currency]
+    units = rng.choice([1, -1]) * rng.choice([1, 5, rng.randrange(1, 10**4), rng.randrange(1, 10**12)])
+    places = rng.randrange(0, 7)
+    text = money_text(Fraction(rng.randrange(1, 10**7), 10**places), places)
+    rate = {"from": currency, "to": into, "rate": text if rng.random() < 0.8 else sevenths(rng)}
+    return fx(identifier, money_text(Fraction(units, 10**scale), scale), currency, rate,
+              **{"from": "assets:bank", "to": "assets:bank", "rounding": rng.choice(MODES)})
+
+
+def build_exchange() -> str:
+    rng = random.Random(SEED + 70)
+    return file_text(
+        "ledger",
+        "exchange",
+        "Converting an amount through a trading account: the transaction, or the refusal.",
+        provenance(),
+        [
+            {"op": "ledger.exchange", "description": "One case per row.", "rows": exchange_rows()},
+            {
+                "op": "ledger.exchange",
+                "description": "Random amounts, rates and modes.",
+                "rows": [exchange_row(f"random {n}", random_fx(rng, f"r{n}")) for n in range(150)],
+            },
+        ],
+    )
+
+
 def build_settle() -> str:
     return file_text(
         "ledger",
@@ -1663,7 +2096,7 @@ def noted_commit_rows(commit, held) -> list:
         commit("supports that is no list", plain, held(supports="residuals")),
         commit("supports that is null", plain, held(supports=None)),
         commit("a feature that is no string", day, held(supports=["residuals", 6])),
-        commit("a found byKey with notes, not listed", day, held(byKey=day)),
+        commit("a found byKey with notes, not listed", plain, held(byKey=plain | {"id": "q", "residuals": [one]})),
         commit("a found byId with notes, not listed", plain, held(byId=plain | {"residuals": [one], "key": "other"})),
         commit("a found target with notes, not listed", undo("b", plain) | {"follows": {"kind": "reverses", "id": "d"}}, held(target=day)),
         commit(
@@ -1704,6 +2137,36 @@ def noted_commit_rows(commit, held) -> list:
         commit("accounts before carried", noted("n", [note("cash", account, "1/7")]), notes(carried=[note(on, account, "1/1")]), expect=expecting(seven)),
         commit("follows before carried", again, notes(target=day, targetFollowedBy=back, carried=[note(on, account, "1/1")]), expect=expecting(seven)),
         commit("two expectations of one pair", day, notes(carried=[seven]), expect=expecting(seven, seven)),
+    ]
+
+
+def rated_commit_rows(commit, held) -> list:
+    plain = move("p", "assets:bank", "income:sales", key="kp")
+    made = exchange(fx("d", key="kd"))
+    both = ["residuals", "rates"]
+    bare = booked("r", [EUR_USD], key="kr")
+    rated = lambda data: data | {"rates": [EUR_USD]}
+    follows = {"follows": {"kind": "reverses", "id": "d"}}
+
+    def lists(**found):
+        return held(supports=["rates"], **found)
+
+    return [
+        commit("rates, to a store that lists them", bare, lists()),
+        commit("rates, to a store that lists nothing", bare, held()),
+        commit("rates, to a store that lists only residuals", bare, held(supports=["residuals"])),
+        commit("an exchange with a remainder, to a store that lists both", made, held(supports=both)),
+        commit("an exchange with a remainder, to a store that lists only rates", made, lists()),
+        commit("an exchange with a remainder, to a store that lists only residuals", made, held(supports=["residuals"])),
+        commit("legs alone, to a store that lists rates", plain, lists()),
+        commit("a found byKey with rates, not listed", plain, held(byKey=rated(plain) | {"id": "q"})),
+        commit("a found byId with rates, not listed", plain, held(byId=rated(plain) | {"key": "other"})),
+        commit("a found target with rates, not listed", undo("b", plain) | follows, held(target=rated(plain) | {"id": "d", "key": "kd"})),
+        commit("rates not listed, before a conflict", bare | {"effective": "2026-03-02"}, held(byKey=bare, byId=bare)),
+        commit("a retry with rates", bare, lists(byKey=bare, byId=bare)),
+        commit("the key with another rate", booked("r", [EUR_USD | {"rate": "1.0838"}], key="kr"), lists(byKey=bare, byId=bare)),
+        commit("a reversal of a transaction with rates", undo("b", bare), lists(target=bare)),
+        commit("a feature listed twice and both", made, held(supports=both + ["rates"])),
     ]
 
 
@@ -1749,6 +2212,12 @@ def build() -> str:
             "description": "Random sequences of notes and settlements.",
             "rows": [noted_row(random.Random(SEED + 2 + number), number) for number in range(60)],
         },
+        {"op": "ledger.journal", "description": "The rates a transaction keeps.", "rows": rate_rows()},
+        {
+            "op": "ledger.journal",
+            "description": "Random sequences of exchanges, settlements and reversals.",
+            "rows": [converted_row(random.Random(SEED + 100 + number), number) for number in range(40)],
+        },
     ]
     return file_text(
         "ledger",
@@ -1765,6 +2234,7 @@ if __name__ == "__main__":
             vector_path("ledger", "journal"): build(),
             vector_path("ledger", "commit"): build_commit(),
             vector_path("ledger", "settle"): build_settle(),
+            vector_path("ledger", "exchange"): build_exchange(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

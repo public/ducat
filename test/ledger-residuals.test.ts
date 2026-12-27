@@ -21,6 +21,7 @@ import {
   type LedgerStore,
   type Residual,
   type Transaction,
+  type TransactionFields,
 } from '../src/entries/ledger.js';
 import { exact, ExactMoney } from '../src/exact.js';
 import { money } from '../src/plugins/all.js';
@@ -546,21 +547,27 @@ describe('a second note, expectation or found entry', () => {
     }
   });
 
-  it('found with notes needs the feature', () => {
-    const plain = (id: string, more = {}) =>
-      transaction([debit('assets', eur('1')), credit('income', eur('1'))], {
-        ...about(id),
-        ...more,
-      });
-    const follows = { follows: { kind: 'reverses' as const, id: 'a' } };
-    const found = {
-      target: plain('a'),
-      targetFollowedBy: plain('b', { ...follows, residuals: [first] }),
-      lastRecorded: at,
-    };
-    expect(() => checkCommit(plain('c', follows), found)).toThrow(/does not support/);
-    expect(() => checkCommit(plain('b'), { byId: two, byKey: two, lastRecorded: at })).toThrow(
-      RangeError,
+  // each place a store puts a transaction, the only one here with notes
+  const plain = (id: string, more: Partial<TransactionFields> = {}) =>
+    transaction([debit('assets', eur('1')), credit('income', eur('1'))], {
+      ...about(id),
+      ...more,
+    });
+  const follows = { follows: { kind: 'reverses' as const, id: 'a' } };
+  const notes = { residuals: [first] };
+
+  it.each<[string, Transaction, Parameters<typeof checkCommit>[1]]>([
+    ['byKey', plain('b', { key: 'k' }), { byKey: plain('a', { key: 'k', ...notes }) }],
+    ['byId', plain('b'), { byId: plain('b', { key: 'other', ...notes }) }],
+    ['target', plain('b', follows), { target: plain('a', notes) }],
+    [
+      'targetFollowedBy',
+      plain('c', follows),
+      { target: plain('a'), targetFollowedBy: plain('b', { ...follows, ...notes }) },
+    ],
+  ])('found in %s with notes needs the feature', (_, entry, found) => {
+    expect(() => checkCommit(entry, { ...found, lastRecorded: at })).toThrow(
+      /does not support 'residuals'/,
     );
   });
 

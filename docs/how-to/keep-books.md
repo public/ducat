@@ -109,6 +109,32 @@ settle({ carried, on, account, id: 'settle-1', effective: '2026-03-31', recorded
 
 When `settle` returns a transaction, post it with its `expect`, so that it is stored only while what is carried is still what it was computed from. [Who notes what](../reference/ledger.md#who-notes-what) shows a conversion, a tax and a month of interest.
 
+## Change currency
+
+[`exchange`](../reference/ledger.md#exchange) passes an amount through a trading account, so that each currency still sums to zero, and notes what rounding left out. You give it the rate; `/ledger` looks none up and never converts otherwise. The rate here is an illustration.
+
+```ts
+import { money } from '@ducatjs/money';
+import { exchangeRate } from '@ducatjs/money/convert';
+import { exchange } from '@ducatjs/money/ledger';
+
+const change = exchange({
+  from: 'assets:bank:eur',
+  to: 'assets:bank:usd',
+  trading: 'equity:trading:EUR-USD',
+  account: 'income:rounding',
+  amount: money('250', 'EUR'),
+  rate: exchangeRate('EUR', 'USD', '1.083712'),
+  id: 'fx-1',
+  effective: '2026-03-02',
+});
+change.legs[3]!.amount; // → 270.93 USD
+change.residuals?.map((note) => String(note.amount)); // → ['1/500 USD']
+change.rates?.[0]?.rate; // → '1.083712'
+```
+
+A customer's balance is a liability: convert it with a negative `amount` ([the sign](../reference/ledger.md#the-sign-of-the-amount)). The transaction keeps the rate, so a database store lists `supports: ['residuals', 'rates']` once it keeps both.
+
 ## Before you rely on it
 
 - `journal()` is memory only: what it holds is gone when the program ends. A database implements [`LedgerStore`](../reference/ledger.md#writing-a-store) and must check and write in one atomic step.

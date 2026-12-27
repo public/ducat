@@ -52,9 +52,10 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |   315 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, balances and trial balances  |
-| `ledger`     | `commit.json`           |    97 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `journal.json`          |   422 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, balances and trial balances  |
+| `ledger`     | `commit.json`           |   112 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
 | `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
+| `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
@@ -849,7 +850,7 @@ What the strategies mean:
 
 ### Ledger operations
 
-Three table operations, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
+Four table operations, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
 
 | field            | holds                                                                                                                                   |
 | ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
@@ -869,7 +870,7 @@ Three table operations, defined by [the ledger design](../docs/explanation/ledge
 | `carried`        | for each, what is carried after all the posts, `'numerator/denominator'`, or `{ "error": kind }`                                        |
 | `trialBalances`  | for each, `rows` (`account`, `currency`, `debit`, `credit`) and `totals`, in order, or `{ "error": kind }`                              |
 
-A transaction in `post` may break a transaction's own rules: reading or posting it gives that error. Lists are compared in order. A second journal made from the first one's stored transactions (its history) must give the same `stored`, `keys`, `lastRecorded`, `balances` and `trialBalances`.
+A transaction in `post` may break a transaction's own rules: reading or posting it gives that error. Lists are compared in order. A second journal made from the first one's stored transactions (its history) must give the same `stored`, `keys`, `lastRecorded`, `balances`, `trialBalances` and `carried`.
 
 A row of `ledger.checkCommit` is one call of [`checkCommit`](../docs/explanation/ledger-design.md#storage):
 
@@ -883,6 +884,8 @@ A row of `ledger.checkCommit` is one call of [`checkCommit`](../docs/explanation
 | `result`      | `write`, `duplicate`, `type`, `range`, or the reason of a conflict. A rule that a found one breaks is such an error            |
 
 A residual is `{ "on", "account", "amount": { "amount": "numerator/denominator", "currency" } }`, and so is an entry of `expect.carried` and `found.carried`. A row of `ledger.settle` is one call of [`settle`](../docs/explanation/ledger-design.md#rounding-residuals-bead-6): `carried` (an exact amount of that form), `on`, `account`, the other `fields`, and the `result`: `{ "transaction", "expect" }`, `null` when there is nothing to post, or `{ "error": kind }`.
+
+A row of `ledger.exchange` is one call of [`exchange`](../docs/explanation/ledger-design.md#exchange-bead-5). Its `fields` are the call's, with `amount` as Money's JSON (a port builds it at the decimals written, or the currency's exponent if that is more) and `rate` as `toJSON()` writes it (a port reads it as `rateFromJSON` does). The `result` is `{ "transaction" }` in the version 1 JSON form, or `{ "error": kind }`.
 
 ### Levy operations
 

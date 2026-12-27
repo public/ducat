@@ -4,7 +4,7 @@
 // journal and a store apply the same rules again to transactions they didn't build.
 import { MoneyBag, sumByCurrency } from './bag.js';
 import { currencyExponent } from './currency.js';
-import { parseDecimal } from './decimal.js';
+import { parseDecimal, ratio } from './decimal.js';
 import { exact, ExactMoney, isExactMoney } from './exact.js';
 import {
   add,
@@ -16,7 +16,10 @@ import {
   toScaledUnits,
   type Money,
   type MoneyJSON,
+  type RoundingInput,
 } from './money.js';
+// types only: the Rate class isn't loaded
+import type { Rate, RateJSON, RateQuote } from './rate.js';
 
 /** One line of a transaction. A positive amount is a debit, a negative one a credit. */
 export interface Leg {
@@ -44,11 +47,31 @@ export interface Carried {
 }
 
 /** The fields of a settlement: those of its transaction, and what is settled. */
-export interface SettlementFields extends Omit<TransactionFields, 'follows' | 'residuals'> {
+export interface SettlementFields extends Omit<
+  TransactionFields,
+  'follows' | 'residuals' | 'rates'
+> {
   readonly on: string;
   readonly account: string;
   /** What is carried for them, as `journal.carried` or a store gives it. */
   readonly carried: ExactMoney;
+}
+
+/** The fields of an exchange: those of its transaction, and what is converted. */
+export interface ExchangeFields extends Omit<TransactionFields, 'follows' | 'residuals' | 'rates'> {
+  /** The account that gives, for a positive `amount`. */
+  readonly from: string;
+  /** The account that receives. It may be `from`. */
+  readonly to: string;
+  /** The account the two currencies pass through; not `from`, `to` or `account`. */
+  readonly trading: string;
+  /** Where a settlement of what rounding left out goes. */
+  readonly account: string;
+  /** In `rate.from`, of either sign, not zero. */
+  readonly amount: Money;
+  readonly rate: Rate;
+  /** As `convertDetailed` takes it: a mode or a policy (default halfExpand). */
+  readonly rounding?: RoundingInput;
 }
 
 /** What must still hold when a transaction is stored, or it is refused (`carried`). */
@@ -71,6 +94,11 @@ export interface TransactionFields {
   readonly metadata?: Readonly<Record<string, string>>;
   /** Notes of what rounding left out. An empty list is left out. */
   readonly residuals?: readonly Residual[];
+  /**
+   * The rates it was converted at, in the order used, as `rate.toJSON()` writes them. An empty list
+   * is left out.
+   */
+  readonly rates?: readonly RateJSON[];
 }
 
 export interface Transaction extends TransactionFields {
@@ -78,7 +106,7 @@ export interface Transaction extends TransactionFields {
 }
 
 /** The JSON form, version 1, which later releases keep reading. */
-export interface TransactionJSON extends Omit<TransactionFields, 'residuals'> {
+export interface TransactionJSON extends Omit<TransactionFields, 'residuals' | 'rates'> {
   readonly version: 1;
   readonly legs: readonly { readonly account: string; readonly amount: MoneyJSON }[];
   /** `amount.amount` is the exact value in major units as 'numerator/denominator'. */
@@ -87,6 +115,7 @@ export interface TransactionJSON extends Omit<TransactionFields, 'residuals'> {
     readonly on: string;
     readonly amount: { readonly amount: string; readonly currency: string };
   }[];
+  readonly rates?: readonly RateJSON[];
 }
 
 /** Thrown when the legs of a transaction don't sum to zero in every currency. */
@@ -107,15 +136,31 @@ export class UnbalancedTransactionError extends RangeError {
 
 type Values = Readonly<Record<string, unknown>>;
 
-// what reversal() and settle() take: all of a transaction's fields but the ones they write
+// what reversal(), settle() and exchange() take: a transaction's fields but the ones they write
 const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
 const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
-const FIELDS = [...REVERSAL, 'follows', 'residuals'];
+const EXCHANGE = [...REVERSAL, 'from', 'to', 'trading', 'account', 'amount', 'rate', 'rounding'];
+const FIELDS = [...REVERSAL, 'follows', 'residuals', 'rates'];
 const TRANSACTION = [...FIELDS, 'legs'];
 const LEG = ['account', 'amount'];
 const NOTE = ['account', 'on', 'amount'];
-// the one feature a store can list in found.supports
-const FEATURE = 'residuals';
+// what a store can list in found.supports, each named as the field it keeps
+const FEATURES = ['residuals', 'rates'] as const;
+const RATE = [
+  'from',
+  'to',
+  'rate',
+  'source',
+  'asOf',
+  'availableAt',
+  'validUntil',
+  'type',
+  'quote',
+  'derivedFrom',
+];
+const QUOTE = ['rate', 'per', 'inverted'];
+const TIMES = ['asOf', 'availableAt', 'validUntil'];
+const DEPTH = 100;
 const EXACT = /^-?(?:0|[1-9]\d*)\/(?:0|[1-9]\d*)$/;
 const JSON_TRANSACTION = [...TRANSACTION, 'version'];
 const JSON_AMOUNT = ['amount', 'currency'];
@@ -357,11 +402,94 @@ function checkBalance(legs: readonly Leg[]): void {
   }
 }
 
+/** A rate as `ratio()` reads one, positive. */
+function rateRatio(value: unknown, what: string): ReturnType<typeof ratio> {
+  const text = string(value, what);
+  let read;
+  try {
+    read = ratio(text);
+  } catch (error) {
+    // ratio() throws SyntaxError for what is no number; here that is a bad value
+    throw error instanceof SyntaxError ? new RangeError(error.message) : error;
+  }
+  if (read.num <= 0n) {
+    throw new RangeError(`${what} must be positive`);
+  }
+  return read;
+}
+
+/** A published quote, which says the same as `rate`: rate / per, or per / rate when inverted. */
+function quoteCopy(value: unknown, rate: ReturnType<typeof ratio>): RateQuote {
+  const { rate: text, per, inverted } = fields(value, 'a quote', QUOTE);
+  const published = rateRatio(text, 'quote.rate');
+  if (
+    (per !== undefined && typeof per !== 'number') ||
+    (inverted !== undefined && typeof inverted !== 'boolean')
+  ) {
+    throw new TypeError("A quote's per or inverted is of a wrong type");
+  }
+  if (per !== undefined && !(Number.isSafeInteger(per) && per > 0)) {
+    throw new RangeError(`A quote's per is a positive integer, got ${per}`);
+  }
+  const units = BigInt(per ?? 1);
+  const num = inverted === true ? published.den * units : published.num;
+  const den = inverted === true ? published.num : published.den * units;
+  if (num * rate.den !== den * rate.num) {
+    throw new RangeError(`Quote ${text as string} isn't the rate`);
+  }
+  return Object.freeze({
+    rate: text as string,
+    ...(per === undefined ? {} : { per }),
+    ...(inverted === undefined ? {} : { inverted }),
+  });
+}
+
+/**
+ * A frozen copy of a rate's JSON, `depth` levels down a trail, with every rule a Rate has, so that
+ * `rateFromJSON` reads it. Its fields are in one order, so that two compare as text.
+ */
+function rateCopy(value: unknown, depth: number): RateJSON {
+  const source = fields(value, 'a rate', RATE);
+  const copy: Record<string, unknown> = {};
+  // the strings, in toJSON's order; from and to are required here, rate by rateRatio
+  for (const [index, name] of RATE.slice(0, 8).entries()) {
+    const given = source[name];
+    if (given === undefined && index > 1) {
+      continue;
+    }
+    const read = string(given, `a rate's ${name}`);
+    if (index < 2 && read === '') {
+      throw new RangeError(`A rate's ${name} is empty`);
+    }
+    if (TIMES.includes(name)) {
+      // the two forms toJSON writes: a day, or an instant
+      (read.includes('T') ? instant : day)(read, `a rate's ${name}`);
+    }
+    copy[name] = read;
+  }
+  const rate = rateRatio(copy['rate'], 'a rate');
+  const { quote, derivedFrom } = source;
+  if (quote !== undefined) {
+    copy['quote'] = quoteCopy(quote, rate);
+  }
+  if (derivedFrom !== undefined) {
+    const inputs = list(derivedFrom, 'derivedFrom');
+    if (inputs.length > 0) {
+      // a list that holds itself would not end
+      if (depth === DEPTH) {
+        throw new RangeError(`More than ${DEPTH} levels of derivedFrom`);
+      }
+      copy['derivedFrom'] = Object.freeze(inputs.map((input) => rateCopy(input, depth + 1)));
+    }
+  }
+  return Object.freeze(copy) as unknown as RateJSON;
+}
+
 /** The fields of a transaction without its legs and notes, checked. */
-function header(source: Values): Omit<Transaction, 'legs' | 'residuals'> {
+function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates'> {
   const { id, effective, recorded, key, follows, description, metadata } = source;
   const result: {
-    -readonly [K in keyof Omit<Transaction, 'legs' | 'residuals'>]: Transaction[K];
+    -readonly [K in keyof Omit<Transaction, 'legs' | 'residuals' | 'rates'>]: Transaction[K];
   } = { id: string(id, 'id'), effective: day(effective, 'effective') };
   if (result.id === '') {
     throw new RangeError('id is empty');
@@ -397,12 +525,16 @@ function header(source: Values): Omit<Transaction, 'legs' | 'residuals'> {
 function check(value: unknown): Transaction {
   const source = fields(value, 'the transaction', TRANSACTION);
   const head = header(source);
-  const { legs, residuals } = source;
+  const { legs, residuals, rates } = source;
   const lines = list(legs, 'legs').map((item) => {
     const { account, amount } = fields(item, 'a leg', LEG);
     return leg(account, amount);
   });
   const notes = residuals === undefined ? [] : list(residuals, 'residuals').map(noteCopy);
+  const used = rates === undefined ? [] : list(rates, 'rates').map((item) => rateCopy(item, 0));
+  if (used.length > 0 && head.follows?.kind === 'reverses') {
+    throw new RangeError('A reversal has no rates');
+  }
   if (lines.length === 0 && notes.length === 0) {
     throw new RangeError('A transaction needs a leg or a residual');
   }
@@ -411,6 +543,7 @@ function check(value: unknown): Transaction {
     ...head,
     legs: Object.freeze(lines),
     ...(notes.length === 0 ? {} : { residuals: Object.freeze(notes) }),
+    ...(used.length === 0 ? {} : { rates: Object.freeze(used) }),
   });
 }
 
@@ -434,12 +567,13 @@ export function credit(account: string, amount: Money): Leg {
  * zero. The result is a copy, frozen at every depth.
  */
 export function transaction(legs: readonly Leg[], about: TransactionFields): Transaction {
-  const { id, effective, recorded, key, follows, description, metadata, residuals } = fields(
+  const { id, effective, recorded, key, follows, description, metadata, residuals, rates } = fields(
     about,
     'the fields',
     FIELDS,
   );
-  return check({ id, effective, recorded, key, follows, description, metadata, residuals, legs });
+  const given = { id, effective, recorded, key, follows, description, metadata };
+  return check({ ...given, residuals, rates, legs });
 }
 
 /**
@@ -450,7 +584,7 @@ export function transaction(legs: readonly Leg[], about: TransactionFields): Tra
  */
 export function reversal(
   entry: Transaction,
-  about: Omit<TransactionFields, 'follows' | 'residuals'>,
+  about: Omit<TransactionFields, 'follows' | 'residuals' | 'rates'>,
 ): Transaction {
   const target = check(entry);
   const { id, effective, recorded, key, description, metadata } = fields(
@@ -510,9 +644,63 @@ export function settle(
   });
 }
 
+/**
+ * Converts `amount` at `rate`, rounding once: it leaves `from` and passes through `trading`, which
+ * receives it and gives the value, in `rate.to`, to `to`. What rounding left out is noted on
+ * `trading` with `account`, and `rates` keeps the rate. A negative `amount` mirrors all of it. The
+ * rate's dates aren't compared with `effective`.
+ */
+export function exchange(about: ExchangeFields): Transaction {
+  const source = fields(about, 'the fields', EXCHANGE);
+  const { from, to, trading, account, amount, rate, rounding } = source;
+  const [giver, taker, hub, noteTo] = [from, to, trading, account].map(accountName) as [
+    string,
+    string,
+    string,
+    string,
+  ];
+  if ([giver, taker, noteTo].includes(hub)) {
+    throw new RangeError(`The trading account ${hub} is used twice`);
+  }
+  const given = amountCopy(amount);
+  if (given.minor === 0) {
+    throw new RangeError('The amount is zero');
+  }
+  // the rate is what its toJSON() writes, once: what is converted is what is kept
+  const write = object(rate, 'rate')['toJSON'];
+  if (typeof write !== 'function') {
+    throw new TypeError('rate must be a Rate');
+  }
+  const used = rateCopy(write.call(rate), 0);
+  if (used.from === used.to) {
+    throw new RangeError(`A rate from ${used.from} to itself`);
+  }
+  if (rounding !== undefined && typeof rounding !== 'string' && typeof rounding !== 'function') {
+    throw new TypeError('rounding must be a mode or a policy');
+  }
+  const at = { from: used.from, to: used.to, ratio: ratio(used.rate) } as Rate;
+  const { value, residual } = exact(given)
+    .convert(at)
+    .roundWithResidual(rounding as Parameters<ExactMoney['roundWithResidual']>[0]);
+  const legs = [
+    { account: giver, amount: negate(given) },
+    { account: hub, amount: given },
+  ];
+  if (value.minor !== 0) {
+    legs.push({ account: hub, amount: negate(value) }, { account: taker, amount: value });
+  }
+  return check({
+    ...header(source),
+    legs,
+    // exact - posted on trading, whose leg is the value negated
+    residuals: residual.isZero() ? [] : [{ account: noteTo, on: hub, amount: residual.negate() }],
+    rates: [used],
+  });
+}
+
 /** The JSON form of a transaction, which is checked first. */
 export function transactionToJSON(entry: Transaction): TransactionJSON {
-  const { legs, residuals, follows, metadata, ...rest } = check(entry);
+  const { legs, residuals, rates, follows, metadata, ...rest } = check(entry);
   return {
     version: 1,
     ...rest,
@@ -528,6 +716,8 @@ export function transactionToJSON(entry: Transaction): TransactionJSON {
             amount: { amount: `${amount.num}/${amount.den}`, currency: amount.currency },
           })),
         }),
+    // the checked ones are frozen
+    ...(rates === undefined ? {} : { rates: JSON.parse(JSON.stringify(rates)) as RateJSON[] }),
   };
 }
 
@@ -564,12 +754,10 @@ export function transactionFromJSON(json: unknown): Transaction {
   if (version !== 1) {
     throw new RangeError(`Unknown version ${version} of a transaction's JSON`);
   }
-  const { id, effective, recorded, key, follows, description, metadata, legs, residuals } = fields(
-    parsed,
-    'the JSON',
-    JSON_TRANSACTION,
-  );
+  const { id, effective, recorded, key, follows, description, metadata, legs, residuals, rates } =
+    fields(parsed, 'the JSON', JSON_TRANSACTION);
   return check({
+    rates,
     id,
     effective,
     recorded,
@@ -760,7 +948,9 @@ function sameContent(stored: Transaction, given: Transaction): boolean {
       const other = given.legs[index]!;
       return line.account === other.account && equals(line.amount, other.amount);
     }) &&
-    sameNotes(stored.residuals, given.residuals, (amount) => amount)
+    sameNotes(stored.residuals, given.residuals, (amount) => amount) &&
+    // both are copies of rateCopy, with their fields in one order: as text, trails and all
+    JSON.stringify(stored.rates) === JSON.stringify(given.rates)
   );
 }
 
@@ -899,7 +1089,7 @@ function foundCopy(
       : list(supports, 'found.supports').map((name) => string(name, 'a feature'));
   for (const name of features) {
     // a misspelt one would otherwise look like a feature the store lacks
-    if (name !== FEATURE) {
+    if (!(FEATURES as readonly string[]).includes(name)) {
       throw new RangeError(`Unknown feature ${JSON.stringify(name)} in found.supports`);
     }
   }
@@ -921,14 +1111,17 @@ function foundCopy(
   const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
     (entry) => entry !== undefined,
   );
-  // a store that does not list the feature would drop the notes, or check no expectation
-  if (
-    !features.includes(FEATURE) &&
-    (expected.length > 0 || [given, ...held].some((entry) => entry.residuals !== undefined))
-  ) {
-    throw new RangeError(
-      `The store does not support '${FEATURE}': list it in found.supports once it does`,
-    );
+  // a store that does not list a feature would drop what it names, or check no expectation
+  for (const feature of FEATURES) {
+    if (
+      !features.includes(feature) &&
+      ((feature === 'residuals' && expected.length > 0) ||
+        [given, ...held].some((entry) => entry[feature] !== undefined))
+    ) {
+      throw new RangeError(
+        `The store does not support '${feature}': list it in found.supports once it does`,
+      );
+    }
   }
   const refuse = (what: string): never => {
     throw new RangeError(`found ${what}`);
@@ -993,7 +1186,8 @@ function foundCopy(
  * `entry` and to each one found. Without a `chart`, the five default prefixes type accounts.
  *
  * A store that keeps residuals says so with `supports: ['residuals']`, loads into `carried` what is
- * stored for each pair and currency of `expect`, and passes `expect` on.
+ * stored for each pair and currency of `expect`, and passes `expect` on. One that keeps the rates
+ * lists 'rates'.
  */
 export function checkCommit(
   entry: Transaction,
@@ -1004,7 +1198,7 @@ export function checkCommit(
     readonly targetFollowedBy?: Transaction | undefined;
     readonly lastRecorded?: string | undefined;
     readonly carried?: readonly Carried[] | undefined;
-    readonly supports?: readonly 'residuals'[] | undefined;
+    readonly supports?: readonly ('residuals' | 'rates')[] | undefined;
   },
   chart?: Readonly<Record<string, { readonly type: AccountType }>>,
   expect?: Expectations,

@@ -126,7 +126,8 @@ function packageImportsOf(file: string, seen = new Set<string>()): Set<string> {
   seen.add(file);
   // without comments, whose examples import the package itself
   const text = readFileSync(file, 'utf8').replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
-  for (const match of text.matchAll(/(?:from|import)\s*\(?\s*'([^']+)'/g)) {
+  // not the field name 'from' in a list of fields
+  for (const match of text.matchAll(/(?<!['.\w])(?:from|import)\s*\(?\s*'([^']+)'/g)) {
     const specifier = match[1]!;
     if (specifier.startsWith('.')) {
       const resolved = join(dirname(file), specifier.replace(/\.js$/, '.ts'));

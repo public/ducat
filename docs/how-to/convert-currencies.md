@@ -73,6 +73,8 @@ value; // → 0.08 USD
 residual; // → -369/200000 USD (value + residual is the exact conversion)
 ```
 
+The ledger's [`exchange`](../reference/ledger.md#exchange) does this as a transaction: it converts, balances both currencies and notes the residual.
+
 For a longer chain that should round once at the end, keep the intermediate values as `ExactMoney` ([How to round to a policy](round-to-a-policy.md)).
 
 ## Total and sort amounts in several currencies

@@ -1213,6 +1213,7 @@
         "ledger.journal",
         "ledger.checkCommit",
         "ledger.settle",
+        "ledger.exchange",
         "levies.levyRule",
         "levies.assess"
       ]
@@ -3903,6 +3904,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.settle"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.exchange"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.exchange"
                 }
               }
             }
@@ -9015,6 +9037,43 @@
           }
         }
       },
+      "ledger.exchange": {
+        "type": "object",
+        "required": ["description", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["transaction"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "$ref": "#/$defs/ledgerTransaction"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
       "ledger.settle": {
         "type": "object",
         "required": ["description", "carried", "on", "account", "fields", "result"],
@@ -9451,6 +9510,7 @@
           }
         },
         "residuals": {},
+        "rates": {},
         "legs": {
           "type": "array",
           "items": {
