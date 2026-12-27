@@ -47,7 +47,7 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
     ("excel", 2878),
     ("finance", 2720),
     ("fixed", 28),
-    ("ledger", 246),
+    ("ledger", 432),
     ("levies", 1781),
     ("format", 8390),
     ("math", 750),
@@ -65,6 +65,7 @@ const CASES_PER_AREA: &[(&str, usize)] = &[
 const NOT_YET: &[(&str, &str)] = &[
     ("ledger.journal", "the ledger is not ported yet"),
     ("ledger.checkCommit", "the ledger is not ported yet"),
+    ("ledger.settle", "the ledger is not ported yet"),
     ("levies.levyRule", "levies are not ported yet"),
     ("levies.assess", "levies are not ported yet"),
 ];

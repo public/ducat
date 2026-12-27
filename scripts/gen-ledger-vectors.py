@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Reference vectors for ducat's ledger journal, computed with Python's standard library from
 docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempotency",
-"Reversals", "The two dates", "Storage"), independently of ducat's TypeScript:
+"Reversals", "The two dates", "Storage", "Rounding residuals"), independently of ducat's TypeScript:
 
 - a journal takes transactions one by one. It applies the rules of a transaction (accounts are
   non-empty segments joined by ':' with no ECMAScript white space at a segment's ends; no zero leg;
@@ -17,10 +17,19 @@ docs/explanation/ledger-design.md ("Accounts, balances and the journal", "Idempo
   `effective` and `recorded` bounds include, per currency in the order the currencies first appear
   among those legs, and is signed by the type of the account asked for;
 - the trial balance has a row per account and currency, sorted by UTF-16 code units, the net in
-  `debit` or `credit`, and totals per currency.
+  `debit` or `credit`, and totals per currency;
+- residual notes are what rounding left out. A transaction has a leg or a note; notes take no part
+  in the zero rule or the reports, are part of the content, are negated by a reversal, and both
+  their accounts are typed. What is carried for `on`, `account` and a currency is the exact sum of
+  the stored notes of exactly that pair;
+- a commit may expect carried amounts. After idempotency and `follows`, one that differs refuses it.
+  A store lists the feature `residuals` to be given any of this;
+- settling posts the whole minor units of a carried amount, toward zero, to `on` and `account`,
+  notes them and expects the amount it was computed from.
 
     spec/vectors/ledger/journal.json
     spec/vectors/ledger/commit.json
+    spec/vectors/ledger/settle.json
 
 checked by test/spec.test.ts.
 
@@ -39,7 +48,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 from spec_vectors import ISO4217_PUBLISHED, file_text, vector_path, write_or_check  # noqa: E402
 
 SEED = 20261226
-GENERATOR_VERSION = "2"
+GENERATOR_VERSION = "3"
 EXPONENT = {"EUR": 2, "USD": 2, "JPY": 0, "KWD": 3, "CLF": 4}
 # ECMAScript's WhiteSpace and LineTerminator, which String.prototype.trim removes
 WHITE_SPACE = (
@@ -47,6 +56,9 @@ WHITE_SPACE = (
     "\u2028\u2029\u202f\u205f\u3000\ufeff"
 )
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
+# an exact amount's one written form is in lowest terms; a reader takes any of this shape
+EXACT = re.compile(r"-?(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*)", re.ASCII)
+FEATURES = {"residuals"}
 DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", re.ASCII)
 INSTANT = re.compile(r"([0-9]{4}-[0-9]{2}-[0-9]{2})T([0-9]{2}):([0-9]{2}):([0-9]{2})\.[0-9]{3}Z", re.ASCII)
 DEFAULT_CHART = {
@@ -104,6 +116,62 @@ def read_follows(data) -> tuple:
     return (kind, target)
 
 
+def exact_text(value: Fraction) -> str:
+    return f"{value.numerator}/{value.denominator}"
+
+
+def read_exact(data) -> tuple:
+    """The currency and value of an exact amount's JSON form."""
+    if not isinstance(data, dict) or set(data) - {"amount", "currency"}:
+        raise Refused("type")
+    text, currency = data.get("amount"), data.get("currency")
+    if not isinstance(text, str) or not isinstance(currency, str):
+        raise Refused("type")
+    if currency not in EXPONENT or not EXACT.fullmatch(text):
+        raise Refused("range")
+    numerator, denominator = (int(part) for part in text.split("/"))
+    if denominator == 0:
+        raise Refused("range")
+    return currency, Fraction(numerator, denominator)
+
+
+def read_pair(data) -> tuple:
+    """`on`, `account`, currency and value of a note or of an expectation."""
+    if not isinstance(data, dict) or set(data) - {"on", "account", "amount"}:
+        raise Refused("type")
+    names = [data.get("on"), data.get("account")]
+    if not all(isinstance(name, str) for name in names):
+        raise Refused("type")
+    if not all(valid_account(name) for name in names):
+        raise Refused("range")
+    return (*names, *read_exact(data.get("amount")))
+
+
+def read_note(data) -> tuple:
+    on, account, currency, value = read_pair(data)
+    if value == 0 or on == account:
+        raise Refused("range")
+    return on, account, currency, value
+
+
+def read_sums(data) -> list:
+    """A list of carried amounts, one for a pair and currency at most."""
+    if not isinstance(data, list):
+        raise Refused("type")
+    entries = [read_pair(item) for item in data]
+    if len({entry[:3] for entry in entries}) != len(entries):
+        raise Refused("range")
+    return entries
+
+
+def read_expect(data) -> list:
+    if data is None:
+        return []
+    if not isinstance(data, dict) or set(data) - {"carried"}:
+        raise Refused("type")
+    return read_sums(data["carried"]) if "carried" in data else []
+
+
 def read_transaction(data: dict) -> dict:
     """A transaction's JSON form, with every rule a transaction has."""
     check_date(data["effective"])
@@ -115,7 +183,11 @@ def read_transaction(data: dict) -> dict:
         if data["key"] == "":
             raise Refused("range")
     follows = read_follows(data["follows"]) if "follows" in data else None
-    if data["id"] == "" or not data["legs"]:
+    notes = data.get("residuals", [])
+    if not isinstance(notes, list):
+        raise Refused("type")
+    notes = [read_note(item) for item in notes]
+    if data["id"] == "" or not (data["legs"] or notes):
         raise Refused("range")
     legs, sums = [], {}
     for leg in data["legs"]:
@@ -141,8 +213,10 @@ def read_transaction(data: dict) -> dict:
             tuple(sorted(data.get("metadata", {}).items())),
             follows,
             tuple((account, currency, value) for account, currency, value, _ in legs),
+            tuple(notes),
         ),
         "legs": legs,
+        "notes": notes,
     }
 
 
@@ -162,12 +236,13 @@ def chart_of(chart) -> dict:
     return types
 
 
-FOUND = ("byKey", "byId", "target", "targetFollowedBy", "lastRecorded")
+HELD = ("byKey", "byId", "target", "targetFollowedBy")
+FOUND = (*HELD, "lastRecorded", "carried", "supports")
 
 
 def check_answer(given: dict, found: dict) -> None:
     """Refuses what a store found if it is not what was asked for, or contradicts itself."""
-    stored = {name: value for name, value in found.items() if name != "lastRecorded"}
+    stored = {name: value for name, value in found.items() if name in HELD}
     last = found.get("lastRecorded")
     if "lastRecorded" in found:
         check_instant(last)
@@ -201,9 +276,25 @@ def check_answer(given: dict, found: dict) -> None:
             raise Refused("range")
 
 
-def decide(given: dict, found: dict, types: dict) -> str:
-    """What a commit of a checked transaction does, given what was found for it."""
+def check_supports(given: dict, found: dict, expected: list) -> None:
+    """A store that doesn't list `residuals` is not given any."""
+    supports = found.get("supports", [])
+    if not isinstance(supports, list) or not all(isinstance(name, str) for name in supports):
+        raise Refused("type")
+    if set(supports) - FEATURES:
+        raise Refused("range")
+    noted = [given] + [found[name] for name in HELD if name in found]
+    if "residuals" not in supports and (expected or any(entry["notes"] for entry in noted)):
+        raise Refused("range")
+
+
+def decide(given: dict, found: dict, types: dict, expected: list) -> str:
+    """What a commit of a checked transaction does, given what was found for it and the carried
+    amounts that are expected."""
     check_answer(given, found)
+    carried = {entry[:3]: entry[3] for entry in found.get("carried", [])}
+    if set(carried) != {entry[:3] for entry in expected}:
+        raise Refused("range")
     by_id, by_key = found.get("byId"), found.get("byKey")
     if by_id is not None and by_id["key"] != given["key"]:
         raise Refused("id")
@@ -215,7 +306,10 @@ def decide(given: dict, found: dict, types: dict) -> str:
         raise Refused("range")
     if "lastRecorded" in found and given["recorded"] < found["lastRecorded"]:
         raise Refused("recorded")
-    if any(type_of(types, leg[0]) is None for leg in given["legs"]):
+    named = [leg[0] for leg in given["legs"]]
+    for entry in given["notes"] + expected:
+        named += entry[:2]
+    if any(type_of(types, name) is None for name in named):
         raise Refused("account")
     if given["follows"] is not None:
         target = found.get("target")
@@ -223,22 +317,28 @@ def decide(given: dict, found: dict, types: dict) -> str:
             target is None
             or [(a, c, v) for a, c, v, _ in given["legs"]]
             != [(a, c, -v) for a, c, v, _ in target["legs"]]
+            or given["notes"] != [(o, a, c, -v) for o, a, c, v in target["notes"]]
             or "targetFollowedBy" in found
             or given["effective"] < target["effective"]
         ):
             raise Refused("follows")
+    if any(carried[entry[:3]] != entry[3] for entry in expected):
+        raise Refused("carried")
     return "write"
 
 
-def check_commit(data: dict, found: dict, chart=None) -> str:
+def check_commit(data: dict, found: dict, chart=None, expect=None) -> str:
     """The check of a commit on the JSON forms."""
     assert not set(found) - set(FOUND)
     given = read_transaction(data)
+    expected = read_expect(expect)
     read = {
-        name: value if name == "lastRecorded" else read_transaction(value)
-        for name, value in found.items()
+        name: read_transaction(value) if name in HELD else value for name, value in found.items()
     }
-    return decide(given, read, chart_of(chart))
+    if "carried" in read:
+        read["carried"] = read_sums(read["carried"])
+    check_supports(given, read, expected)
+    return decide(given, read, chart_of(chart), expected)
 
 
 def code_units(text: str) -> bytes:
@@ -261,13 +361,25 @@ class Journal:
         self.by_id = {}
         self.by_key = {}
         self.followed_by = {}
+        self.sums = {}
+
+    def carried(self, on, account, currency) -> str:
+        if not all(isinstance(value, str) for value in (on, account, currency)):
+            raise Refused("type")
+        for name in (on, account):
+            if not valid_account(name) or self.type_of(name) is None:
+                raise Refused("range")
+        if currency not in EXPONENT:
+            raise Refused("range")
+        return exact_text(self.sums.get((on, account, currency), Fraction(0)))
 
     def type_of(self, account: str):
         return type_of(self.chart, account)
 
-    def post(self, data: dict) -> tuple:
+    def post(self, data: dict, expect=None) -> tuple:
         """The outcome and the id of the transaction returned."""
         given = read_transaction(data)
+        expected = read_expect(expect)
         target = None if given["follows"] is None else given["follows"][1]
         found = {
             "byKey": self.by_key.get(given["key"]),
@@ -277,9 +389,14 @@ class Journal:
             "lastRecorded": self.stored[-1]["recorded"] if self.stored else None,
         }
         found = {name: value for name, value in found.items() if value is not None}
-        if decide(given, found, self.chart) == "duplicate":
+        found["carried"] = [
+            (*entry[:3], self.sums.get(entry[:3], Fraction(0))) for entry in expected
+        ]
+        if decide(given, found, self.chart, expected) == "duplicate":
             return "duplicate", found["byKey"]["id"]
         self.stored.append(given)
+        for note in given["notes"]:
+            self.sums[note[:3]] = self.sums.get(note[:3], Fraction(0)) + note[3]
         self.by_id[given["id"]] = given
         self.by_key[given["key"]] = given
         if target is not None:
@@ -357,12 +474,13 @@ def attempt(function, *arguments):
         return {"error": refused.kind}
 
 
-def row(description, posts, balances=(), trials=({},), chart=None):
-    """Runs the posts and then the queries on the model, and returns the vector's row."""
+def row(description, posts, balances=(), trials=({},), chart=None, expects=None, carried=None):
+    """Runs the posts and then the queries on the model, and returns the vector's row. `expects`
+    holds, by the position of a post, what it expects; `carried` the pairs to ask for."""
     journal = Journal(chart)
     outcomes, returned = [], []
-    for data in posts:
-        outcome = attempt(journal.post, data)
+    for index, data in enumerate(posts):
+        outcome = attempt(journal.post, data, (expects or {}).get(index))
         refused = isinstance(outcome, dict)
         outcomes.append(outcome["error"] if refused else outcome[0])
         returned.append(None if refused else outcome[1])
@@ -382,6 +500,13 @@ def row(description, posts, balances=(), trials=({},), chart=None):
         trialQueries=[dict(at) for at in trials],
         trialBalances=[attempt(journal.trial_balance, at) for at in trials],
     )
+    if expects is not None:
+        out["expects"] = [expects.get(index) for index in range(len(posts))]
+    if carried is not None:
+        out["carriedQueries"] = [
+            {"on": on, "account": account, "currency": currency} for on, account, currency in carried
+        ]
+        out["carried"] = [attempt(journal.carried, *query) for query in carried]
     return out
 
 
@@ -737,7 +862,7 @@ def random_row(rng: random.Random, number: int) -> dict:
 
 
 def undo(identifier, of: dict, **more):
-    """The reversal of a transaction in JSON form: its legs negated, in order."""
+    """The reversal of a transaction in JSON form: its legs and notes negated, in order."""
     legs = []
     for item in of["legs"]:
         text = item["amount"]["amount"]
@@ -745,7 +870,14 @@ def undo(identifier, of: dict, **more):
         legs.append(leg(item["account"], negated, item["amount"]["currency"]))
     more.setdefault("effective", of["effective"])
     more.setdefault("follows", {"kind": "reverses", "id": of["id"]})
+    if "residuals" in of:
+        more.setdefault("residuals", [negated_note(item) for item in of["residuals"]])
     return tx(identifier, legs, **more)
+
+
+def negated_note(item: dict) -> dict:
+    currency, value = read_exact(item["amount"])
+    return note(item["on"], item["account"], exact_text(-value), currency)
 
 
 def without(data: dict, name: str) -> dict:
@@ -979,11 +1111,13 @@ def commit_rows() -> list:
     second = undo("c", a, key="kc")
     fresh = move("n", "assets", "income")
 
-    def commit(description, data, found, chart=None):
+    def commit(description, data, found, chart=None, expect=None):
         out = {"description": description}
         if chart is not None:
             out["chart"] = chart
-        result = attempt(check_commit, data, found, chart)
+        if expect is not None:
+            out["expect"] = expect
+        result = attempt(check_commit, data, found, chart, expect)
         out.update(
             transaction=data,
             found=found,
@@ -1050,6 +1184,526 @@ def commit_rows() -> list:
         commit("a stored transaction that breaks a rule", back, held(target=a | {"legs": []})),
         commit("a stored transaction of a later kind", back, held(target=a | {"follows": {"kind": "captures", "id": "x"}})),
         commit("a contradiction before a conflict", a | {"key": "new"}, {"byId": a}),
+        *noted_commit_rows(commit, held),
+    ]
+
+
+def note(on, account, amount, currency="EUR"):
+    """A note or an expectation: `amount` is what is written."""
+    return {"account": account, "on": on, "amount": {"amount": amount, "currency": currency}}
+
+
+def noted(identifier, notes, legs=(), **more):
+    """A transaction with notes, which `tx` writes after the legs."""
+    return tx(identifier, list(legs), **more) | {"residuals": notes}
+
+
+def expecting(*entries):
+    return {"carried": list(entries)}
+
+
+TAX = ("liabilities:tax", "income:rounding")
+INTEREST = ("assets:receivable", "income:interest")
+
+
+def residual_rows() -> list:
+    nine = "2026-03-01T09:00:00.000Z"
+    earlier = "2026-03-01T08:59:59.999Z"
+    on, account = INTEREST
+    everywhere = [(on, account, "EUR"), (account, on, "EUR"), ("assets", account, "EUR"), (on, account, "USD")]
+    sale = move("s", "assets:bank", "income:sales")
+    day = noted("day-1", [note(on, account, "-11/3650")], sale["legs"])
+    alone = noted("alone", [note(on, account, "1/7300")])
+    two = noted(
+        "two",
+        [note(on, account, "1/3"), note(on, account, "1/6"), note(on, account, "-5/7", "USD"), note(*TAX, "243/20000")],
+    )
+    back = undo("back", two)
+    balances = [(name, {}) for name in ["assets", "income", "liabilities"]]
+
+    def refused(description, fault):
+        """One faulty note, alone and after a good one."""
+        good = note(on, account, "1/7")
+        return row(
+            description,
+            [noted("x", [fault]), noted("y", [good, fault]), noted("z", [good])],
+            carried=[(on, account, "EUR")],
+        )
+
+    amounts = ["1", "1.5/2", "+1/2", " 1/2", "1/2 ", "01/2", "1/02", "-01/2", "1/-2", "--1/2", "1//2", "/2", "1/", "1/2/3", "", "1e2/1", "١/2"]
+    rows = [
+        row(
+            "notes beside legs are carried by pair and currency, and change no report",
+            [day, two],
+            balances,
+            carried=everywhere + [(*TAX, "EUR"), (on, account, "JPY"), (on, on, "EUR")],
+        ),
+        row(
+            "a transaction of notes alone adds no row and no currency",
+            [alone, noted("usd", [note(on, account, "1/3", "USD")])],
+            balances,
+            carried=everywhere,
+        ),
+        row(
+            "a note's account needs no leg of its own, and an amount may round to nothing",
+            [noted("n", [note("expenses:fees:card", "income:rounding", "1/1000", "JPY")])],
+            [("expenses", {}), ("income", {})],
+            carried=[("expenses:fees:card", "income:rounding", "JPY"), ("expenses:fees", "income:rounding", "JPY")],
+        ),
+        row(
+            "what is carried has no account under `on` in it",
+            [noted("a", [note("assets:a", "income", "1/3")]), noted("b", [note("assets:a:b", "income", "1/5")])],
+            carried=[("assets:a", "income", "EUR"), ("assets:a:b", "income", "EUR"), ("assets", "income", "EUR")],
+        ),
+        row(
+            "a sum is exact and in lowest terms, however far from 2^53, and may be zero",
+            [
+                noted("a", [note(on, account, "1/9007199254740993"), note(on, account, "1/9007199254740997")]),
+                noted("b", [note(*TAX, "90071992547409931/7"), note(*TAX, "-90071992547409931/7")]),
+                noted("c", [note("assets", "income", "1/6"), note("assets", "income", "1/10"), note("assets", "income", "1/15")]),
+            ],
+            carried=[(on, account, "EUR"), (*TAX, "EUR"), ("assets", "income", "EUR")],
+        ),
+        row(
+            "a note not in lowest terms reads as its value",
+            [
+                noted("a", [note(on, account, "2/4")]),
+                noted("a", [note(on, account, "1/2")]),
+                noted("a", [note(on, account, "50/100")]),
+                noted("b", [note(on, account, "-22/7300")]),
+            ],
+            carried=[(on, account, "EUR")],
+        ),
+        row(
+            "notes are compared in order, by both accounts, currency and value",
+            [
+                two,
+                two | {"residuals": two["residuals"]},
+                two | {"residuals": two["residuals"][::-1]},
+                two | {"residuals": two["residuals"][:-1]},
+                two | {"residuals": two["residuals"] + [note(*TAX, "1/7")]},
+                two | {"residuals": two["residuals"][:-1] + [note(*TAX, "243/20001")]},
+                two | {"residuals": two["residuals"][:-1] + [note(*TAX, "243/20000", "USD")]},
+                two | {"residuals": two["residuals"][:-1] + [note("assets", TAX[1], "243/20000")]},
+                two | {"residuals": two["residuals"][:-1] + [note(TAX[0], "assets", "243/20000")]},
+                without(two, "residuals") | {"legs": sale["legs"]},
+                two,
+            ],
+            carried=everywhere,
+        ),
+        row(
+            "an empty list of notes is none",
+            [sale, sale | {"residuals": []}, noted("e", [])],
+        ),
+        row(
+            "a transaction needs a leg or a note",
+            [tx("a", []), noted("a", []), noted("a", [note(on, account, "1/7")])],
+            carried=[(on, account, "EUR")],
+        ),
+        row(
+            "notes don't balance the legs, and need no balance of their own",
+            [
+                noted("a", [note(on, account, "-1/100")], [leg("assets", "1.00"), leg("income", "-0.99")]),
+                noted("b", [note(on, account, "1/1")]),
+            ],
+            carried=[(on, account, "EUR")],
+        ),
+        row(
+            "both accounts of every note are typed by the chart",
+            [
+                noted("a", [note("cash", account, "1/7")]),
+                noted("b", [note(on, "rounding", "1/7")]),
+                noted("c", [note(on, account, "1/7"), note("cash", account, "1/7")]),
+                noted("d", [note(on, account, "1/7"), note(on, "rounding", "1/7")]),
+                noted("e", [note(on, account, "1/7")]),
+            ],
+            carried=[(on, account, "EUR"), ("cash", account, "EUR"), (on, "rounding", "EUR"), ("cash", "cash", "EUR")],
+        ),
+        row(
+            "a chart given types a note's accounts",
+            [noted("a", [note("till", "rounding", "1/7")])],
+            chart={"till": {"type": "asset"}, "rounding": {"type": "income"}},
+            carried=[("till", "rounding", "EUR")],
+        ),
+        row(
+            "carried refuses a name that is none or has no type, and an unknown currency",
+            [alone],
+            carried=[
+                ("assets:", account, "EUR"),
+                (on, " income", "EUR"),
+                ("cash", account, "EUR"),
+                (on, "cash", "EUR"),
+                (on, account, "XYZ"),
+                (7, account, "EUR"),
+                (on, None, "EUR"),
+                (on, account, 978),
+            ],
+        ),
+        row(
+            "a reversal negates the notes in order, and a reversed pair carries nothing",
+            [two, back, back, undo("again", back)],
+            carried=everywhere + [(*TAX, "EUR")],
+        ),
+        row(
+            "a reversed pair carries nothing",
+            [day, undo("back", day)],
+            balances,
+            carried=everywhere,
+        ),
+        row(
+            "a reversal has the target's notes negated, in order",
+            [
+                two,
+                undo("a", two, residuals=two["residuals"]),
+                undo("b", two, residuals=back["residuals"][::-1]),
+                undo("c", two, residuals=back["residuals"][:-1]),
+                undo("d", two, residuals=back["residuals"] + [note(*TAX, "1/7")]),
+                without(undo("e", two), "residuals") | {"legs": sale["legs"]},
+                undo("f", two, residuals=back["residuals"][:-1] + [note(*TAX, "-243/20001")]),
+                undo("g", two, residuals=back["residuals"][:-1] + [note(*TAX, "-243/20000", "USD")]),
+                undo("h", two, residuals=back["residuals"][:-1] + [note("assets", TAX[1], "-243/20000")]),
+                undo("i", two, residuals=back["residuals"][:-1] + [note(TAX[0], "assets", "-243/20000")]),
+                undo("j", two),
+            ],
+            carried=everywhere,
+        ),
+        row(
+            "idempotency and recorded come before what a note or an expectation names",
+            [
+                day,
+                day | {"recorded": earlier},
+                noted("u", [note("cash", account, "1/7")], recorded=earlier),
+                day | {"residuals": [note("cash", account, "1/7")]},
+            ],
+            expects={1: expecting(note("cash", account, "1/1")), 2: expecting(note(on, account, "9/1"))},
+        ),
+        row(
+            "an expectation that holds writes, and one that does not stores nothing",
+            [
+                alone,
+                noted("a", [note(on, account, "1/7")]),
+                noted("b", [note(on, account, "1/7")]),
+                noted("c", [note(on, account, "1/7")]),
+                sale,
+                sale | {"id": "t", "recorded": nine},
+                sale | {"id": "v"},
+            ],
+            expects={
+                0: expecting(note(on, account, "0/1")),
+                1: expecting(note(on, account, "1/7300")),
+                2: expecting(note(on, account, "1/7300")),
+                3: {},
+                4: expecting(note(*TAX, "0/1"), note(on, account, "1/1")),
+                5: expecting(),
+                6: expecting(note(on, account, "2087/7300"), note(*TAX, "0/1")),
+            },
+            carried=[(on, account, "EUR")],
+        ),
+        row(
+            "an expectation is of one pair and currency, by value",
+            [
+                two,
+                move("a", "assets", "income"),
+                move("b", "assets", "income"),
+                move("c", "assets", "income"),
+                move("d", "assets", "income"),
+                move("e", "assets", "income"),
+                move("f", "assets", "income"),
+            ],
+            expects={
+                1: expecting(note(account, on, "1/2")),
+                2: expecting(note(on, account, "-5/7")),
+                3: expecting(note("assets", account, "1/2")),
+                4: expecting(note(on, on, "1/1")),
+                5: expecting(note(on, account, "2/4"), note(on, account, "-5/7", "USD"), note(on, account, "0/1", "JPY")),
+                6: expecting(note(on, on, "0/1")),
+            },
+        ),
+        row(
+            "the retry of what expected an amount is a duplicate although the amount has changed",
+            [alone, noted("a", [note(on, account, "-1/7300")]), noted("a", [note(on, account, "-1/7300")])],
+            expects={1: expecting(note(on, account, "1/7300")), 2: expecting(note(on, account, "1/7300"))},
+            carried=[(on, account, "EUR")],
+        ),
+        row(
+            "carried is checked after follows",
+            [day, undo("a", day, follows={"kind": "reverses", "id": "nothing"}), undo("b", day)],
+            expects={1: expecting(note(on, account, "1/1")), 2: expecting(note(on, account, "1/1"))},
+        ),
+        row(
+            "the accounts of an expectation are typed, as those of a note",
+            [
+                move("a", "assets", "income"),
+                move("b", "assets", "income"),
+                move("c", "assets", "income"),
+                move("d", "assets", "income"),
+            ],
+            expects={
+                0: expecting(note("cash", account, "0/1")),
+                1: expecting(note(on, "rounding", "0/1")),
+                2: expecting(note(on, account, "0/1"), note("cash", account, "0/1")),
+                3: expecting(note(on, account, "0/1")),
+            },
+        ),
+        row(
+            "an expectation that is none of the right shape stores nothing",
+            [move(name, "assets", "income") for name in "abcdefghijk"],
+            expects={
+                0: expecting(note(on, account, "0/1"), note(on, account, "0/1")),
+                1: expecting(note(*TAX, "0/1"), note(on, account, "0/1"), note(on, account, "1/1")),
+                2: expecting(note(on, "assets:", "0/1")),
+                3: expecting(note(on, account, "0/1"), note("assets:", account, "0/1")),
+                4: expecting(note(on, account, "0.0")),
+                5: expecting(note(on, account, "0/0")),
+                6: {"carried": {}},
+                7: {"carried": None},
+                8: {"balance": []},
+                9: expecting(without(note(on, account, "0/1"), "on")),
+                10: expecting(note(on, account, "0/1") | {"why": "x"}),
+            },
+        ),
+        *[refused(f"a note amount written '{text}' is refused", note(on, account, text)) for text in amounts],
+        refused("a zero note is refused", note(on, account, "0/1")),
+        refused("a zero note with a sign is refused", note(on, account, "-0/7")),
+        refused("a zero denominator is refused", note(on, account, "1/0")),
+        refused("an amount that is no string is refused", note(on, account, 7)),
+        refused("an unknown currency is refused", note(on, account, "1/7", "XYZ")),
+        refused("a note on an account name that is none is refused", note("assets:", account, "1/7")),
+        refused("a note to an account name that is none is refused", note(on, "income: x", "1/7")),
+        refused("a note to the account it is on is refused", note(on, on, "1/7")),
+        refused("an unknown field of a note is refused", note(on, account, "1/7") | {"why": "x"}),
+        refused("an unknown field of a note amount is refused", {"on": on, "account": account, "amount": {"amount": "1/7", "currency": "EUR", "why": "x"}}),
+        refused("a note without on is refused", without(note(on, account, "1/7"), "on")),
+        refused("a note without an account is refused", without(note(on, account, "1/7"), "account")),
+        refused("a note without an amount is refused", without(note(on, account, "1/7"), "amount")),
+        refused("a note that is no object is refused", "1/7"),
+        row(
+            "residuals that are no list are refused",
+            [sale | {"residuals": value} for value in [None, {}, "", 0]],
+        ),
+    ]
+    return rows
+
+
+def noted_row(rng: random.Random, number: int) -> dict:
+    """A random sequence of notes, settlements with their expectations, reversals and retries."""
+    ons = ["assets:receivable", "liabilities:tax", "assets:fx"]
+    tos = ["income:rounding", "income:interest"]
+    currencies = ["EUR", "JPY", "KWD"]
+    model = Journal()
+    posts, expects = [], {}
+    clock = datetime.datetime(2026, 3, 1, 9)
+    pairs = [(rng.choice(ons), rng.choice(tos), rng.choice(currencies)) for _ in range(3)]
+
+    def value():
+        denominator = rng.choice([3, 7, 100, 3650, 36500, rng.randrange(1, 10**6)])
+        sign = rng.choice([1, -1])
+        return Fraction(sign * rng.randrange(1, 3 * denominator), denominator * rng.choice([1, 10, 100]))
+
+    for index in range(rng.randrange(8, 24)):
+        clock += datetime.timedelta(milliseconds=rng.choice([0, 1, 1000]))
+        moment = clock.strftime("%Y-%m-%dT%H:%M:%S.") + f"{clock.microsecond // 1000:03d}Z"
+        kind = rng.random()
+        stored = [data for data in posts if data["id"] in model.by_id]
+        expect = None
+        data = None
+        if kind < 0.3:  # settle a pair, sometimes from a stale amount
+            on, account, currency = rng.choice(pairs)
+            carried = model.sums.get((on, account, currency), Fraction(0))
+            if rng.random() < 0.2:
+                carried += rng.choice([1, -1]) * Fraction(rng.choice([1, 100, 1000]), rng.choice([1, 7]))
+            made = settle(carried, currency, on, account, f"s{index}", recorded=moment)
+            if made is not None:
+                data, expect = made
+        elif stored and kind < 0.4:
+            target = rng.choice(stored)
+            data = undo(f"r{index}", target, recorded=moment, effective="2026-04-01")
+        elif posts and kind < 0.5:
+            position = rng.randrange(len(posts))
+            data, expect = posts[position], expects.get(position)
+            if rng.random() < 0.3:
+                data = data | {"id": f"again{index}", "key": data.get("key", data["id"])}
+        if data is None:
+            notes = []
+            for _ in range(rng.choice([1, 1, 2, 3])):
+                on, account, currency = rng.choice(pairs)
+                notes.append(note(on, account, exact_text(value()), currency))
+            legs = []
+            if rng.random() < 0.4:
+                legs = move("x", "assets:bank", "income:sales", "1.00")["legs"]
+            data = noted(f"t{index}", notes, legs, recorded=moment, effective=rng.choice(["2026-03-01", "2026-03-02"]))
+        if expect is not None:
+            expects[len(posts)] = expect
+        posts.append(data)
+        attempt(model.post, data, expect)
+    queries = sorted(set(pairs)) + [(rng.choice(ons), rng.choice(tos), rng.choice(currencies))]
+    return row(
+        f"random notes and settlements {number}",
+        posts,
+        [("assets", {}), ("income", {})],
+        expects=expects,
+        carried=queries,
+    )
+
+
+def settle(carried: Fraction, currency: str, on: str, account: str, identifier: str, **fields):
+    """The transaction and the expectation of a settlement, or None."""
+    for name in (on, account):
+        if not valid_account(name):
+            raise Refused("range")
+    if on == account:
+        raise Refused("range")
+    fields.setdefault("effective", "2026-03-31")
+    check_date(fields["effective"])
+    if "recorded" in fields and fields["recorded"] is not None:
+        check_instant(fields["recorded"])
+    if identifier == "" or fields.get("key") == "":
+        raise Refused("range")
+    scale = EXPONENT[currency]
+    minor = abs(carried.numerator) * 10**scale // carried.denominator
+    if minor == 0:
+        return None
+    whole = Fraction(minor if carried > 0 else -minor, 10**scale)
+    legs = [
+        leg(on, money(whole, currency, scale)["amount"], currency),
+        leg(account, money(-whole, currency, scale)["amount"], currency),
+    ]
+    effective = fields.pop("effective")
+    recorded = fields.pop("recorded", "2026-03-31T09:00:00.000Z")
+    data = noted(identifier, [note(on, account, exact_text(-whole), currency)], legs, effective=effective, recorded=recorded, **fields)
+    return data, expecting(note(on, account, exact_text(carried), currency))
+
+
+def settle_rows() -> list:
+    on, account = INTEREST
+
+    def made(about, carried, currency="EUR", on=on, account=account, **fields):
+        given = {"id": "settle-1", "effective": "2026-03-31", **fields}
+        out = {
+            "description": about,
+            "carried": {"amount": exact_text(carried), "currency": currency},
+            "on": on,
+            "account": account,
+            "fields": given,
+        }
+        rest = {name: value for name, value in given.items() if name != "id"}
+        rest.setdefault("recorded", None)
+        result = attempt(lambda: settle(carried, currency, on, account, given["id"], **rest))
+        if isinstance(result, tuple):
+            data, expect = result
+            if "recorded" not in given:
+                data = without(data, "recorded")
+            result = {"transaction": data, "expect": expect}
+        out["result"] = result
+        return out
+
+    half = Fraction(1, 200)
+    return [
+        made("thirty days of interest: the whole cents, toward zero", Fraction(-33, 365)),
+        made("the other sign", Fraction(33, 365)),
+        made("one cent exactly", Fraction(1, 100)),
+        made("less than a cent is nothing to post", Fraction(99, 10000)),
+        made("less than a cent below zero", Fraction(-99, 10000)),
+        made("zero", Fraction(0)),
+        made("half a cent is not rounded up", half),
+        made("a cent and a half keeps the half", Fraction(3, 200)),
+        made("a currency with no decimals", Fraction(-7, 2), "JPY"),
+        made("less than one yen", Fraction(1, 2), "JPY"),
+        made("a currency with three decimals", Fraction(12345, 10000), "KWD"),
+        made("beyond 2^53 minor units", Fraction(10**20 + 1, 7)),
+        made("every other field is taken", Fraction(1, 3), recorded="2026-03-31T09:00:00.000Z", key="k", description="d", metadata={"a": "b"}),
+        made("the account it is on, though nothing is carried", Fraction(0), account=on),
+        made("an account name that is none, though nothing is carried", Fraction(0), account="income:"),
+        made("an on that is none, though nothing is carried", Fraction(0), on=""),
+        made("a date that is none, though nothing is carried", Fraction(0), effective="2026-02-30"),
+        made("a recorded that is none, though nothing is carried", Fraction(0), recorded="2026-03-31"),
+        made("an empty id, though nothing is carried", Fraction(0), id=""),
+        made("an empty key, though nothing is carried", Fraction(0), key=""),
+    ]
+
+
+def build_settle() -> str:
+    return file_text(
+        "ledger",
+        "settle",
+        "Settling a carried amount: the transaction and the expectation, or nothing.",
+        provenance(),
+        [{"op": "ledger.settle", "description": "One case per row.", "rows": settle_rows()}],
+    )
+
+
+def noted_commit_rows(commit, held) -> list:
+    on, account = INTEREST
+    plain = move("p", "assets:bank", "income:sales", key="kp")
+    one = note(on, account, "1/7")
+    day = noted("d", [one], key="kd")
+    back = undo("b", day, key="kb")
+    again = undo("c", day, key="kc")
+    seven = note(on, account, "1/7")
+    none = note(*TAX, "0/1")
+    wants = expecting(seven, none)
+    sums = [seven, none]
+    able = ["residuals"]
+
+    def notes(**found):
+        return held(supports=able, **found)
+
+    return [
+        commit("notes, to a store that lists them", day, notes()),
+        commit("notes, to a store that lists nothing", day, held()),
+        commit("notes, to a store with an empty list", day, held(supports=[])),
+        commit("legs alone, to a store that lists notes", plain, notes()),
+        commit("legs alone, to a store with an empty list", plain, held(supports=[])),
+        commit("an expectation, to a store that lists nothing", plain, held(carried=[none]), expect=expecting(none)),
+        commit("an expectation of nothing, to such a store", plain, held(), expect={"carried": []}),
+        commit("a feature that is not known", plain, held(supports=["pending"])),
+        commit("a second feature that is not known", day, held(supports=["residuals", "book"])),
+        commit("a feature misspelt", plain, held(supports=["residual"])),
+        commit("a feature listed twice", day, held(supports=["residuals", "residuals"])),
+        commit("supports that is no list", plain, held(supports="residuals")),
+        commit("supports that is null", plain, held(supports=None)),
+        commit("a feature that is no string", day, held(supports=["residuals", 6])),
+        commit("a found byKey with notes, not listed", day, held(byKey=day)),
+        commit("a found byId with notes, not listed", plain, held(byId=plain | {"residuals": [one], "key": "other"})),
+        commit("a found target with notes, not listed", undo("b", plain) | {"follows": {"kind": "reverses", "id": "d"}}, held(target=day)),
+        commit(
+            "a found targetFollowedBy with notes, not listed",
+            undo("c", plain, key="kc"),
+            held(target=plain, targetFollowedBy=undo("b", plain, key="kb") | {"residuals": [one]}),
+        ),
+        commit("not listed, before a conflict", day | {"effective": "2026-03-02"}, held(byKey=day, byId=day)),
+        commit("not listed, before recorded", day | {"recorded": "2026-01-01T00:00:00.000Z"}, held()),
+        commit("a retry with notes", day, notes(byKey=day, byId=day)),
+        commit("the key with other notes", day | {"residuals": [note(on, account, "1/8")]}, notes(byKey=day, byId=day)),
+        commit("a note whose on the chart does not type", noted("n", [note("cash", account, "1/7")]), notes()),
+        commit("a second note whose account it does not type", noted("n", [one, note(on, "rounding", "1/7")]), notes()),
+        commit("a reversal of notes alone", back, notes(target=day)),
+        commit("a reversal that keeps the sign", back | {"residuals": [one]}, notes(target=day)),
+        commit("a second reversal of notes", again, notes(target=day, targetFollowedBy=back)),
+        commit("what is expected is carried", day, notes(carried=sums), expect=wants),
+        commit("carried in another order", day, notes(carried=sums[::-1]), expect=wants),
+        commit("carried in other terms", day, notes(carried=[note(on, account, "2/14"), none]), expect=wants),
+        commit("the first differs", day, notes(carried=[note(on, account, "1/8"), none]), expect=wants),
+        commit("the second differs", day, notes(carried=[seven, note(*TAX, "1/7")]), expect=wants),
+        commit("an expectation with legs alone", plain, notes(carried=sums), expect=wants),
+        commit("nothing expected and an empty list", plain, notes(carried=[])),
+        commit("carried though nothing is expected", plain, notes(carried=[none])),
+        commit("no carried though something is expected", day, notes(), expect=wants),
+        commit("the second expected is not loaded", day, notes(carried=[seven]), expect=wants),
+        commit("one is loaded that was not asked for", day, notes(carried=sums), expect=expecting(seven)),
+        commit("one is loaded twice", day, notes(carried=[seven, none, seven]), expect=wants),
+        commit("another pair is loaded", day, notes(carried=[seven, note(account, on, "0/1")]), expect=wants),
+        commit("another currency is loaded", day, notes(carried=[seven, note(*TAX, "0/1", "USD")]), expect=wants),
+        commit("a carried amount that is none", day, notes(carried=[seven, note(*TAX, "0")]), expect=wants),
+        commit("carried that is no list", plain, notes(carried={})),
+        commit("a retry loads what is expected too", day, notes(byKey=day, byId=day), expect=wants),
+        commit("a retry is a duplicate although what is carried differs", day, notes(byKey=day, byId=day, carried=[note(on, account, "2/7"), none]), expect=wants),
+        commit("a missing carried before a conflict", day | {"effective": "2026-03-02"}, notes(byKey=day, byId=day), expect=wants),
+        commit("recorded before carried", day | {"recorded": "2026-01-01T00:00:00.000Z"}, notes(carried=[note(on, account, "2/7"), none]), expect=wants),
+        commit("an expected account the chart does not type", plain, notes(carried=[note("cash", account, "0/1")]), expect=expecting(note("cash", account, "0/1"))),
+        commit("accounts before carried", noted("n", [note("cash", account, "1/7")]), notes(carried=[note(on, account, "1/1")]), expect=expecting(seven)),
+        commit("follows before carried", again, notes(target=day, targetFollowedBy=back, carried=[note(on, account, "1/1")]), expect=expecting(seven)),
+        commit("two expectations of one pair", day, notes(carried=[seven]), expect=expecting(seven, seven)),
     ]
 
 
@@ -1089,6 +1743,12 @@ def build() -> str:
             "description": "Random sequences with keys and reversals.",
             "rows": [keyed_row(keyed, number) for number in range(60)],
         },
+        {"op": "ledger.journal", "description": "Residual notes and expectations.", "rows": residual_rows()},
+        {
+            "op": "ledger.journal",
+            "description": "Random sequences of notes and settlements.",
+            "rows": [noted_row(random.Random(SEED + 2 + number), number) for number in range(60)],
+        },
     ]
     return file_text(
         "ledger",
@@ -1101,6 +1761,10 @@ def build() -> str:
 
 if __name__ == "__main__":
     write_or_check(
-        {vector_path("ledger", "journal"): build(), vector_path("ledger", "commit"): build_commit()},
+        {
+            vector_path("ledger", "journal"): build(),
+            vector_path("ledger", "commit"): build_commit(),
+            vector_path("ledger", "settle"): build_settle(),
+        },
         "python3 scripts/gen-ledger-vectors.py",
     )

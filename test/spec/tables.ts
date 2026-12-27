@@ -29,6 +29,10 @@ import {
   LedgerConflictError,
   transactionFromJSON,
   type Journal,
+  settle,
+  transactionToJSON,
+  type Carried,
+  type Expectations,
 } from '../../src/ledger.js';
 import {
   assess,
@@ -1185,6 +1189,39 @@ function checkSpellOut(row: Row, _index: number, parameters: Row): string[] {
 
 // --- the ledger's journal, from a model in Python ----------------------------------------------------
 
+// an exact amount of a row, in the form a transaction's JSON writes a residual's
+function ledgerExact(value: unknown): ExactMoney {
+  const { amount, currency } = value as { amount: string; currency: string };
+  const [num, den] = /^-?\d+\/[1-9]\d*$/.test(amount) ? amount.split('/') : [];
+  if (num === undefined || den === undefined) {
+    throw new RangeError(`no exact amount: ${amount}`);
+  }
+  return exact(fromMinor(BigInt(num), currency, 0)).divide(BigInt(den));
+}
+
+// what a row expects or found, with each amount built; other shapes go through as they are
+function ledgerEntries(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map((item: unknown) =>
+        typeof item === 'object' && item !== null && 'amount' in item
+          ? { ...item, amount: ledgerExact(item.amount) }
+          : item,
+      )
+    : value;
+}
+
+function ledgerExpect(value: unknown): Expectations | undefined {
+  if (value === null || value === undefined) {
+    return undefined;
+  }
+  const expect = value as Row;
+  return (
+    'carried' in expect ? { ...expect, carried: ledgerEntries(expect['carried']) } : expect
+  ) as Expectations;
+}
+
+const noteText = ({ num, den }: ExactMoney) => `${num}/${den}`;
+
 /** What a call returns, or the error it throws as the spec names it. */
 function ledgerOutcome<T>(call: () => T): T | { error: string } {
   try {
@@ -1218,6 +1255,15 @@ function journalResults(books: Journal, row: Row): Row {
           .map(specMoney),
       ),
     ),
+    ...(row['carriedQueries'] === undefined
+      ? {}
+      : {
+          carried: (row['carriedQueries'] as readonly Row[]).map(({ on, account, currency }) =>
+            ledgerOutcome(() =>
+              noteText(books.carried(on as string, account as string, currency as string)),
+            ),
+          ),
+        }),
     trialBalances: (row['trialQueries'] as readonly Row[]).map((at) =>
       ledgerOutcome(() => {
         const { rows, totals } = books.trialBalance(at);
@@ -1240,8 +1286,11 @@ function checkJournal(row: Row): string[] {
     : never;
   const books = journal({ chart });
   const returned: (string | null)[] = [];
-  const outcomes = (row['post'] as readonly unknown[]).map((json) => {
-    const posted = ledgerOutcome(() => books.post(transactionFromJSON(json)));
+  const expects = (row['expects'] ?? []) as readonly unknown[];
+  const outcomes = (row['post'] as readonly unknown[]).map((json, index) => {
+    const posted = ledgerOutcome(() =>
+      books.post(transactionFromJSON(json), ledgerExpect(expects[index])),
+    );
     if ('error' in posted) {
       returned.push(null);
       return posted.error;
@@ -1271,19 +1320,55 @@ function checkJournal(row: Row): string[] {
 
 // the found transactions of a row are JSON, which is how a store holds them
 function checkCommitRow(row: Row): string[] {
-  const { lastRecorded, ...stored } = row['found'] as Row;
+  const { lastRecorded, carried, supports, ...stored } = row['found'] as Row;
   const decided = ledgerOutcome(() => {
     const found = Object.fromEntries(
       Object.entries(stored).map(([name, json]) => [name, transactionFromJSON(json)]),
     );
     return checkCommit(
       transactionFromJSON(row['transaction']),
-      lastRecorded === undefined ? found : { ...found, lastRecorded: lastRecorded as string },
+      {
+        ...found,
+        ...(lastRecorded === undefined ? {} : { lastRecorded: lastRecorded as string }),
+        ...(carried === undefined ? {} : { carried: ledgerEntries(carried) as Carried[] }),
+        ...(supports === undefined ? {} : { supports: supports as 'residuals'[] }),
+      },
       row['chart'] as Parameters<typeof checkCommit>[2],
+      ledgerExpect(row['expect']),
     );
   });
   const result = typeof decided === 'string' ? decided : decided.error;
   return result === row['result'] ? [] : [`${String(row['description'])}: ${result}`];
+}
+
+function checkSettleRow(row: Row): string[] {
+  const settled = ledgerOutcome(() => {
+    const result = settle({
+      ...(row['fields'] as { id: string; effective: string }),
+      on: row['on'] as string,
+      account: row['account'] as string,
+      carried: ledgerExact(row['carried']),
+    });
+    if (result === undefined) {
+      return null;
+    }
+    const { transaction, expect } = result;
+    return {
+      transaction: transactionToJSON(transaction),
+      expect: {
+        carried: expect.carried!.map(({ on, account, amount }) => ({
+          account,
+          on,
+          amount: { amount: noteText(amount), currency: amount.currency },
+        })),
+      },
+    };
+  });
+  // as JSON, in which the row's Money has no scale
+  const actual = JSON.parse(JSON.stringify(settled)) as unknown;
+  return isDeepStrictEqual(actual, row['result'])
+    ? []
+    : [`${String(row['description'])}: ${JSON.stringify(actual)}`];
 }
 
 // an exact value as the levies vectors write it: major units, reduced
@@ -1422,6 +1507,7 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
     checkRow: checkJournal,
   },
   'ledger.checkCommit': { expects: ['result'], checkRow: checkCommitRow },
+  'ledger.settle': { expects: ['result'], checkRow: checkSettleRow },
   ...RATE_OPERATIONS,
   ...SOURCE_OPERATIONS,
   ...WIRE_OPERATIONS,

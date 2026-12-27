@@ -74,6 +74,41 @@ loaded.balance('assets:receivable').get('EUR'); // → 121.00 EUR
 loaded.get('order-7')?.id; // → 'inv-7'
 ```
 
+## What rounding left out
+
+A posted leg is whole money. Note what rounding left out beside it, and settle it when it has come to a whole cent or more. Here two days of interest, at a rate that is an illustration:
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+import { credit, debit, journal, settle, transaction } from '@ducatjs/money/ledger';
+
+const books = journal();
+const on = 'assets:receivable';
+const account = 'income:interest';
+const recorded = '2026-04-01T09:00:00.000Z';
+// 5% a year on 1,000 EUR, over 365 days
+const day = exact(money('1000', 'EUR')).percentage('5').divide(365).roundWithResidual();
+for (const effective of ['2026-03-01', '2026-03-02']) {
+  books.post(
+    transaction([debit(on, day.value), credit(account, day.value)], {
+      id: `interest ${effective}`,
+      effective,
+      recorded,
+      // a debit's note is the residual, a credit's is residual.negate()
+      residuals: [{ on, account, amount: day.residual }],
+    }),
+  );
+}
+const carried = books.carried(on, account, 'EUR');
+carried; // → -11/1825 EUR
+
+// less than a cent: nothing to post yet
+settle({ carried, on, account, id: 'settle-1', effective: '2026-03-31', recorded }); // → undefined
+```
+
+When `settle` returns a transaction, post it with its `expect`, so that it is stored only while what is carried is still what it was computed from. [Who notes what](../reference/ledger.md#who-notes-what) shows a conversion, a tax and a month of interest.
+
 ## Before you rely on it
 
 - `journal()` is memory only: what it holds is gone when the program ends. A database implements [`LedgerStore`](../reference/ledger.md#writing-a-store) and must check and write in one atomic step.

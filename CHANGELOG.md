@@ -23,6 +23,13 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   Other content under a stored key, a stored id under another key and a reversal that isn't
   exact, or is a second one, are refused with a `LedgerConflictError`. With them `/ledger` adds
   5.91 kB gzipped over the core.
+- Rounding residuals in `@ducatjs/money/ledger`: a transaction may carry `residuals`, notes of
+  what rounding left out of a leg (`exact - posted`, an `ExactMoney`), and may be notes alone.
+  `journal.carried(on, account, currency)` sums them, and `settle()` posts the whole minor units of
+  that sum, with expectations (`post(t, expect)`, `commit(t, expect)`, `checkCommit`'s fourth
+  argument) so that it can't be posted twice: a `LedgerConflictError` with reason `carried`. A store
+  lists `supports: ['residuals']` once it keeps the notes; without it `checkCommit` refuses them.
+  `/ledger` adds 7.30 kB gzipped over the core.
 - `@ducatjs/money/levies`, the first part of an engine for taxes, duties and fees set by law:
   `levyRule` checks a rule given as plain data, and `assess` applies it to a document's lines, with
   percent levies, rates per unit of a line's `quantity`, sums and the greatest or least of rates,

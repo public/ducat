@@ -1,0 +1,147 @@
+[
+  {
+    "version": 1,
+    "id": "int-1",
+    "effective": "2026-03-01",
+    "recorded": "2026-04-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:receivable",
+        "amount": {
+          "amount": "0.14",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:interest",
+        "amount": {
+          "amount": "-0.14",
+          "currency": "EUR"
+        }
+      }
+    ],
+    "residuals": [
+      {
+        "account": "income:interest",
+        "on": "assets:receivable",
+        "amount": {
+          "amount": "-11/3650",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "int-2",
+    "effective": "2026-03-02",
+    "recorded": "2026-04-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:receivable",
+        "amount": {
+          "amount": "0.14",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:interest",
+        "amount": {
+          "amount": "-0.14",
+          "currency": "EUR"
+        }
+      }
+    ],
+    "residuals": [
+      {
+        "account": "income:interest",
+        "on": "assets:receivable",
+        "amount": {
+          "amount": "-11/3650",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "int-30",
+    "effective": "2026-03-30",
+    "recorded": "2026-04-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:receivable",
+        "amount": {
+          "amount": "0.14",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:interest",
+        "amount": {
+          "amount": "-0.14",
+          "currency": "EUR"
+        }
+      }
+    ],
+    "residuals": [
+      {
+        "account": "income:interest",
+        "on": "assets:receivable",
+        "amount": {
+          "amount": "-154/1825",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "int-settle",
+    "effective": "2026-03-31",
+    "recorded": "2026-04-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:receivable",
+        "amount": {
+          "amount": "-0.09",
+          "currency": "EUR"
+        }
+      },
+      {
+        "account": "income:interest",
+        "amount": {
+          "amount": "0.09",
+          "currency": "EUR"
+        }
+      }
+    ],
+    "residuals": [
+      {
+        "account": "income:interest",
+        "on": "assets:receivable",
+        "amount": {
+          "amount": "9/100",
+          "currency": "EUR"
+        }
+      }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "tax-note",
+    "effective": "2026-03-31",
+    "recorded": "2026-04-01T09:00:00.000Z",
+    "legs": [],
+    "residuals": [
+      {
+        "account": "income:rounding",
+        "on": "liabilities:vat",
+        "amount": {
+          "amount": "243/20000",
+          "currency": "CHF"
+        }
+      }
+    ]
+  }
+]

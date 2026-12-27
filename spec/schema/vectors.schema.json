@@ -1212,6 +1212,7 @@
         "parse.detect",
         "ledger.journal",
         "ledger.checkCommit",
+        "ledger.settle",
         "levies.levyRule",
         "levies.assess"
       ]
@@ -3881,6 +3882,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.checkCommit"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.settle"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.settle"
                 }
               }
             }
@@ -8655,7 +8677,44 @@
                 "key",
                 "recorded",
                 "account",
-                "follows"
+                "follows",
+                "carried"
+              ]
+            }
+          },
+          "expects": {
+            "type": "array"
+          },
+          "carriedQueries": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["on", "account", "currency"],
+              "additionalProperties": false,
+              "properties": {
+                "on": {},
+                "account": {},
+                "currency": {}
+              }
+            }
+          },
+          "carried": {
+            "type": "array",
+            "items": {
+              "oneOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "object",
+                  "required": ["error"],
+                  "additionalProperties": false,
+                  "properties": {
+                    "error": {
+                      "enum": ["type", "range"]
+                    }
+                  }
+                }
               ]
             }
           },
@@ -8913,6 +8972,9 @@
               }
             }
           },
+          "expect": {
+            "type": "object"
+          },
           "transaction": {
             "$ref": "#/$defs/ledgerTransaction"
           },
@@ -8932,7 +8994,9 @@
               "targetFollowedBy": {
                 "type": "object"
               },
-              "lastRecorded": {}
+              "lastRecorded": {},
+              "carried": {},
+              "supports": {}
             }
           },
           "result": {
@@ -8945,7 +9009,60 @@
               "key",
               "recorded",
               "account",
-              "follows"
+              "follows",
+              "carried"
+            ]
+          }
+        }
+      },
+      "ledger.settle": {
+        "type": "object",
+        "required": ["description", "carried", "on", "account", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "carried": {
+            "type": "object"
+          },
+          "on": {
+            "type": "string"
+          },
+          "account": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "null"
+              },
+              {
+                "type": "object",
+                "required": ["transaction", "expect"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "$ref": "#/$defs/ledgerTransaction"
+                  },
+                  "expect": {
+                    "type": "object"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
             ]
           }
         }
@@ -9333,6 +9450,7 @@
             "type": "string"
           }
         },
+        "residuals": {},
         "legs": {
           "type": "array",
           "items": {

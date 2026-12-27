@@ -1,6 +1,6 @@
 # `@ducatjs/money/ledger`
 
-Transactions that balance in every currency, a journal that stores them and reports balances, idempotency keys, reversals, and the check a database makes before it writes. **Installs:** nothing: free functions and plain data. Not part of `/fn` or `/all`, where names such as `transaction` and `debit` would say too little.
+Transactions that balance in every currency, a journal that stores them and reports balances, idempotency keys, reversals, notes of what rounding left out with their settlement, and the check a database makes before it writes. **Installs:** nothing: free functions and plain data. Not part of `/fn` or `/all`, where names such as `transaction` and `debit` would say too little.
 
 Related: [keep books](../how-to/keep-books.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet: pending transactions, exchange, outputs and more.
 
@@ -36,25 +36,25 @@ A leg with one signed amount: `debit` keeps the positive `amount`, `credit` nega
 
 `transaction(legs: readonly Leg[], fields: TransactionFields): Transaction`
 
-The legs and fields as one transaction, or an error:
+The legs and fields, [`residuals`](#residuals) among them, as one transaction, or an error:
 
 - `UnbalancedTransactionError` unless the amounts of each currency sum to zero. Legs of different scales are summed exactly.
-- `RangeError`: no legs, a zero amount, an invalid account name, an empty `id` or `key`, a `follows` of another `kind` than `'reverses'` or with an empty `id`, or a date that isn't in its exact form or isn't a real day and time (`2026-02-30`, `24:00`, a second of 60).
-- `TypeError`: an unknown field, an amount that isn't Money (a second installed copy of ducat included), or a wrong type, `null` included.
+- `RangeError`: neither a leg nor a residual, a leg or residual of zero, a residual whose `on` is its `account` or whose currency is unknown, an invalid account name, an empty `id` or `key`, a `follows` of another `kind` than `'reverses'` or with an empty `id`, or a date that isn't in its exact form or isn't a real day and time (`2026-02-30`, `24:00`, a second of 60).
+- `TypeError`: an unknown field, a leg's amount that isn't Money or a residual's that isn't an [`ExactMoney`](exact.md) (those of a second installed copy of ducat included), or a wrong type, `null` included.
 
 When a value breaks several rules, which error is thrown isn't promised; the sums are checked last.
 
-The result is a copy, frozen at every depth, its `Money` too: changing what was passed in changes nothing, and the caller's `Money` stays unfrozen.
+The result is a copy, frozen at every depth, its `Money` and `ExactMoney` too: changing what was passed in changes nothing, and the caller's amounts stay unfrozen.
 
-A field set to `undefined` counts as absent. An unknown field is any other enumerable name, own or inherited, of the fields, a leg or `follows`, except one that is only inherited from `Object.prototype`. `metadata` must be a plain object (or one with no prototype): a `Map` or a class instance throws `TypeError`. Its own enumerable string keys are copied, `__proto__` among them. A `description` of `''` and a `metadata` of `{}` are left out.
+A field set to `undefined` counts as absent. An unknown field is any other enumerable name, own or inherited, of the fields, a leg, a residual or `follows`, except one that is only inherited from `Object.prototype`. `metadata` must be a plain object (or one with no prototype): a `Map` or a class instance throws `TypeError`. Its own enumerable string keys are copied, `__proto__` among them. A `description` of `''`, a `metadata` of `{}` and `residuals` of `[]` are left out.
 
 `follows` is `{ kind: 'reverses', id }` and nothing else. [`reversal`](#reversal) writes it.
 
 ### reversal
 
-`reversal(t: Transaction, fields: Omit<TransactionFields, 'follows'>): Transaction`
+`reversal(t: Transaction, fields: Omit<TransactionFields, 'follows' | 'residuals'>): Transaction`
 
-The transaction that undoes `t`: its legs negated, in order, with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted: you post it beside `t`. It applies the rules of a transaction to `t` and to the result, and takes nothing else from `t`: `key`, `recorded`, `description` and `metadata` are those you give. `fields` with a `follows` is a `TypeError`.
+The transaction that undoes `t`: its legs and residuals negated, in order, with `follows: { kind: 'reverses', id: t.id }`. Nothing is edited or deleted: you post it beside `t`. It applies the rules of a transaction to `t` and to the result, and takes nothing else from `t`: `key`, `recorded`, `description` and `metadata` are those you give. `fields` with a `follows` or with `residuals` is a `TypeError`.
 
 It only builds. **A reversal whose `effective` is before `t`'s is built, and refused when it is posted** (`follows`): the books would show the undoing of something not yet there. On the same date, the pair drops out of every balance by effective date; a later date shows that `t` stood until then. ducat doesn't know which periods are closed. To move a wrong date, reverse on that date and post again.
 
@@ -62,7 +62,7 @@ It only builds. **A reversal whose `effective` is before `t`'s is built, and ref
 
 `transactionToJSON(t: Transaction): TransactionJSON`
 
-The JSON form, `version: 1`, with absent fields left out. It applies the rules of `transaction()` to `t` first, so a value built by hand is refused rather than written in part.
+The JSON form, `version: 1`, with absent fields left out; `legs` is always written, `[]` too. It applies the rules of `transaction()` to `t` first, so a value built by hand is refused rather than written in part.
 
 ```json
 {
@@ -76,9 +76,29 @@ The JSON form, `version: 1`, with absent fields left out. It applies the rules o
 }
 ```
 
+Residuals are written after the legs, each amount as the exact value in major units, `'numerator/denominator'`, in lowest terms with a positive denominator:
+
+```json
+{
+  "version": 1,
+  "id": "day-1",
+  "effective": "2026-03-01",
+  "legs": [],
+  "residuals": [
+    {
+      "account": "income:interest",
+      "on": "assets:receivable",
+      "amount": { "amount": "1/7300", "currency": "EUR" }
+    }
+  ]
+}
+```
+
+An older ducat, which doesn't know `residuals`, refuses such a file (`TypeError`, an unknown field) rather than reading it without them.
+
 **Version 1 stays readable**: every later release of ducat reads a version 1 transaction. A later release may add optional fields and values to it, which an older one refuses rather than reads in part.
 
-**Store only this form.** `JSON.stringify(t)` writes the transaction's fields and no `version`, so `transactionFromJSON` refuses it:
+**Store only this form.** `JSON.stringify(t)` writes the transaction's fields and no `version`, so `transactionFromJSON` refuses it, and it throws `TypeError` for a transaction with residuals, since an `ExactMoney` has no JSON form of its own:
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -111,7 +131,180 @@ readBack(JSON.stringify(fee)); // → 'version must be a number'
 
 Reads that form, as an object or a string, and applies every rule again. Each amount's scale comes from its string: the currency's exponent, or the decimals written (after any exponent) if more, so `'1.005'` EUR reads back. A leg coarser than the exponent reads back at the exponent, equal in value.
 
+A residual's amount is read only as an optional minus, digits, `/`, digits, neither with a leading zero: another string, or a denominator of zero, is a `RangeError`. One not in lowest terms reads as its value (`'2/4'` as `'1/2'`).
+
 It throws `TypeError` for a value that is no object, a wrong shape or type, or an unknown field; `RangeError` for another `version` or a bad value; `SyntaxError` for a string that isn't JSON; and what [`money()`](money.md) throws for an amount that isn't a number. The version is looked at before any other field. A custom currency must be [defined](currencies.md) first.
+
+## Residuals
+
+A residual is what rounding left out of a leg, `exact - posted`, as an [`ExactMoney`](exact.md). It is not money, so it is never a leg: it is a note beside the legs, which takes no part in the zero rule, a balance or a trial balance.
+
+<!-- doctest: skip (declaration) -->
+
+```ts
+interface Residual {
+  account: string; // where a settlement of it goes, such as a rounding or income account
+  on: string; // the account whose leg was rounded
+  amount: ExactMoney; // exact - posted, debit-positive; not zero
+}
+```
+
+For each `on` and currency, **posted + carried = exact**, where _carried_ is the sum of the notes, kept per `on`, `account` and currency. **A residual is debit-positive: the note of a debit is `residual`, that of a credit `residual.negate()`**, `residual` being what [`roundWithResidual`](exact.md) returns for the figure of the leg. `on` needs no leg, since an amount can round to nothing, so a transaction may have notes and no legs. A transaction may hold several notes of one pair and currency.
+
+### Who notes what
+
+When one rounding makes two legs, the note goes on the leg that was not really held.
+
+**A conversion**, on the trading account: the bank holds exactly what it was paid.
+
+```ts
+import { money } from '@ducatjs/money';
+import { exchangeRate } from '@ducatjs/money/convert';
+import { exact } from '@ducatjs/money/exact';
+import { credit, debit, transaction } from '@ducatjs/money/ledger';
+
+const rate = exchangeRate('EUR', 'USD', '1.08373'); // an illustration
+const bought = exact(money('100', 'EUR')).convert(rate).roundWithResidual();
+bought.value; // → 108.37 USD
+const trade = transaction(
+  [
+    debit('assets:bank:usd', bought.value),
+    credit('equity:trading', bought.value),
+    debit('equity:trading', money('100', 'EUR')),
+    credit('assets:bank:eur', money('100', 'EUR')),
+  ],
+  {
+    id: 'fx-1',
+    effective: '2026-03-01',
+    residuals: [
+      { on: 'equity:trading', account: 'income:rounding', amount: bought.residual.negate() },
+    ],
+  },
+);
+trade.residuals?.map((note) => String(note.amount)); // → ['-3/1000 USD']
+```
+
+**A tax**, on the tax account: a credit, so the residual negated. It is for the record: a billed tax is owed as billed, and is not settled.
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+import { credit, debit, journal, transaction } from '@ducatjs/money/ledger';
+
+const price = money('9.95', 'CHF');
+const tax = exact(price).percentage('8.1').roundWithResidual(); // the rate is an illustration
+const books = journal();
+for (const id of ['sale-1', 'sale-2', 'sale-3']) {
+  books.post(
+    transaction(
+      [
+        debit('assets:receivable', price.add(tax.value)),
+        credit('income:sales', price),
+        credit('liabilities:tax', tax.value),
+      ],
+      {
+        id,
+        effective: '2026-03-01',
+        recorded: '2026-03-01T09:00:00.000Z',
+        residuals: [
+          { on: 'liabilities:tax', account: 'income:rounding', amount: tax.residual.negate() },
+        ],
+      },
+    ),
+  );
+}
+books.balance('liabilities:tax').get('CHF'); // → 2.43 CHF
+books.carried('liabilities:tax', 'income:rounding', 'CHF'); // → 243/20000 CHF
+```
+
+**Interest**, on the receivable: what the contract accrues is the exact figure, not the posted one. Here 5% a year on 1,000 EUR, over a 365-day year, is posted daily for 30 days and then [settled](#settle):
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+import { credit, debit, journal, settle, transaction } from '@ducatjs/money/ledger';
+
+const on = 'assets:receivable';
+const account = 'income:interest';
+const recorded = '2026-04-01T09:00:00.000Z';
+const day = exact(money('1000', 'EUR')).percentage('5').divide(365).roundWithResidual();
+day.value; // → 0.14 EUR
+day.residual; // → -11/3650 EUR
+
+const books = journal();
+for (let n = 1; n <= 30; n++) {
+  books.post(
+    transaction([debit(on, day.value), credit(account, day.value)], {
+      id: `interest-${n}`,
+      effective: `2026-03-${String(n).padStart(2, '0')}`,
+      recorded,
+      residuals: [{ on, account, amount: day.residual }],
+    }),
+  );
+}
+const carried = books.carried(on, account, 'EUR');
+carried; // → -33/365 EUR
+
+const settlement = settle({
+  carried,
+  on,
+  account,
+  id: 'settle-3',
+  effective: '2026-03-31',
+  recorded,
+});
+if (settlement !== undefined) {
+  books.post(settlement.transaction, settlement.expect);
+}
+books.balance(on).get('EUR'); // → 4.11 EUR (30 × 0.14 - 0.09; exactly 30 days are 4.1095…)
+books.carried(on, account, 'EUR'); // → -3/7300 EUR
+```
+
+**A day that posts nothing** is a note alone. 5% a year on 1.00 EUR is less than a cent a day:
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+import { transaction } from '@ducatjs/money/ledger';
+
+const day = exact(money('1', 'EUR')).percentage('5').divide(365).roundWithResidual();
+day.value; // → 0.00 EUR
+const accrual = transaction([], {
+  id: 'interest-1',
+  effective: '2026-03-01',
+  residuals: [{ on: 'assets:receivable', account: 'income:interest', amount: day.residual }],
+});
+accrual.residuals?.map((note) => String(note.amount)); // → ['1/7300 EUR']
+day.residual.multiply(73).round('trunc'); // → 0.01 EUR (73 such days settle as a cent)
+```
+
+**A split** notes nothing: what is left over is whole money, and an ordinary leg. Truncate each share and post the rest to the account you choose:
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+
+const total = money('100', 'EUR');
+const parts = [3, 3, 1].map((weight) => exact(total).multiply(weight).divide(7).round('trunc'));
+parts.map(String); // → ['42.85 EUR', '42.85 EUR', '14.28 EUR']
+parts.reduce((left, part) => left.subtract(part), total); // → 0.02 EUR (the leg of the rest)
+```
+
+### settle
+
+`settle(fields: SettlementFields): { transaction: Transaction; expect: Expectations } | undefined`
+
+Posts what has piled up. `fields` are `carried` (an `ExactMoney`, as `journal.carried` gives it), `on`, `account`, and those of a transaction but `follows` and `residuals`. With `w` the whole minor units of `carried`, toward zero, at the currency's exponent, the transaction has a leg of `w` on `on` and one of `-w` on `account`, and a note of `-w` on `on` and `account`. So posted + carried doesn't change, and less than one minor unit stays carried.
+
+It returns `undefined` if `w` is zero: there is nothing to post, as a monthly run over many accounts often finds. Every field is checked before that, so a wrong one throws then too (`TypeError` or `RangeError`, `on` equal to `account` included).
+
+**Post `transaction` with `expect`**: it is then stored only if what is carried is still the amount the settlement was computed from, so two of them can't post it twice. Send a retry as it was: a settlement computed again after the first one was stored has other figures, or nothing to post.
+
+**You choose what to settle.** Accruals and conversion differences can be; a billed tax is not one, since 2.43 invoiced is 2.43 owed.
+
+### Expectations
+
+`{ carried?: readonly { on, account, amount: ExactMoney }[] }`, the second argument of `post` and `commit`: what must still be carried, before the transaction is written, for it to be stored. An `amount` may be zero. Two entries for one pair and currency are a `RangeError`; an unknown field is a `TypeError`; `undefined`, `{}` and `{ carried: [] }` expect nothing. The accounts named must be typed by the chart. An amount that differs in value refuses the transaction with a `LedgerConflictError` of reason `carried`.
 
 ## The journal
 
@@ -143,21 +336,24 @@ An entry is `{ type }` and nothing else. A missing or non-string `type`, an unkn
 
 ### post
 
-`post(t: Transaction): { transaction: Transaction; duplicate: boolean }`
+`post(t: Transaction, expect?: Expectations): { transaction: Transaction; duplicate: boolean }`
 
-`post` applies every rule of `transaction()` to `t`, so a value built by hand is checked too, and stores its own frozen copy. Then, in this order:
+`post` applies every rule of `transaction()` to `t`, so a value built by hand is checked too, checks the shape of [`expect`](#expectations), and stores its own frozen copy of `t`. Then, in this order:
 
 1. **Idempotency**, so that a retry is never refused for what its first attempt did. A transaction's key is `key`, or its `id` when it has none, and no two stored ones share an id or a key.
    - A stored one has this id and another key: `LedgerConflictError`, `id`.
    - A stored one has this key and other content: `LedgerConflictError`, `key`.
    - A stored one has this key and the same content: that stored transaction is returned with `duplicate: true`, and nothing is written, whatever `id` and `recorded` say now; use the one returned.
 2. `recorded` is missing: `RangeError`. It is before the last stored one: `LedgerConflictError`, `recorded`. An equal one is accepted. So once something recorded after a time T is stored, the books as recorded at T never change; up to then, another transaction recorded at T can still join them. `effective` has no such order: backdating is ordinary. Writers whose clocks differ each stamp the later of their own time and the last stored one, and try again if refused.
-3. A leg's account has no type: `LedgerConflictError`, `account`.
-4. With `follows`: the transaction it names (by id, not key) is stored, the legs are its exact reversal in order, nothing has reversed it yet, and `effective` is not before its own. Otherwise `LedgerConflictError`, `follows`. A transaction built by hand with `follows` passes the same checks. The scale of an amount doesn't matter here: `1 EUR` reverses `1.00 EUR`.
+3. An account of a leg, of a residual (`on` or `account`) or of an expectation has no type: `LedgerConflictError`, `account`.
+4. With `follows`: the transaction it names (by id, not key) is stored, the legs and residuals are its exact reversal in order, nothing has reversed it yet, and `effective` is not before its own. Otherwise `LedgerConflictError`, `follows`. A transaction built by hand with `follows` passes the same checks. The scale of an amount doesn't matter here: `1 EUR` reverses `1.00 EUR`.
+5. What is carried differs from an amount of `expect`: `LedgerConflictError`, `carried`.
+
+A retry is step 1, so the retry of a settlement that was stored is a duplicate although what is carried has changed since.
 
 A reversal can be reversed, once, which restores the original's effect. The original stays reversed: to undo again, reverse the last one.
 
-Content is every field but `id`, `key` and `recorded`: `effective`, `description`, `follows`, the legs in order, by account, currency and value (1.5 EUR is 1.50 EUR), and metadata as a set of pairs. Send a retry again as it was; don't compute it again. Give a `key` when a retry may make a new `id`:
+Content is every field but `id`, `key` and `recorded`: `effective`, `description`, `follows`, the legs in order, by account, currency and value (1.5 EUR is 1.50 EUR), the residuals in order, by `on`, `account`, currency and value, and metadata as a set of pairs. Send a retry again as it was; don't compute it again. Give a `key` when a retry may make a new `id`:
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -178,7 +374,7 @@ again.transaction.id; // → 'inv-7'
 books.get('inv-7'); // → undefined (get is by key, byId by id)
 ```
 
-A refused post writes nothing. `LedgerConflictError` is an `Error` with a `reason`: `'id'`, `'key'`, `'recorded'`, `'account'` or `'follows'`. Later releases may add reasons, so handle one you don't know.
+A refused post writes nothing. `LedgerConflictError` is an `Error` with a `reason`: `'id'`, `'key'`, `'recorded'`, `'account'`, `'follows'` or `'carried'`. Later releases may add reasons, so handle one you don't know.
 
 A sale, its payment and the payment's reversal:
 
@@ -214,6 +410,7 @@ j.balance('assets:bank', { effective: '2026-03-02' }).get('EUR'); // → 100.00 
 ### Reading the books
 
 - `get(key)` and `byId(id)`: the stored transaction, or `undefined`. `get` is by key (`key`, or the id of a transaction without one), `byId` by id.
+- `carried(on, account, currency)`: the exact sum, an `ExactMoney`, of the stored notes of exactly that pair and currency, zero if there are none. Unlike `balance`, it doesn't include the accounts under `on`, and it takes no date: a settlement posts to one account and must match all that is stored. A name that is invalid or untyped, or an unknown currency, is a `RangeError`; a non-string is a `TypeError`.
 - `transactions()`: a frozen list, in the order stored. `lastRecorded()`: the last one's `recorded`, or `undefined`.
 - `balance(account, at?)`: a [`MoneyBag`](convert.md) of the account and everything under it, in the account's **normal sign**: debits less credits for assets and expenses, credits less debits for the rest. An invalid or untyped account is a `RangeError`; the account, its form and then its type, is checked before `at`; a typed one without legs gives an empty bag. Currencies are in the order they first appear among the legs summed, a zero total stays in, and each total has the largest scale summed.
 - `trialBalance(at?)`: `rows` of `account`, `currency`, `debit` and `credit`, one per account and currency with legs, not rolled up, sorted by account and then currency in code-unit order (not the locale's). The net is in one column, never negative, and the other is zero. `totals` has per currency the two sums, which are equal.
@@ -247,11 +444,11 @@ books.balance('assets').total('EUR', rates, 'halfEven'); // → 145.00 EUR
 
 ### Replay
 
-`journal({ chart, history: books.transactions() })` posts each transaction of `history` in order, by the same rules, and gives the same transactions and reports. A repeated key with the same content is a retry. It throws what `post` throws, and `TypeError` for a `history` that isn't an array.
+`journal({ chart, history: books.transactions() })` posts each transaction of `history` in order, by the same rules, and gives the same transactions and reports. A repeated key with the same content is a retry. No expectations are replayed: each held, or did not, when its transaction was first stored. It throws what `post` throws, and `TypeError` for a `history` that isn't an array.
 
 ### Cost
 
-`post` takes time in proportion to the transaction alone, a reversal too, however long the history. `balance` and `trialBalance` read every stored leg on each call, and `transactions()` copies the list. ducat keeps no running totals: keep the figure if you ask for it often. `checkCommit` reads the chart and copies `t` and everything in `found` on each call, so it takes time in proportion to all of them.
+`post` without expectations takes time in proportion to the transaction alone, a reversal too, however long the history. `balance` and `trialBalance` read every stored leg on each call, and `transactions()` copies the list. ducat keeps no running totals: keep the figure if you ask for it often. What is carried is the exception: the journal keeps a sum of numerators for each pair, currency and denominator, and `carried`, or a `post` that expects an amount, adds those up. So it takes longer the more **different** denominators the notes of the pair have, not the more notes: on one machine, 20,000 daily interest notes of amounts in cents add up in under 1 ms, 2,000 notes whose seven-digit denominators are all different in about 0.15 s, and 4,000 of those in about 0.7 s. The sum of such notes is thousands of digits long, and the time grows faster than the number of different denominators; if notes come from sources you don't trust, limit them. `checkCommit` reads the chart and copies `t` and everything in `found` on each call, so it takes time in proportion to all of them.
 
 ## A database
 
@@ -261,7 +458,10 @@ books.balance('assets').total('EUR', rates, 'halfEven'); // → 145.00 EUR
 
 ```ts
 interface LedgerStore {
-  commit(t: Transaction): Promise<{ transaction: Transaction; duplicate: boolean }>;
+  commit(
+    t: Transaction,
+    expect?: Expectations,
+  ): Promise<{ transaction: Transaction; duplicate: boolean }>;
 }
 ```
 
@@ -269,9 +469,9 @@ ducat ships the type and the check, not a store, and promises no durability, con
 
 ### checkCommit
 
-`checkCommit(t: Transaction, found, chart?): 'write' | 'duplicate'`
+`checkCommit(t: Transaction, found, chart?, expect?: Expectations): 'write' | 'duplicate'`
 
-What `journal().post` decides, for a store that has looked up what bears on `t`: `'write'` it; or `'duplicate'`, in which case `found.byKey` is what to return and nothing is written; or it throws what `post` throws, in the same order. It applies every rule of `transaction()` to `t` and to each transaction in `found`. Without a `chart`, the five default prefixes type accounts. It looks nothing up and writes nothing.
+What `journal().post` decides, for a store that has looked up what bears on `t`: `'write'` it; or `'duplicate'`, in which case `found.byKey` is what to return and nothing is written; or it throws what `post` throws, in the same order. It applies every rule of `transaction()` to `t` and to each transaction in `found`, and reads `expect` as `post` does. Without a `chart`, the five default prefixes type accounts. It looks nothing up and writes nothing.
 
 | `found`            | load                                                                                    |
 | ------------------ | --------------------------------------------------------------------------------------- |
@@ -280,8 +480,14 @@ What `journal().post` decides, for a store that has looked up what bears on `t`:
 | `target`           | with `t.follows`: the one whose id is `t.follows.id`                                    |
 | `targetFollowedBy` | with `t.follows`: the one whose `follows.id` is `t.follows.id`                          |
 | `lastRecorded`     | the last stored `recorded`, on **every** commit, retries too; absent in an empty ledger |
+| `carried`          | with `expect`: what is stored for each pair and currency it names, retries too          |
+| `supports`         | the features your store handles: `['residuals']`, or leave it out                       |
 
 Leave out, or set to `undefined`, what isn't there. An unknown field is a `TypeError`.
+
+**`supports`** says what the store does, so that one which would drop something is not given it. Without `'residuals'`, a `t` with residuals, an `expect` that names an amount, or a found transaction with residuals is a `RangeError` that names the feature, before any conflict. List it only once the store keeps the notes, loads `carried` and passes `expect` on. Another string is a `RangeError`, so that a misspelt one doesn't look like a missing feature; a value that is no array of strings is a `TypeError`.
+
+`carried` is `{ on, account, amount }` for each pair and currency of `expect`, zero included, and no others: one missing, one not asked for or one twice is a `RangeError`. It is what stands before `t` is written.
 
 **The answer must say one consistent thing**, or it is a `RangeError`, so that a wrong query doesn't pass for "not found": each transaction in `found` is the one asked for, and is a stored one.
 
@@ -309,21 +515,66 @@ CREATE TABLE ledger_head (
   last_recorded text                -- null until the first commit
 );
 INSERT INTO ledger_head (only_row) VALUES (1);
+CREATE TABLE ledger_note (
+  seq         bigint NOT NULL REFERENCES ledger (seq),
+  line        integer NOT NULL,     -- its place in the transaction
+  on_account  text NOT NULL,
+  account     text NOT NULL,
+  currency    text NOT NULL,
+  numerator   numeric NOT NULL,     -- whole numbers, which may be longer than a bigint
+  denominator numeric NOT NULL,
+  PRIMARY KEY (seq, line)
+);
+CREATE INDEX ledger_note_pair ON ledger_note (on_account, account, currency, denominator);
 ```
 
 1. Take one copy of the argument, `transactionToJSON(t)`, and read it back with `transactionFromJSON`: what is checked is then what is written.
 2. Begin, and lock the row of `ledger_head` (`SELECT … FOR UPDATE`) before reading anything else.
-3. Load the table above and call `checkCommit`. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
-4. For `'write'`, insert the row and set `last_recorded`. For `'duplicate'`, write nothing and return `found.byKey`. Commit.
+3. Load the table above and call `checkCommit`, with `supports: ['residuals']` and the `expect` that `commit` was given. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
+4. For `'write'`, insert the row and its notes, and set `last_recorded`. For `'duplicate'`, write nothing and return `found.byKey`. Commit.
+
+For `found.carried`, sum the numerators of each denominator in the database and add the few fractions in JavaScript, **in pairs**: one running sum grows with every denominator, and each addition with it. For each entry of `expect.carried`:
+
+```sql
+SELECT denominator, SUM(numerator) AS numerator FROM ledger_note
+WHERE on_account = $1 AND account = $2 AND currency = $3
+GROUP BY denominator;
+```
+
+```ts
+import { money } from '@ducatjs/money';
+import { exact } from '@ducatjs/money/exact';
+
+/** The sum of those rows, each column as a string of digits. */
+function carriedOf(rows: { numerator: string; denominator: string }[], currency: string) {
+  let terms = rows.map((row) =>
+    exact(money(row.numerator, currency)).divide(BigInt(row.denominator)),
+  );
+  while (terms.length > 1) {
+    terms = terms.flatMap((term, i) => {
+      const next = terms[i + 1];
+      return i % 2 === 1 ? [] : [next === undefined ? term : term.add(next)];
+    });
+  }
+  return terms[0] ?? exact(money('0', currency));
+}
+
+const rows = [
+  { numerator: '-660', denominator: '7300' },
+  { numerator: '9', denominator: '100' },
+];
+String(carriedOf(rows, 'EUR')); // → '-3/7300 EUR'
+```
 
 What goes wrong without each:
 
 - **Without the lock**, two commits read the same state and both write. The constraints stop a second id, key or reversal, but not one `recorded` earlier than another just committed, which changes a report already made "as recorded".
 - **Without one database transaction**, the lock doesn't hold over the reads and writes, and a failure can store a transaction without moving `last_recorded`.
 - **Without the unique constraints**, a writer that skips the lock, or a fault in a query, can write a retry twice or reverse a transaction twice. A violated constraint means the commit didn't run as above.
+- **With `'residuals'` listed and `expect` not passed on**, two settlements of one carried amount are both stored, and it is posted twice. `checkCommit` can't tell: it is not given what was expected.
 - **With a `key` column that is null** for a transaction without a key, the constraint lets in both a transaction `x` and another with the key `x`.
 
-The columns must compare exactly, as JavaScript strings do: a case-insensitive collation would call the ids `A` and `a` one. The unique index on `follows_id` must let any number of rows be null. PostgreSQL's `text` refuses the character U+0000, and a lone surrogate doesn't survive UTF-8: refuse ids and keys that hold either before you commit them. The one lock puts all commits in line: that is the cost of the date rule.
+The columns must compare exactly, as JavaScript strings do (the accounts and currency of a note too): a case-insensitive collation would call the ids `A` and `a` one. The unique index on `follows_id` must let any number of rows be null. PostgreSQL's `text` refuses the character U+0000, and a lone surrogate doesn't survive UTF-8: refuse ids, keys and account names that hold either before you commit them. The one lock puts all commits in line: that is the cost of the date rule.
 
 A store computes its own balances, or loads transactions into `journal({ history })` to report them, **in the order committed** (`ORDER BY seq`, filled under the lock). `recorded` can't give that order: transactions may share it, and a journal refuses a reversal that comes before what it reverses.
 
@@ -334,9 +585,11 @@ Non-empty segments joined by `:`, case-sensitive (`assets:bank:eur`), with no wh
 ## Types
 
 - `Leg`: `account: string` and `amount: Money`. A positive amount is a debit, a negative one a credit.
-- `TransactionFields`: `id` (the caller's), `effective` (`'YYYY-MM-DD'`, the day it counts in the books), and optionally `recorded` (`'YYYY-MM-DDTHH:mm:ss.sssZ'`, when the books learned of it), `key` (the idempotency key), `follows` (`{ kind: 'reverses', id }`), `description` and `metadata` (string values).
+- `TransactionFields`: `id` (the caller's), `effective` (`'YYYY-MM-DD'`, the day it counts in the books), and optionally `recorded` (`'YYYY-MM-DDTHH:mm:ss.sssZ'`, when the books learned of it), `key` (the idempotency key), `follows` (`{ kind: 'reverses', id }`), `description`, `metadata` (string values) and `residuals`.
 - `Transaction`: the fields and `legs`.
-- `TransactionJSON`: the fields, `version: 1` and `legs` with their amounts as [`Money`'s JSON](money.md).
+- `TransactionJSON`: the fields, `version: 1`, `legs` with their amounts as [`Money`'s JSON](money.md) and `residuals` with theirs as `{ amount: 'numerator/denominator', currency }`.
+- `Residual` and `Carried`: `on`, `account` and an `ExactMoney` `amount`; a `Residual`'s is not zero. `Expectations`: `{ carried?: readonly Carried[] }`.
+- `SettlementFields`: `TransactionFields` without `follows` and `residuals`, with `on`, `account` and `carried`.
 - `AccountType`, `Journal`, `TrialBalance` and `LedgerStore`: as above.
-- `LedgerConflictError`, an `Error`, with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows'`.
+- `LedgerConflictError`, an `Error`, with `reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried'`.
 - `UnbalancedTransactionError`, a `RangeError`. `imbalances: readonly Money[]` holds each non-zero sum, in the order the currencies first appear among the legs, at the largest scale of that currency's legs. The message names them: `Unbalanced transaction: EUR 1.00, USD -0.50`.

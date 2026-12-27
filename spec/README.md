@@ -52,8 +52,9 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |   200 | Python `fractions` | a journal: what it stores and refuses, keys and reversals, balances and the trial balance       |
-| `ledger`     | `commit.json`           |    46 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `journal.json`          |   315 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, balances and trial balances  |
+| `ledger`     | `commit.json`           |    97 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
@@ -848,34 +849,40 @@ What the strategies mean:
 
 ### Ledger operations
 
-Two table operations, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
+Three table operations, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
 
-| field            | holds                                                                                                                        |
-| ---------------- | ---------------------------------------------------------------------------------------------------------------------------- |
-| `description`    | what the row shows                                                                                                           |
-| `chart`          | optional: types added to, or replacing, the five default prefixes                                                            |
-| `post`           | transactions in the version 1 JSON form, posted in this order; a refused one changes nothing                                 |
-| `outcomes`       | for each: `stored`, `duplicate`, `type`, `range`, or the reason of a conflict: `id`, `key`, `recorded`, `account`, `follows` |
-| `returned`       | for each: the id of the transaction returned (for a `duplicate`, the stored one), or `null` for a refused one                |
-| `stored`         | the ids stored, in order                                                                                                     |
-| `keys`           | the effective key of each stored one, `key ?? id`: each finds it                                                             |
-| `lastRecorded`   | the last stored `recorded`, or `null`                                                                                        |
-| `balanceQueries` | each an `account` and optional `effective` and `recorded` bounds; other fields are there to be refused                       |
-| `balances`       | for each query, the money per currency in the order the currencies first appear, or `{ "error": kind }`                      |
-| `trialQueries`   | each the optional bounds of a trial balance                                                                                  |
-| `trialBalances`  | for each, `rows` (`account`, `currency`, `debit`, `credit`) and `totals`, in order, or `{ "error": kind }`                   |
+| field            | holds                                                                                                                                   |
+| ---------------- | --------------------------------------------------------------------------------------------------------------------------------------- |
+| `description`    | what the row shows                                                                                                                      |
+| `chart`          | optional: types added to, or replacing, the five default prefixes                                                                       |
+| `post`           | transactions in the version 1 JSON form, posted in this order; a refused one changes nothing                                            |
+| `outcomes`       | for each: `stored`, `duplicate`, `type`, `range`, or the reason of a conflict: `id`, `key`, `recorded`, `account`, `follows`, `carried` |
+| `returned`       | for each: the id of the transaction returned (for a `duplicate`, the stored one), or `null` for a refused one                           |
+| `stored`         | the ids stored, in order                                                                                                                |
+| `keys`           | the effective key of each stored one, `key ?? id`: each finds it                                                                        |
+| `lastRecorded`   | the last stored `recorded`, or `null`                                                                                                   |
+| `balanceQueries` | each an `account` and optional `effective` and `recorded` bounds; other fields are there to be refused                                  |
+| `balances`       | for each query, the money per currency in the order the currencies first appear, or `{ "error": kind }`                                 |
+| `trialQueries`   | each the optional bounds of a trial balance                                                                                             |
+| `expects`        | optional: for each post, what it expects (`null` for none), each amount written as a residual's is                                      |
+| `carriedQueries` | optional: each an `on`, `account` and `currency`; a value of another type is there to be refused                                        |
+| `carried`        | for each, what is carried after all the posts, `'numerator/denominator'`, or `{ "error": kind }`                                        |
+| `trialBalances`  | for each, `rows` (`account`, `currency`, `debit`, `credit`) and `totals`, in order, or `{ "error": kind }`                              |
 
 A transaction in `post` may break a transaction's own rules: reading or posting it gives that error. Lists are compared in order. A second journal made from the first one's stored transactions (its history) must give the same `stored`, `keys`, `lastRecorded`, `balances` and `trialBalances`.
 
 A row of `ledger.checkCommit` is one call of [`checkCommit`](../docs/explanation/ledger-design.md#storage):
 
-| field         | holds                                                                                                               |
-| ------------- | ------------------------------------------------------------------------------------------------------------------- |
-| `description` | what the row shows                                                                                                  |
-| `chart`       | optional, as above                                                                                                  |
-| `transaction` | the one to commit, in the version 1 JSON form                                                                       |
-| `found`       | what the store answers: `byKey`, `byId`, `target`, `targetFollowedBy` (each in that form) and `lastRecorded`        |
-| `result`      | `write`, `duplicate`, `type`, `range`, or the reason of a conflict. A rule that a found one breaks is such an error |
+| field         | holds                                                                                                                          |
+| ------------- | ------------------------------------------------------------------------------------------------------------------------------ |
+| `description` | what the row shows                                                                                                             |
+| `chart`       | optional, as above                                                                                                             |
+| `expect`      | optional: what is expected to be carried                                                                                       |
+| `transaction` | the one to commit, in the version 1 JSON form                                                                                  |
+| `found`       | what the store answers: `byKey`, `byId`, `target`, `targetFollowedBy` (in that form), `lastRecorded`, `carried` and `supports` |
+| `result`      | `write`, `duplicate`, `type`, `range`, or the reason of a conflict. A rule that a found one breaks is such an error            |
+
+A residual is `{ "on", "account", "amount": { "amount": "numerator/denominator", "currency" } }`, and so is an entry of `expect.carried` and `found.carried`. A row of `ledger.settle` is one call of [`settle`](../docs/explanation/ledger-design.md#rounding-residuals-bead-6): `carried` (an exact amount of that form), `on`, `account`, the other `fields`, and the `result`: `{ "transaction", "expect" }`, `null` when there is nothing to post, or `{ "error": kind }`.
 
 ### Levy operations
 

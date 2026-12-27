@@ -299,10 +299,10 @@ describe('checkCommit', () => {
   });
 
   it('refuses a found that is no object or holds an unknown field (TypeError)', () => {
-    for (const found of [undefined, null, 'x', [], { supports: [] }, { byid: sale }]) {
+    for (const found of [undefined, null, 'x', [], { suports: [] }, { byid: sale }]) {
       expect(refusal(() => checkCommit(sale, found as never))).toBe(TypeError);
     }
-    expect(checkCommit(sale, { supports: undefined } as object)).toBe('write');
+    expect(checkCommit(sale, { features: undefined } as object)).toBe('write');
   });
 
   it('refuses a targetFollowedBy recorded after lastRecorded, as any one found (RangeError)', () => {
@@ -338,7 +338,15 @@ describe('checkCommit', () => {
   it('reads each value once', () => {
     const reads: Record<string, number> = {};
     const counted = new Proxy(
-      { byKey: sale, byId: sale, target: undefined, targetFollowedBy: undefined, lastRecorded: at },
+      {
+        byKey: sale,
+        byId: sale,
+        target: undefined,
+        targetFollowedBy: undefined,
+        lastRecorded: at,
+        carried: undefined,
+        supports: undefined,
+      },
       {
         get(target, name: string) {
           reads[name] = (reads[name] ?? 0) + 1;
@@ -347,7 +355,7 @@ describe('checkCommit', () => {
       },
     );
     expect(checkCommit(sale, counted)).toBe('duplicate');
-    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1]);
+    expect(Object.values(reads)).toEqual([1, 1, 1, 1, 1, 1, 1]);
   });
 });
 
@@ -476,6 +484,7 @@ describe('the books', () => {
     expect(Object.keys(books).sort()).toEqual([
       'balance',
       'byId',
+      'carried',
       'get',
       'lastRecorded',
       'post',

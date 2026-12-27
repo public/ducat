@@ -5,6 +5,7 @@
 import { MoneyBag, sumByCurrency } from './bag.js';
 import { currencyExponent } from './currency.js';
 import { parseDecimal } from './decimal.js';
+import { exact, ExactMoney, isExactMoney } from './exact.js';
 import {
   add,
   equals,
@@ -23,6 +24,39 @@ export interface Leg {
   readonly amount: Money;
 }
 
+/**
+ * A note of what rounding left out on one leg: `exact - posted`, debit-positive, and not zero. It
+ * is not money, so it is never a leg and takes no part in the zero rule.
+ */
+export interface Residual {
+  /** Where a settlement of it goes, such as a rounding or income account; not `on`. */
+  readonly account: string;
+  /** The account whose leg was rounded. It needs no leg: an amount can round to nothing. */
+  readonly on: string;
+  readonly amount: ExactMoney;
+}
+
+/** What is carried for one `on`, `account` and currency: the sum of their notes, zero included. */
+export interface Carried {
+  readonly account: string;
+  readonly on: string;
+  readonly amount: ExactMoney;
+}
+
+/** The fields of a settlement: those of its transaction, and what is settled. */
+export interface SettlementFields extends Omit<TransactionFields, 'follows' | 'residuals'> {
+  readonly on: string;
+  readonly account: string;
+  /** What is carried for them, as `journal.carried` or a store gives it. */
+  readonly carried: ExactMoney;
+}
+
+/** What must still hold when a transaction is stored, or it is refused (`carried`). */
+export interface Expectations {
+  /** At most one for a pair and currency. */
+  readonly carried?: readonly Carried[] | undefined;
+}
+
 export interface TransactionFields {
   readonly id: string;
   /** 'YYYY-MM-DD': the day the transaction counts in the books. */
@@ -35,6 +69,8 @@ export interface TransactionFields {
   readonly follows?: { readonly kind: 'reverses'; readonly id: string };
   readonly description?: string;
   readonly metadata?: Readonly<Record<string, string>>;
+  /** Notes of what rounding left out. An empty list is left out. */
+  readonly residuals?: readonly Residual[];
 }
 
 export interface Transaction extends TransactionFields {
@@ -42,9 +78,15 @@ export interface Transaction extends TransactionFields {
 }
 
 /** The JSON form, version 1, which later releases keep reading. */
-export interface TransactionJSON extends TransactionFields {
+export interface TransactionJSON extends Omit<TransactionFields, 'residuals'> {
   readonly version: 1;
   readonly legs: readonly { readonly account: string; readonly amount: MoneyJSON }[];
+  /** `amount.amount` is the exact value in major units as 'numerator/denominator'. */
+  readonly residuals?: readonly {
+    readonly account: string;
+    readonly on: string;
+    readonly amount: { readonly amount: string; readonly currency: string };
+  }[];
 }
 
 /** Thrown when the legs of a transaction don't sum to zero in every currency. */
@@ -65,11 +107,16 @@ export class UnbalancedTransactionError extends RangeError {
 
 type Values = Readonly<Record<string, unknown>>;
 
-// what reversal() takes: all of a transaction's fields but the one it writes
+// what reversal() and settle() take: all of a transaction's fields but the ones they write
 const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
-const FIELDS = [...REVERSAL, 'follows'];
+const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
+const FIELDS = [...REVERSAL, 'follows', 'residuals'];
 const TRANSACTION = [...FIELDS, 'legs'];
 const LEG = ['account', 'amount'];
+const NOTE = ['account', 'on', 'amount'];
+// the one feature a store can list in found.supports
+const FEATURE = 'residuals';
+const EXACT = /^-?(?:0|[1-9]\d*)\/(?:0|[1-9]\d*)$/;
 const JSON_TRANSACTION = [...TRANSACTION, 'version'];
 const JSON_AMOUNT = ['amount', 'currency'];
 
@@ -118,18 +165,14 @@ function string(value: unknown, what: string): string {
 }
 
 /**
- * A copy of the legs, the length and each index read once, so that what is checked is what is kept:
+ * A copy of an array, the length and each index read once, so that what is checked is what is kept:
  * an array's iterator, which a subclass or a Proxy can change, is not asked. A hole is `undefined`.
  */
-function list(value: unknown): unknown[] {
+function list(value: unknown, what: string): unknown[] {
   if (!Array.isArray(value)) {
-    throw new TypeError('legs must be an array');
+    throw new TypeError(`${what} must be an array`);
   }
-  const items = Array.from({ length: value.length }, (_, index) => (value as unknown[])[index]);
-  if (items.length === 0) {
-    throw new RangeError('A transaction needs legs');
-  }
-  return items;
+  return Array.from({ length: value.length }, (_, index) => (value as unknown[])[index]);
 }
 
 function accountName(value: unknown): string {
@@ -159,6 +202,70 @@ function leg(account: unknown, amount: unknown): Leg {
     throw new RangeError(`A leg of ${checked.account} is zero`);
   }
   return Object.freeze(checked);
+}
+
+/** A frozen copy of an ExactMoney, judged from the values it keeps, each read once. */
+function exactCopy(value: unknown): ExactMoney {
+  if (!isExactMoney(value)) {
+    throw new TypeError('amount must be an ExactMoney (from this copy of ducat)');
+  }
+  const { currency, numerator, denominator } = value;
+  currencyExponent(currency);
+  // on bigints it is reduced again, and a zero denominator throws
+  const copy = new ExactMoney(currency, BigInt(numerator), BigInt(denominator));
+  // the type Object.freeze gives lacks the class's private method
+  Object.freeze(copy);
+  return copy;
+}
+
+/** `on`, `account` and an exact amount, which may be zero. */
+function pairCopy(value: unknown, what: string): Carried {
+  const { account, on, amount } = fields(value, what, NOTE);
+  return Object.freeze({
+    account: accountName(account),
+    on: accountName(on),
+    amount: exactCopy(amount),
+  });
+}
+
+/** A settlement goes to another account than the one that was rounded. */
+function twoAccounts({ on, account }: Carried): void {
+  if (on === account) {
+    throw new RangeError(`A residual on ${on} can't be settled to the same account`);
+  }
+}
+
+/** A note: a non-zero amount, between two accounts. */
+function noteCopy(value: unknown): Residual {
+  const note = pairCopy(value, 'a residual');
+  if (note.amount.isZero()) {
+    throw new RangeError(`A residual on ${note.on} is zero`);
+  }
+  twoAccounts(note);
+  return note;
+}
+
+/** One string for each pair and currency. */
+function pairKey({ on, account, amount }: Carried): string {
+  return JSON.stringify([on, account, amount.currency]);
+}
+
+/** Carried amounts, one for a pair and currency at most. */
+function carriedCopy(value: unknown, what: string): Carried[] {
+  const items = list(value, what).map((item) => pairCopy(item, `an entry of ${what}`));
+  if (new Set(items.map(pairKey)).size !== items.length) {
+    throw new RangeError(`${what} has a pair and currency twice`);
+  }
+  return items;
+}
+
+/** The carried amounts expected, none if `expect` is left out. */
+function expectedCarried(expect: unknown): Carried[] {
+  if (expect === undefined) {
+    return [];
+  }
+  const { carried } = fields(expect, 'expect', ['carried']);
+  return carried === undefined ? [] : carriedCopy(carried, 'expect.carried');
 }
 
 /** Whether `text` is an instant as toISOString writes one: a real day and time, years 0 to 9999. */
@@ -250,16 +357,12 @@ function checkBalance(legs: readonly Leg[]): void {
   }
 }
 
-/**
- * The rules of a transaction, applied to a transaction-like value from anywhere. It returns a frozen
- * copy that shares nothing with `value`, each field of which was read once.
- */
-function check(value: unknown): Transaction {
-  const source = fields(value, 'the transaction', TRANSACTION);
+/** The fields of a transaction without its legs and notes, checked. */
+function header(source: Values): Omit<Transaction, 'legs' | 'residuals'> {
   const { id, effective, recorded, key, follows, description, metadata } = source;
   const result: {
-    -readonly [K in keyof Transaction]: Transaction[K];
-  } = { id: string(id, 'id'), effective: day(effective, 'effective'), legs: [] };
+    -readonly [K in keyof Omit<Transaction, 'legs' | 'residuals'>]: Transaction[K];
+  } = { id: string(id, 'id'), effective: day(effective, 'effective') };
   if (result.id === '') {
     throw new RangeError('id is empty');
   }
@@ -284,14 +387,31 @@ function check(value: unknown): Transaction {
       result.metadata = copy;
     }
   }
-  result.legs = Object.freeze(
-    list(source.legs).map((item) => {
-      const { account, amount } = fields(item, 'a leg', LEG);
-      return leg(account, amount);
-    }),
-  );
-  checkBalance(result.legs);
-  return Object.freeze(result);
+  return result;
+}
+
+/**
+ * The rules of a transaction, applied to a transaction-like value from anywhere. It returns a frozen
+ * copy that shares nothing with `value`, each field of which was read once.
+ */
+function check(value: unknown): Transaction {
+  const source = fields(value, 'the transaction', TRANSACTION);
+  const head = header(source);
+  const { legs, residuals } = source;
+  const lines = list(legs, 'legs').map((item) => {
+    const { account, amount } = fields(item, 'a leg', LEG);
+    return leg(account, amount);
+  });
+  const notes = residuals === undefined ? [] : list(residuals, 'residuals').map(noteCopy);
+  if (lines.length === 0 && notes.length === 0) {
+    throw new RangeError('A transaction needs a leg or a residual');
+  }
+  checkBalance(lines);
+  return Object.freeze({
+    ...head,
+    legs: Object.freeze(lines),
+    ...(notes.length === 0 ? {} : { residuals: Object.freeze(notes) }),
+  });
 }
 
 /** A leg that debits `account` by a positive `amount`. */
@@ -314,22 +434,23 @@ export function credit(account: string, amount: Money): Leg {
  * zero. The result is a copy, frozen at every depth.
  */
 export function transaction(legs: readonly Leg[], about: TransactionFields): Transaction {
-  const { id, effective, recorded, key, follows, description, metadata } = fields(
+  const { id, effective, recorded, key, follows, description, metadata, residuals } = fields(
     about,
     'the fields',
     FIELDS,
   );
-  return check({ id, effective, recorded, key, follows, description, metadata, legs });
+  return check({ id, effective, recorded, key, follows, description, metadata, residuals, legs });
 }
 
 /**
- * The transaction that undoes `entry`: its legs negated, in order, with `follows` naming its id.
+ * The transaction that undoes `entry`: its legs and residuals negated, in order, with `follows`
+ * naming its id.
  * Nothing else is taken from it. A journal refuses one whose `effective` is before `entry`'s when
  * it is posted, not here.
  */
 export function reversal(
   entry: Transaction,
-  about: Omit<TransactionFields, 'follows'>,
+  about: Omit<TransactionFields, 'follows' | 'residuals'>,
 ): Transaction {
   const target = check(entry);
   const { id, effective, recorded, key, description, metadata } = fields(
@@ -346,18 +467,67 @@ export function reversal(
     description,
     metadata,
     legs: target.legs.map(({ account, amount }) => ({ account, amount: negate(amount) })),
+    residuals: target.residuals?.map(({ account, on, amount }) => ({
+      account,
+      on,
+      amount: amount.negate(),
+    })),
+  });
+}
+
+/**
+ * Posts the whole minor units of the amount `carried` for `on` and `account`, toward zero: legs of
+ * that on `on` and of its negation on `account`, and a note that takes it off what is carried.
+ * Post `transaction` with `expect`, so that it is stored only if `carried` is still what is stored.
+ * `undefined` if less than one minor unit is carried: there is nothing to post.
+ */
+export function settle(
+  about: SettlementFields,
+): { readonly transaction: Transaction; readonly expect: Expectations } | undefined {
+  const source = fields(about, 'the fields', SETTLEMENT);
+  const { carried, on, account } = source;
+  const expected = Object.freeze({
+    account: accountName(account),
+    on: accountName(on),
+    amount: exactCopy(carried),
+  });
+  twoAccounts(expected);
+  const head = header(source);
+  const whole = expected.amount.round('trunc');
+  if (whole.minor === 0) {
+    return undefined;
+  }
+  return Object.freeze({
+    transaction: check({
+      ...head,
+      legs: [
+        { account: expected.on, amount: whole },
+        { account: expected.account, amount: negate(whole) },
+      ],
+      residuals: [{ account: expected.account, on: expected.on, amount: exact(negate(whole)) }],
+    }),
+    expect: Object.freeze({ carried: Object.freeze([expected]) }),
   });
 }
 
 /** The JSON form of a transaction, which is checked first. */
 export function transactionToJSON(entry: Transaction): TransactionJSON {
-  const { legs, follows, metadata, ...rest } = check(entry);
+  const { legs, residuals, follows, metadata, ...rest } = check(entry);
   return {
     version: 1,
     ...rest,
     ...(follows === undefined ? {} : { follows: { ...follows } }),
     ...(metadata === undefined ? {} : { metadata: { ...metadata } }),
     legs: legs.map(({ account, amount }) => ({ account, amount: amount.toJSON() })),
+    ...(residuals === undefined
+      ? {}
+      : {
+          residuals: residuals.map(({ account, on, amount }) => ({
+            account,
+            on,
+            amount: { amount: `${amount.num}/${amount.den}`, currency: amount.currency },
+          })),
+        }),
   };
 }
 
@@ -368,6 +538,19 @@ function readAmount(value: unknown): Money {
   const code = string(currency, 'amount.currency');
   const exponent = currencyExponent(code);
   return money(text, code, { scale: Math.max(exponent, parseDecimal(text).scale) });
+}
+
+/** A residual's amount from JSON: a fraction of major units, in lowest terms or not. */
+function readExact(value: unknown): ExactMoney {
+  const { amount, currency } = fields(value, 'an amount', JSON_AMOUNT);
+  const text = string(amount, 'amount.amount');
+  const code = string(currency, 'amount.currency');
+  if (!EXACT.test(text)) {
+    throw new RangeError(`An exact amount is 'numerator/denominator', not ${JSON.stringify(text)}`);
+  }
+  const [num, den] = text.split('/') as [string, string];
+  // a zero denominator throws here, an unknown currency when the note is checked
+  return new ExactMoney(code, BigInt(num), BigInt(den));
 }
 
 /** Reads `transactionToJSON`'s form, as an object or a string, and applies every rule again. */
@@ -381,7 +564,7 @@ export function transactionFromJSON(json: unknown): Transaction {
   if (version !== 1) {
     throw new RangeError(`Unknown version ${version} of a transaction's JSON`);
   }
-  const { id, effective, recorded, key, follows, description, metadata, legs } = fields(
+  const { id, effective, recorded, key, follows, description, metadata, legs, residuals } = fields(
     parsed,
     'the JSON',
     JSON_TRANSACTION,
@@ -394,10 +577,17 @@ export function transactionFromJSON(json: unknown): Transaction {
     follows,
     description,
     metadata,
-    legs: list(legs).map((item) => {
+    legs: list(legs, 'legs').map((item) => {
       const { account, amount } = fields(item, 'a leg', LEG);
       return { account, amount: readAmount(amount) };
     }),
+    residuals:
+      residuals === undefined
+        ? undefined
+        : list(residuals, 'residuals').map((item) => {
+            const { account, on, amount } = fields(item, 'a residual', NOTE);
+            return { account, on, amount: readExact(amount) };
+          }),
   });
 }
 
@@ -433,7 +623,12 @@ export interface Journal {
    * Stores a copy of `entry`, or returns the stored transaction with its key and content, with
    * `duplicate: true`. It decides as `checkCommit` does. A refusal stores nothing.
    */
-  post(entry: Transaction): { transaction: Transaction; duplicate: boolean };
+  post(entry: Transaction, expect?: Expectations): { transaction: Transaction; duplicate: boolean };
+  /**
+   * The exact sum of the residuals stored for `on`, `account` and `currency`, those accounts alone
+   * and not the ones under them.
+   */
+  carried(on: string, account: string, currency: string): ExactMoney;
   /** By effective key: `key`, or the id of a transaction without one. */
   get(key: string): Transaction | undefined;
   byId(id: string): Transaction | undefined;
@@ -451,14 +646,20 @@ export interface Journal {
  * was there.
  */
 export interface LedgerStore {
-  commit(entry: Transaction): Promise<{ transaction: Transaction; duplicate: boolean }>;
+  commit(
+    entry: Transaction,
+    expect?: Expectations,
+  ): Promise<{ transaction: Transaction; duplicate: boolean }>;
 }
 
 /** Thrown when a journal or `checkCommit` refuses a transaction because of what is stored. */
 export class LedgerConflictError extends Error {
   override name = 'LedgerConflictError';
-  readonly reason: 'id' | 'key' | 'recorded' | 'account' | 'follows';
-  constructor(reason: 'id' | 'key' | 'recorded' | 'account' | 'follows', message: string) {
+  readonly reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried';
+  constructor(
+    reason: 'id' | 'key' | 'recorded' | 'account' | 'follows' | 'carried',
+    message: string,
+  ) {
     super(message);
     this.reason = reason;
   }
@@ -558,6 +759,26 @@ function sameContent(stored: Transaction, given: Transaction): boolean {
     stored.legs.every((line, index) => {
       const other = given.legs[index]!;
       return line.account === other.account && equals(line.amount, other.amount);
+    }) &&
+    sameNotes(stored.residuals, given.residuals, (amount) => amount)
+  );
+}
+
+/** Whether `given` holds the notes of `stored`, in order, with `amount` of each amount. */
+function sameNotes(
+  stored: readonly Residual[] = [],
+  given: readonly Residual[] = [],
+  amount: (of: ExactMoney) => ExactMoney,
+): boolean {
+  return (
+    stored.length === given.length &&
+    stored.every((note, index) => {
+      const other = given[index]!;
+      return (
+        note.on === other.on &&
+        note.account === other.account &&
+        amount(note.amount).equals(other.amount)
+      );
     })
   );
 }
@@ -593,14 +814,25 @@ function checkFollows(given: Transaction, { target, targetFollowedBy }: Found): 
     })
   ) {
     why = `The legs are not those of ${named} reversed`;
+  } else if (!sameNotes(target.residuals, given.residuals, (amount) => amount.negate())) {
+    why = `The residuals are not those of ${named} reversed`;
   }
   if (why !== undefined) {
     throw new LedgerConflictError('follows', why);
   }
 }
 
-/** What a commit of the checked `given` does: the rules `journal()` and `checkCommit` share. */
-function decide(chart: ChartNode, given: Transaction, found: Found): 'write' | 'duplicate' {
+/**
+ * What a commit of the checked `given` does: the rules `journal()` and `checkCommit` share.
+ * `carried` says what is stored for the pair and currency of an expectation.
+ */
+function decide(
+  chart: ChartNode,
+  given: Transaction,
+  found: Found,
+  expected: readonly Carried[],
+  carried: (of: Carried) => ExactMoney,
+): 'write' | 'duplicate' {
   const { byKey, byId, lastRecorded } = found;
   // idempotency first, so that a retry is never refused for what its first attempt did
   if (byId !== undefined && keyOf(byId) !== keyOf(given)) {
@@ -622,13 +854,26 @@ function decide(chart: ChartNode, given: Transaction, found: Found): 'write' | '
   if (lastRecorded !== undefined && recorded < lastRecorded) {
     throw new LedgerConflictError('recorded', `recorded ${recorded} is before ${lastRecorded}`);
   }
-  for (const { account } of given.legs) {
+  const accounts = given.legs.map((line) => line.account);
+  for (const { on, account } of [...(given.residuals ?? []), ...expected]) {
+    accounts.push(on, account);
+  }
+  for (const account of accounts) {
     if (typeOf(chart, account) === undefined) {
       throw new LedgerConflictError('account', `No prefix of the chart types ${account}`);
     }
   }
   if (given.follows !== undefined) {
     checkFollows(given, found);
+  }
+  for (const one of expected) {
+    const stored = carried(one);
+    if (!stored.equals(one.amount)) {
+      throw new LedgerConflictError(
+        'carried',
+        `Carried on ${one.on} is ${stored}, not ${one.amount}`,
+      );
+    }
   }
   return 'write';
 }
@@ -638,14 +883,26 @@ function decide(chart: ChartNode, given: Transaction, found: Found): 'write' | '
  * for, or if it contradicts itself, so that a wrong query is not taken for "not found". Each value
  * is read once.
  */
-function foundCopy(given: Transaction, value: unknown): Found {
-  const { byKey, byId, target, targetFollowedBy, lastRecorded } = fields(value, 'found', [
-    'byKey',
-    'byId',
-    'target',
-    'targetFollowedBy',
-    'lastRecorded',
-  ]);
+function foundCopy(
+  given: Transaction,
+  value: unknown,
+  expected: readonly Carried[],
+): Found & { readonly carried: ReadonlyMap<string, ExactMoney> } {
+  const { byKey, byId, target, targetFollowedBy, lastRecorded, carried, supports } = fields(
+    value,
+    'found',
+    ['byKey', 'byId', 'target', 'targetFollowedBy', 'lastRecorded', 'carried', 'supports'],
+  );
+  const features =
+    supports === undefined
+      ? []
+      : list(supports, 'found.supports').map((name) => string(name, 'a feature'));
+  for (const name of features) {
+    // a misspelt one would otherwise look like a feature the store lacks
+    if (name !== FEATURE) {
+      throw new RangeError(`Unknown feature ${JSON.stringify(name)} in found.supports`);
+    }
+  }
   const read = (entry: unknown) => (entry === undefined ? undefined : check(entry));
   const found = {
     byKey: read(byKey),
@@ -654,7 +911,25 @@ function foundCopy(given: Transaction, value: unknown): Found {
     targetFollowedBy: read(targetFollowedBy),
     lastRecorded:
       lastRecorded === undefined ? undefined : instant(lastRecorded, 'found.lastRecorded'),
+    carried: new Map(
+      (carried === undefined ? [] : carriedCopy(carried, 'found.carried')).map((one) => [
+        pairKey(one),
+        one.amount,
+      ]),
+    ),
   };
+  const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
+    (entry) => entry !== undefined,
+  );
+  // a store that does not list the feature would drop the notes, or check no expectation
+  if (
+    !features.includes(FEATURE) &&
+    (expected.length > 0 || [given, ...held].some((entry) => entry.residuals !== undefined))
+  ) {
+    throw new RangeError(
+      `The store does not support '${FEATURE}': list it in found.supports once it does`,
+    );
+  }
   const refuse = (what: string): never => {
     throw new RangeError(`found ${what}`);
   };
@@ -674,9 +949,12 @@ function foundCopy(given: Transaction, value: unknown): Found {
   ) {
     refuse('has a targetFollowedBy without the target it follows');
   }
-  const held = [found.byKey, found.byId, found.target, found.targetFollowedBy].filter(
-    (entry) => entry !== undefined,
-  );
+  if (
+    found.carried.size !== expected.length ||
+    !expected.every((one) => found.carried.has(pairKey(one)))
+  ) {
+    refuse('does not have in carried exactly the pairs and currencies expected');
+  }
   for (const [index, one] of held.entries()) {
     const { recorded } = one;
     if (
@@ -713,6 +991,9 @@ function foundCopy(given: Transaction, value: unknown): Found {
  * 'duplicate' of `found.byKey`, which is then the transaction to return. It throws
  * `LedgerConflictError` for what `journal()` refuses, and applies every rule of a transaction to
  * `entry` and to each one found. Without a `chart`, the five default prefixes type accounts.
+ *
+ * A store that keeps residuals says so with `supports: ['residuals']`, loads into `carried` what is
+ * stored for each pair and currency of `expect`, and passes `expect` on.
  */
 export function checkCommit(
   entry: Transaction,
@@ -722,12 +1003,55 @@ export function checkCommit(
     readonly target?: Transaction | undefined;
     readonly targetFollowedBy?: Transaction | undefined;
     readonly lastRecorded?: string | undefined;
+    readonly carried?: readonly Carried[] | undefined;
+    readonly supports?: readonly 'residuals'[] | undefined;
   },
   chart?: Readonly<Record<string, { readonly type: AccountType }>>,
+  expect?: Expectations,
 ): 'write' | 'duplicate' {
   const types = chartTypes(chart);
   const given = check(entry);
-  return decide(types, given, foundCopy(given, found));
+  const expected = expectedCarried(expect);
+  const held = foundCopy(given, found, expected);
+  return decide(types, given, held, expected, (one) => held.carried.get(pairKey(one))!);
+}
+
+/**
+ * Sums by pair and currency, then by denominator. One running fraction would grow with every note
+ * of another denominator, and each addition with it.
+ */
+type Sums = Map<string, Map<bigint, bigint>>;
+
+function addNote(sums: Sums, note: Residual): void {
+  const key = pairKey(note);
+  let terms = sums.get(key);
+  if (terms === undefined) {
+    terms = new Map();
+    sums.set(key, terms);
+  }
+  const { num, den } = note.amount;
+  const sum = (terms.get(den) ?? 0n) + num;
+  if (sum === 0n) {
+    terms.delete(den);
+  } else {
+    terms.set(den, sum);
+  }
+}
+
+/** The sum of what is stored, added in pairs, so that the long fractions are added last. */
+function carriedSum(sums: Sums, one: Carried): ExactMoney {
+  const { currency } = one.amount;
+  let terms = Array.from(
+    sums.get(pairKey(one)) ?? [],
+    ([den, num]) => new ExactMoney(currency, num, den),
+  );
+  while (terms.length > 1) {
+    terms = Array.from({ length: Math.ceil(terms.length / 2) }, (_, index) => {
+      const next = terms[2 * index + 1];
+      return next === undefined ? terms[2 * index]! : terms[2 * index]!.add(next);
+    });
+  }
+  return terms[0] ?? new ExactMoney(currency, 0, 1);
 }
 
 /**
@@ -746,9 +1070,14 @@ export function journal(options?: {
   const keys = new Map<string, Transaction>();
   // by the id followed, so that posting a reversal does not search the history
   const followers = new Map<string, Transaction>();
+  const carriedSums: Sums = new Map();
 
-  function post(entry: Transaction): { transaction: Transaction; duplicate: boolean } {
+  function post(
+    entry: Transaction,
+    expect?: Expectations,
+  ): { transaction: Transaction; duplicate: boolean } {
     const given = check(entry);
+    const expected = expectedCarried(expect);
     const named = given.follows?.id;
     const byKey = keys.get(keyOf(given));
     const found: Found = {
@@ -758,7 +1087,9 @@ export function journal(options?: {
       targetFollowedBy: named === undefined ? undefined : followers.get(named),
       lastRecorded: stored.at(-1)?.recorded,
     };
-    if (decide(types, given, found) === 'duplicate') {
+    if (
+      decide(types, given, found, expected, (one) => carriedSum(carriedSums, one)) === 'duplicate'
+    ) {
       return { transaction: byKey!, duplicate: true };
     }
     stored.push(given);
@@ -766,6 +1097,9 @@ export function journal(options?: {
     keys.set(keyOf(given), given);
     if (named !== undefined) {
       followers.set(named, given);
+    }
+    for (const note of given.residuals ?? []) {
+      addNote(carriedSums, note);
     }
     return { transaction: given, duplicate: false };
   }
@@ -807,6 +1141,17 @@ export function journal(options?: {
       }
     }
     return new MoneyBag(sums);
+  }
+
+  function carried(on: string, account: string, currency: string): ExactMoney {
+    for (const name of [on, account]) {
+      if (typeOf(types, accountName(name)) === undefined) {
+        throw new RangeError(`No prefix of the chart types ${name}`);
+      }
+    }
+    const code = string(currency, 'currency');
+    currencyExponent(code);
+    return carriedSum(carriedSums, { account, on, amount: new ExactMoney(code, 0, 1) });
   }
 
   function trialBalance(at?: Bounds): TrialBalance {
@@ -852,6 +1197,7 @@ export function journal(options?: {
     lastRecorded: () => stored.at(-1)?.recorded,
     balance,
     trialBalance,
+    carried,
   };
   if (history !== undefined) {
     if (!Array.isArray(history)) {
@@ -862,6 +1208,7 @@ export function journal(options?: {
       { length: history.length },
       (_, index) => (history as Transaction[])[index]!,
     );
+    // no expectations: they held, or did not, when each was first stored
     for (const entry of entries) {
       post(entry);
     }
