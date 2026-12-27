@@ -47,6 +47,7 @@ import {
   sell,
 } from '../../src/utxo.js';
 import { revalue } from '../../src/revalue.js';
+import { reconcile, settlement } from '../../src/reconcile.js';
 import {
   assess,
   levyRule,
@@ -1577,6 +1578,69 @@ function ledgerRates(value: unknown): unknown {
   return Array.isArray(value) ? value.map((item) => rateFromJSON(item as RateJSON)) : value;
 }
 
+// an entry's Money and rate built, anything else left as it is written
+function ledgerEntry(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null) {
+    return value;
+  }
+  const entry = { ...(value as Row) };
+  for (const name of ['amount', 'settled', 'fee', 'net']) {
+    if (name in entry) {
+      entry[name] = ledgerMoney(entry[name]);
+    }
+  }
+  if ('rate' in entry) {
+    entry['rate'] = rateFromJSON(entry['rate'] as RateJSON);
+  }
+  return entry;
+}
+
+function ledgerEntryList(value: unknown): unknown {
+  return Array.isArray(value) ? value.map(ledgerEntry) : value;
+}
+
+function checkReconcileRow(row: Row): string[] {
+  const made = ledgerOutcome(() => {
+    const { totals, ...rest } = reconcile(
+      ledgerEntryList(row['ours']) as never,
+      ledgerEntryList(row['theirs']) as never,
+    );
+    return {
+      ...rest,
+      totals: {
+        settled: totals.settled.values(),
+        fee: totals.fee.values(),
+        net: totals.net.values(),
+      },
+    };
+  });
+  return sameAsJSON(made, row);
+}
+
+function checkSettlementRow(row: Row): string[] {
+  const made = ledgerOutcome(() => {
+    const { theirs, ours, fees, ...rest } = row['fields'] as Row;
+    const transaction = settlement({
+      ...rest,
+      ...(theirs === undefined ? {} : { theirs: ledgerEntry(theirs) }),
+      ...(ours === undefined ? {} : { ours: ledgerEntry(ours) }),
+      ...(fees === undefined
+        ? {}
+        : {
+            fees: Array.isArray(fees)
+              ? fees.map((part: unknown) =>
+                  typeof part === 'object' && part !== null && 'amount' in part
+                    ? { ...part, amount: ledgerMoney(part.amount) }
+                    : part,
+                )
+              : fees,
+          }),
+    } as never);
+    return { transaction: transaction === undefined ? null : transactionToJSON(transaction) };
+  });
+  return sameAsJSON(made, row);
+}
+
 const checkOrderRow =
   (order: typeof oldestFirst) =>
   (row: Row): string[] => {
@@ -1830,6 +1894,8 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.buy': { expects: ['result'], checkRow: checkBuyRow },
   'ledger.sell': { expects: ['result'], checkRow: checkSellRow },
   'ledger.revalue': { expects: ['result'], checkRow: checkRevalueRow },
+  'ledger.reconcile': { expects: ['result'], checkRow: checkReconcileRow },
+  'ledger.settlement': { expects: ['result'], checkRow: checkSettlementRow },
   'ledger.oldestFirst': { expects: ['result'], checkRow: checkOrderRow(oldestFirst) },
   'ledger.newestFirst': { expects: ['result'], checkRow: checkOrderRow(newestFirst) },
   ...RATE_OPERATIONS,

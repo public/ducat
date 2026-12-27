@@ -67,6 +67,9 @@
       "ledger/revalue": [
         "./dist/entries/revalue.d.ts"
       ],
+      "ledger/reconcile": [
+        "./dist/entries/reconcile.d.ts"
+      ],
       "levies": [
         "./dist/entries/levies.d.ts"
       ],
@@ -277,6 +280,10 @@
     "./ledger/revalue": {
       "types": "./dist/entries/revalue.d.ts",
       "default": "./dist/entries/revalue.js"
+    },
+    "./ledger/reconcile": {
+      "types": "./dist/entries/reconcile.d.ts",
+      "default": "./dist/entries/reconcile.js"
     },
     "./levies": {
       "types": "./dist/entries/levies.d.ts",

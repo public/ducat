@@ -35,6 +35,10 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   account holds and what it is carried at, and `averageCost` gives the cost of a part of it. Outputs
   keep their book, and a database store lists `'book'` in `found.supports`. Version 1 of the JSON has
   the new field, and an older ducat refuses it.
+- `@ducatjs/money/ledger/reconcile`: `reconcile` matches your records of a processor's items with
+  its own by id and lists what differs, what only one side has and what the items add up to;
+  `settlement` builds the transaction that books one item, with its fee, through a trading account
+  or with the difference from the rate you expected. A how-to reconciles a payout.
 - `@ducatjs/money/ledger`: revaluation. A leg in the books' currency may say `revalues`: it changes
   what an account's balance in another currency is carried at, and moves none of it.
   `journal().carrying` adds such legs and takes `at`, to sum the books as they stood. The new entry

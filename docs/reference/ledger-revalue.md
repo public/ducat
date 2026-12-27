@@ -77,7 +77,8 @@ revalue(about: {
 
 It throws before anything is built, also when nothing differs:
 
-- `RangeError`: no balances; an account twice with the same currency; a quantity in the books' currency; books of two currencies; `gain` among the accounts; two rates from one currency to one other; a rate from a currency to itself; a quantity that isn't zero and no rate for it (the message names the two currencies); and what `transaction()` throws it for in the other fields.
+- `RangeError`: no balances; an account twice with the same currency; a quantity in the books' currency; books of two currencies; `gain` among the accounts; two rates from one currency to one other; a rate from a currency to itself; a quantity that isn't zero and no rate for it (the message names the two currencies); a `gain` or a balance's `account` that is no [account name](ledger.md#account-names); and what `transaction()` throws it for in the other fields.
+- `RoundingError`: a value that needs rounding, with the mode `'unnecessary'`.
 - `TypeError`: a balance without `quantity` or `book`, which is what spreading an `undefined` from `carrying` leaves (some leg of the account has no [book](ledger.md#book-values)); a rate that isn't a `Rate`; a `rounding` that is no mode or policy, `null` among them; an unknown field; a value of a wrong type.
 
 An unknown rounding mode is met, as elsewhere in ducat, only when there is something to round.

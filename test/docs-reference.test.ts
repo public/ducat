@@ -29,6 +29,7 @@ const PAGES: Record<string, string> = {
   './ledger': 'ledger.md',
   './ledger/utxo': 'ledger-utxo.md',
   './ledger/revalue': 'ledger-revalue.md',
+  './ledger/reconcile': 'ledger-reconcile.md',
   './levies': 'levies.md',
   './math': 'math.md',
   './convert': 'convert.md',

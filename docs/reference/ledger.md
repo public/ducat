@@ -2,7 +2,7 @@
 
 Transactions that balance in every currency, a journal that stores them and reports balances, idempotency keys, reversals, holds with their captures, voids and expiries, floors on what is available, notes of what rounding left out with their settlement, exchange between currencies, book values with average cost, and the check a database makes before it writes. **Installs:** nothing: free functions and plain data. Not part of `/fn` or `/all`, where names such as `transaction` and `debit` would say too little.
 
-Related: [keep books](../how-to/keep-books.md), [revaluation](ledger-revalue.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet.
+Related: [keep books](../how-to/keep-books.md), [revaluation](ledger-revalue.md), [reconciliation](ledger-reconcile.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -383,11 +383,11 @@ A void is allowed at any time, after `expires` too. A capture can be [reversed](
 
 `journal().available(account: string): MoneyBag`
 
-The [balance](#reading-the-books) of `account` less the amounts of the open holds' legs that **lower** it: those against the normal side of the account you ask for, on it or under it. So a credit of an asset counts, and a debit of one doesn't: what a hold would bring in is not there yet.
+The [balance](#reading-the-books) of `account` less the amounts of the open holds' legs that **lower** it: those against the normal side of the account you ask for, on it or under it. So a credit of an asset counts, and a debit of one doesn't: what a hold would bring in is not there yet. Legs that [revalue](#legs-that-revalue) move no money and are left out, of the balance and of its currencies.
 
 Each lowering leg counts in full, also when the same hold raises the account or one under it, because a capture may take the one without the other. So a hold that moves money from `assets:bank` to `assets:savings` lowers what is available in `assets`, though its capture leaves that balance as it was.
 
-It takes no date: every posted transaction counts, one dated in the future too (make a hold of money you can't spend yet), and every open hold. Currencies are those of the balance, then those only lowering holds bring, in the order stored. An account is refused as `balance` refuses it.
+It takes no date: every posted transaction counts, one dated in the future too (make a hold of money you can't spend yet), and every open hold. Currencies are those of the balance without the legs that revalue, then those only lowering holds bring, in the order stored. An account is refused as `balance` refuses it.
 
 ### holds
 
@@ -665,7 +665,7 @@ tooMuch(); // → 'assets:bank would have -50.01 EUR available, below its floor 
 
 - **A floor holds for each account by its exact name**, and counts only the legs that name that account, not those under it. So money in `x:child` can't be spent from `x`, though `available('x')` shows both, and a limit shared by several accounts isn't offered. The reason: one sum for each leg, which a database reads by equality.
 - A **list replaces** a shorter prefix's list as a whole, and there is no lifting a floor below a prefix that has one: put it on narrower prefixes.
-- A plain transaction changes what is available in an account by the net of its legs there, a hold by its lowering legs alone. It is refused, with `LedgerConflictError` of reason `floor`, if that change is below zero and leaves the account below its floor. So a plain transaction that raises an account, or nets to nothing on it, never is, also when the account is below already. A [settlement](#settle) and an [exchange](#exchange) are plain transactions.
+- A plain transaction changes what is available in an account by the net of its legs there that don't [revalue](#legs-that-revalue), a hold by its lowering legs alone. It is refused, with `LedgerConflictError` of reason `floor`, if that change is below zero and leaves the account below its floor. So a plain transaction that raises an account, or nets to nothing on it, never is, also when the account is below already. A [settlement](#settle) and an [exchange](#exchange) are plain transactions.
 - An account of [outputs](#outputs) may have a floor: what is available there, as a floor counts it (the legs of that account alone), is the sum of its unspent outputs.
 - **Captures, voids, expiries, reversals and [replay](#replay) are not asked**: they correct or complete what is already recorded. So an account can be below its floor after a reversal, or after a floor is added.
 

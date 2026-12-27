@@ -535,7 +535,6 @@ function followsCopy(value: unknown): NonNullable<Transaction['follows']> {
   return Object.freeze({ kind: given as keyof typeof KINDS, id: target });
 }
 
-/** Whether `entry` voids or expires a hold: it has nothing but its header. */
 /** `line` with the currency it revalues, if `revalues` names one. */
 function revaluing(line: Leg, revalues: unknown): Leg {
   if (revalues === undefined) {
@@ -551,6 +550,7 @@ function revaluing(line: Leg, revalues: unknown): Leg {
   return Object.freeze({ ...line, revalues: code });
 }
 
+/** Whether `entry` voids or expires a hold: it has nothing but its header. */
 function releases({ follows }: Transaction): boolean {
   return follows?.kind === 'voids' || follows?.kind === 'expires';
 }
@@ -700,7 +700,7 @@ function quoteCopy(value: unknown, rate: ReturnType<typeof ratio>): RateQuote {
  * A frozen copy of a rate's JSON, `depth` levels down a trail, with every rule a Rate has, so that
  * `rateFromJSON` reads it. Its fields are in one order, so that two compare as text.
  */
-function rateCopy(value: unknown, depth: number): RateJSON {
+export function rateCopy(value: unknown, depth: number): RateJSON {
   const source = fields(value, 'a rate', RATE);
   const copy: Record<string, unknown> = {};
   // the strings, in toJSON's order; from and to are required here, rate by rateRatio
@@ -737,9 +737,18 @@ function rateCopy(value: unknown, depth: number): RateJSON {
   return Object.freeze(copy) as unknown as RateJSON;
 }
 
-/** The fields of a transaction without its legs and notes, checked. */
-export function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates'> {
-  const { id, effective, recorded, key, follows, description, metadata, pending } = source;
+/**
+ * The fields of a transaction without its legs and notes, checked. A builder that takes no
+ * `follows` or `pending` passes `built`: the check of its fields has read them, and a getter that
+ * gave `undefined` there is not asked again.
+ */
+export function header(
+  source: Values,
+  built?: boolean,
+): Omit<Transaction, 'legs' | 'residuals' | 'rates'> {
+  const { id, effective, recorded, key, description, metadata } = source;
+  const follows = built ? undefined : source['follows'];
+  const pending = built ? undefined : source['pending'];
   const result: {
     -readonly [K in keyof Omit<Transaction, 'legs' | 'residuals' | 'rates'>]: Transaction[K];
   } = { id: string(id, 'id'), effective: day(effective, 'effective') };
@@ -930,7 +939,7 @@ export function settle(
     amount: exactCopy(carried),
   });
   twoAccounts(expected);
-  const head = header(source);
+  const head = header(source, true);
   const whole = expected.amount.round('trunc');
   if (whole.minor === 0) {
     return undefined;
@@ -1006,7 +1015,7 @@ export function exchange(about: ExchangeFields): Transaction {
     legs.push({ account: hub, amount: negate(value) }, { account: taker, amount: value });
   }
   return check({
-    ...header(source),
+    ...header(source, true),
     legs,
     // exact - posted on trading, whose leg is the value negated
     residuals: residual.isZero() ? [] : [{ account: noteTo, on: hub, amount: residual.negate() }],

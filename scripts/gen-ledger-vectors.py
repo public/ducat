@@ -4462,6 +4462,12 @@ def revaluing_rows() -> list:
             *second, leg("income:fx", "-3", "JPY"), leg(USD_BANK, "3", "JPY") | {"revalues": "USD"},
         ]),
     ])
+    add("every leg revalues, in two currencies", [
+        tx("p", [
+            leg("income:fx", "-3.00") | {"revalues": "USD"}, leg(USD_BANK, "3.00") | {"revalues": "USD"},
+            leg("income:fx", "-3", "JPY") | {"revalues": "USD"}, leg(USD_BANK, "3", "JPY") | {"revalues": "USD"},
+        ]),
+    ])
     for name, value in (
         ("a number", 1), ("null", None), ("unknown", "XYZ"), ("empty", ""), ("its own amount's currency", "EUR"),
     ):
@@ -4509,6 +4515,8 @@ def revaluing_rows() -> list:
 
     # reversals
     add("a reversal keeps revalues", [gain, back])
+    last = tx("p", second)
+    add("a reversal keeps revalues on a second leg", [last, undo("u", last)])
     bare = undo("u", gain)
     del bare["legs"][0]["revalues"]
     add("a reversal without revalues is none", [gain, bare])
@@ -4716,7 +4724,7 @@ def revalue_rows() -> list:
         ("with a quantity that is no object", ok | {"quantity": "10.00"}),
         ("with a quantity of an unknown currency", ok | {"quantity": {"amount": "10.00", "currency": "XYZ"}}),
         ("with a book that is no object", ok | {"book": "9.00"}),
-        ("with a quantity in the books' currency", held_at(second, "10.00", "9.00", "EUR")),
+        ("with a quantity in the books' currency", held_at(second, "0.00", "9.00", "EUR")),
         ("with books of another currency", held_at(second, "10.00", "900", reporting="JPY")),
         ("on the gain account", held_at("income:fx", "10.00", "9.00")),
         ("the same account and currency again", held_at()),
@@ -5176,6 +5184,513 @@ def order_rows(newest: bool) -> list:
     return rows
 
 
+# Reconciliation (ducat-523.10), from "Reconciliation" in the design.
+
+ENTRY_FIELDS = {"id", "amount", "settled", "fee", "net", "rate", "date", "data"}
+
+
+def read_entry(item) -> dict:
+    """An entry: what it gave, its amounts with what is derived, and what it states."""
+    if not isinstance(item, dict) or set(item) - ENTRY_FIELDS:
+        raise Refused("type")
+    identifier = item.get("id")
+    if not isinstance(identifier, str):
+        raise Refused("type")
+    if identifier == "":
+        raise Refused("range")
+    if "amount" not in item:
+        raise Refused("type")
+    amounts = {name: read_amount(item[name]) for name in ("amount", "settled", "fee", "net") if name in item}
+    if "date" in item and not isinstance(item["date"], str):
+        raise Refused("type")
+    charged = amounts["amount"]
+    others = [amounts[name] for name in ("settled", "fee", "net") if name in amounts]
+    currency = others[0][0] if others else charged[0]
+    if any(other[0] != currency for other in others):
+        raise Refused("range")
+    settled, fee, net = (amounts.get(name) for name in ("settled", "fee", "net"))
+
+    def joined(left, right, sign):
+        return (currency, left[1] + sign * right[1], max(left[2], right[2]))
+
+    if settled and fee and net:
+        if settled[1] - fee[1] != net[1]:
+            raise Refused("range")
+    elif fee and net:
+        settled = joined(fee, net, 1)
+    elif settled and net:
+        fee = joined(settled, net, -1)
+    else:
+        if settled is None:
+            if charged[0] != currency:
+                raise Refused("range")
+            settled = charged
+        if fee:
+            net = joined(settled, fee, -1)
+        elif net:
+            fee = joined(settled, net, -1)
+        else:
+            fee, net = (currency, Fraction(0), EXPONENT[currency]), settled
+    if settled[0] == charged[0]:
+        if settled[1] != charged[1]:
+            raise Refused("range")
+    elif settled[1] * charged[1] < 0:
+        raise Refused("range")
+    rate = None
+    if "rate" in item:
+        rate = read_rate(item["rate"])
+        if (rate["from"], rate["to"]) != (charged[0], settled[0]):
+            raise Refused("range")
+        if rate["from"] == rate["to"] and read_ratio(rate["rate"]) != 1:
+            raise Refused("range")
+    stated = {"amount"}
+    if "settled" in item or ("fee" in item and "net" in item):
+        stated.add("settled")
+    if "fee" in item or "net" in item:
+        stated |= {"fee", "net"}
+    return {
+        "id": identifier, "amount": charged, "settled": settled, "fee": fee, "net": net,
+        "rate": rate, "stated": stated, "given": item,
+    }
+
+
+def echoed(entry: dict) -> dict:
+    """An entry as it was given, its amounts written at their scales."""
+    out = {}
+    for name, value in entry["given"].items():
+        if name in ("amount", "settled", "fee", "net"):
+            currency, number, scale = read_amount(value)
+            out[name] = money_json(number, currency, scale)
+        else:
+            out[name] = value
+    return out
+
+
+def differing(ours: dict, theirs: dict) -> list:
+    fields = []
+    for name in ("amount", "settled", "fee", "net"):
+        if name not in ours["stated"] or name not in theirs["stated"]:
+            continue
+        (first, a, scale_a), (second, b, scale_b) = ours[name], theirs[name]
+        if first == second and a == b:
+            continue
+        field = {"field": name, "ours": money_json(a, first, scale_a), "theirs": money_json(b, second, scale_b)}
+        if first == second:
+            field["difference"] = money_json(b - a, first, max(scale_a, scale_b))
+        fields.append(field)
+    return fields
+
+
+def reconcile(data: dict) -> dict:
+    if not isinstance(data["ours"], list) or not isinstance(data["theirs"], list):
+        raise Refused("type")
+    ours = [read_entry(item) for item in data["ours"]]
+    theirs = [read_entry(item) for item in data["theirs"]]
+    partner = [None] * len(theirs)
+    taken = set()
+
+    def same(a, b, amounts):
+        return a["id"] == b["id"] and (not amounts or a["amount"][:2] == b["amount"][:2])
+
+    # equal amounts first, then the rest; each entry of theirs takes the first one left
+    for amounts in (True, False):
+        for j, entry in enumerate(theirs):
+            if partner[j] is not None:
+                continue
+            for i, candidate in enumerate(ours):
+                if i not in taken and same(candidate, entry, amounts):
+                    partner[j] = i
+                    taken.add(i)
+                    break
+    matched, differences, only_theirs = [], [], []
+    for j, entry in enumerate(theirs):
+        if partner[j] is None:
+            only_theirs.append(echoed(entry))
+            continue
+        other = ours[partner[j]]
+        pair = {"ours": echoed(other), "theirs": echoed(entry)}
+        fields = differing(other, entry)
+        if fields:
+            differences.append(pair | {"fields": fields})
+        else:
+            matched.append(pair)
+    totals = {}
+    for name in ("settled", "fee", "net"):
+        sums = {}
+        for entry in theirs:
+            currency, value, scale = entry[name]
+            before = sums.get(currency, (Fraction(0), 0))
+            sums[currency] = (before[0] + value, max(before[1], scale))
+        totals[name] = [money_json(value, currency, scale) for currency, (value, scale) in sums.items()]
+    return {
+        "matched": matched, "differences": differences,
+        "onlyOurs": [echoed(entry) for i, entry in enumerate(ours) if i not in taken],
+        "onlyTheirs": only_theirs, "totals": totals,
+    }
+
+
+ITEM_FIELDS = {"theirs", "from", "to", "fees", "trading", "ours", "difference"}
+ITEM_HEADER = {"id", "effective", "recorded", "key", "description", "metadata"}
+
+
+def settlement(data: dict) -> dict:
+    """`settlement`, from its fields: the result's transaction or None."""
+    if set(data) - ITEM_FIELDS - ITEM_HEADER:
+        raise Refused("type")
+    header = {name: value for name, value in data.items() if name in ITEM_HEADER}
+    if "id" not in header or "effective" not in header:
+        raise Refused("type")
+    # the header's rules are a transaction's
+    read_transaction({"version": 1, **header, "legs": [leg("assets:a", "1.00"), leg("assets:b", "-1.00")]})
+    source = account_name(data.get("from"))
+    target = account_name(data.get("to"))
+    if "fees" not in data:
+        raise Refused("type")
+    fees = data["fees"]
+    split = None
+    if not isinstance(fees, str):
+        if not isinstance(fees, list):
+            raise Refused("type")
+        split = []
+        for item in fees:
+            if not isinstance(item, dict) or set(item) - {"account", "amount"} or "amount" not in item:
+                raise Refused("type")
+            split.append((account_name(item.get("account")), read_amount(item["amount"])))
+        named = [account for account, _ in split]
+    else:
+        named = [account_name(fees)]
+    trading = account_name(data["trading"]) if "trading" in data else None
+    difference = account_name(data["difference"]) if "difference" in data else None
+    if ("ours" in data) != (difference is not None) or (trading is not None and difference is not None):
+        raise Refused("type")
+    others = named + ([difference] if difference else [])
+    for alone in [source, target] + ([trading] if trading else []):
+        if ([source, target, trading] + others).count(alone) != 1:
+            raise Refused("range")
+    if "theirs" not in data:
+        raise Refused("type")
+    theirs = read_entry(data["theirs"])
+    ours = read_entry(data["ours"]) if "ours" in data else None
+    currency, fee, fee_scale = theirs["fee"]
+    if split is None:
+        split = [(named[0], theirs["fee"])]
+    elif any(amount[0] != currency for _, amount in split) or sum((a[1] for _, a in split), Fraction(0)) != fee:
+        raise Refused("range")
+    charged, settled, net = theirs["amount"], theirs["settled"], theirs["net"]
+    legs = []
+
+    def post(account, amount, sign):
+        unit, value, scale = amount
+        if value:
+            legs.append(posting(account, sign * value, unit, scale))
+
+    converted = settled[0] != charged[0]
+    if ours is not None:
+        if (
+            ours["id"] != theirs["id"] or ours["amount"][:2] != charged[:2]
+            or not converted or ours["settled"][0] != settled[0]
+        ):
+            raise Refused("range")
+        post(source, ours["settled"], -1)
+        gap = (settled[0], ours["settled"][1] - settled[1], max(ours["settled"][2], settled[2]))
+        post(difference, gap, 1)
+    elif not converted:
+        post(source, settled, -1)
+    elif trading is not None:
+        post(source, charged, -1)
+        post(trading, charged, 1)
+        post(trading, settled, -1)
+    else:
+        raise Refused("range")
+    for account, amount in split:
+        post(account, amount, 1)
+    post(target, net, 1)
+    if not legs:
+        return {"transaction": None}
+    made = {"version": 1}
+    made.update({name: value for name, value in header.items() if (name, value) not in (("description", ""), ("metadata", {}))})
+    made["legs"] = legs
+    if converted and theirs["rate"] is not None:
+        made["rates"] = [theirs["rate"]]
+    read_transaction(made)
+    return {"transaction": made}
+
+
+def of_usd(value: str) -> dict:
+    return {"amount": value, "currency": "USD"}
+
+
+def of_eur(value: str) -> dict:
+    return {"amount": value, "currency": "EUR"}
+
+
+def item(identifier="ch_1", amount="100.00", **more) -> dict:
+    """An entry: a charge in dollars unless told otherwise."""
+    return {"id": identifier, "amount": of_usd(amount), **more}
+
+
+def settled_item(identifier="ch_1", amount="100.00", settled="92.00", fee="2.97", **more) -> dict:
+    return item(identifier, amount, settled=of_eur(settled), fee=of_eur(fee), **more)
+
+
+def euro(identifier="ch_1", amount="100.00", **more) -> dict:
+    return {"id": identifier, "amount": of_eur(amount), **more}
+
+
+USD_EUR_92 = {"from": "USD", "to": "EUR", "rate": "0.92"}
+EUR_EUR = {"from": "EUR", "to": "EUR", "rate": "1"}
+
+
+def reconcile_rows() -> list:
+    rows = []
+
+    def add(description, ours, theirs):
+        data = {"ours": ours, "theirs": theirs}
+        rows.append({"description": description, **data, "result": attempt(reconcile, data)})
+
+    full = euro(fee=of_eur("2.90"), net=of_eur("97.10"))
+    add("nothing on either side", [], [])
+    add("a match of amount alone", [euro()], [euro()])
+    add("books that don't know the fee don't differ", [euro()], [full])
+    add("a report that states less", [full], [euro()])
+    add("only ours", [euro()], [])
+    add("only theirs", [], [full])
+    add("another id is not matched by amount", [euro("a")], [euro("b")])
+    add("ids are whole strings", [euro("ch_1"), euro("CH_1"), euro("ch_1 ")], [euro("ch_1 "), euro("ch_10")])
+    for name in ("__proto__", "constructor", "toString", "hasOwnProperty"):
+        add(f"the id {name} is an ordinary one", [euro(name), euro(name, "2.00")], [euro(name, "2.00"), euro("other")])
+    add("an amount differs", [euro(amount="100.00")], [euro(amount="99.00")])
+    add("an amount of another currency has no difference", [euro()], [item()])
+    add("equal amounts at different scales", [euro(amount="100.0000")], [euro(amount="100.00")])
+    add("the fee differs, and so does the net", [euro(fee=of_eur("2.00"))], [full])
+    add("the net alone is stated as a fee and a net", [euro(net=of_eur("97.10"))], [full])
+    add("the settled alone states no net", [settled_item(fee="0.00") | {"id": "x"}, item(settled=of_eur("92.00"))], [settled_item()])
+    add("the settled differs", [item(settled=of_eur("92.10"))], [item(settled=of_eur("92.00"))])
+    add("a fee left out beside a settled is no statement", [item(settled=of_eur("92.00"))], [settled_item()])
+    add("a fee of zero that is given is a statement", [item(settled=of_eur("92.00"), fee=of_eur("0.00"))], [settled_item()])
+    add("a settled that is the default is no statement", [euro(amount="100.00", net=of_eur("97.10"))], [item("ch_1", "100.00", settled=of_eur("97.00"), net=of_eur("94.00"))])
+    add("fee and net give the settled, which is stated", [item(fee=of_eur("2.00"), net=of_eur("90.00"))], [item(settled=of_eur("93.00"))])
+    add("settled and net give the fee", [item(settled=of_eur("92.00"), net=of_eur("89.00"))], [settled_item()])
+    add("converted books against a report in the charge's currency", [settled_item()], [item()])
+    add("fees in different currencies", [item(fee=of_usd("2.00"))], [settled_item()])
+    add("a refund", [item("ch_1", "-100.00")], [item("ch_1", "-100.00", settled=of_eur("-92.00"), fee=of_eur("-2.00"))])
+    add("a settled of zero against a charge", [item()], [item(settled=of_eur("0.00"), fee=of_eur("0.30"))])
+    add("an amount of zero that is a fee", [euro(amount="0.00", fee=of_eur("2.00"))], [euro(amount="0.00", net=of_eur("-2.00"))])
+    add("repeated ids pair by amount first, in the order given",
+        [euro("a", "1.00"), euro("a", "2.00"), euro("a", "3.00"), euro("a", "2.00")],
+        [euro("a", "2.00"), euro("a", "4.00"), euro("a", "2.00"), euro("a", "1.00")])
+    add("a charge booked twice", [euro(), euro()], [euro()])
+    add("a later entry of the same amount takes the first one left", [euro("a", "5.00")], [euro("a", "4.00"), euro("a", "5.00")])
+    add("equal amounts with different fees pair in the order given",
+        [euro(fee=of_eur("1.00")), euro(fee=of_eur("2.00"))], [euro(fee=of_eur("2.00")), euro(fee=of_eur("1.00"))])
+    add("an equal amount at another scale is taken before an earlier one",
+        [euro("a", "99.00"), euro("a", "100.0000")], [euro("a", "100.00")])
+    add("totals in two currencies, one summing to zero",
+        [], [euro("a", "5.00"), euro("b", "-5.00"), item("c", "3.00", settled=of_usd("3.00"), fee=of_usd("0.10")), euro("d", "0.0001")])
+    add("date and data are kept and not compared",
+        [euro(date="2026-03-01", data={"row": 1})], [euro(date="a week later", data=None)])
+    add("rates are not compared", [settled_item(rate=USD_EUR_92)], [settled_item(rate=USD_EUR_92 | {"rate": "0.9"})])
+    add("a rate from a currency to itself that is one", [euro(rate=EUR_EUR)], [euro(rate=EUR_EUR | {"rate": "1.000"})])
+    add("a finer fee gives the derived net its scale", [euro(fee=of_eur("0.0050"))], [euro(net=of_eur("99.995"))])
+    # one fault each, in the second entry
+    good = euro("a")
+    for name, bad in (
+        ("that is no object", 5),
+        ("with an unknown field", euro(fees=of_eur("1.00"))),
+        ("without an id", without(euro(), "id")),
+        ("with an id that is no string", euro() | {"id": 5}),
+        ("with an empty id", euro("")),
+        ("without an amount", without(euro(), "amount")),
+        ("with an amount that is no object", euro() | {"amount": "1.00"}),
+        ("with a settled of an unknown currency", euro(settled={"amount": "1.00", "currency": "XYZ"})),
+        ("with a date that is no string", euro(date=5)),
+        ("with all three that don't agree", euro(settled=of_eur("100.00"), fee=of_eur("2.00"), net=of_eur("99.00"))),
+        ("with fee and net of two currencies", item(fee=of_eur("2.00"), net=of_usd("98.00"))),
+        ("with settled and fee of two currencies", item(settled=of_eur("92.00"), fee=of_usd("2.00"))),
+        ("with a fee alone in another currency than the amount", item(fee=of_eur("2.00"))),
+        ("with a net alone in another currency than the amount", item(net=of_eur("90.00"))),
+        ("with a settled that isn't the amount of its currency", euro(settled=of_eur("99.00"))),
+        ("with fee and net that don't add up to the amount", euro(fee=of_eur("2.00"), net=of_eur("97.00"))),
+        ("with a settled of the other sign", item(settled=of_eur("-92.00"))),
+        ("with a derived settled of the other sign", item("b", "-100.00", fee=of_eur("2.00"), net=of_eur("90.00"))),
+        ("with a rate to another currency", settled_item(rate={"from": "USD", "to": "JPY", "rate": "150"})),
+        ("with a rate from another currency", settled_item(rate={"from": "GBP", "to": "EUR", "rate": "1.1"})),
+        ("with a rate and no settled", item(rate=USD_EUR_92)),
+        ("with a rate from a currency to itself that isn't one", euro(rate=EUR_EUR | {"rate": "1.01"})),
+        ("with a rate of one of a currency that isn't its own", settled_item(rate=EUR_EUR)),
+        ("with a rate of zero", settled_item(rate=USD_EUR_92 | {"rate": "0"})),
+    ):
+        add(f"the second of ours {name}", [good, bad], [])
+        add(f"the second of theirs {name}", [], [good, bad])
+    add("ours is no list", {}, [])
+    add("theirs is no list", [], "x")
+    return rows
+
+
+def random_entry(rng: random.Random) -> dict:
+    cents = lambda units: money_text(Fraction(units, 100), 2)
+    identifier = rng.choice(("a", "b", "c", "__proto__"))
+    units = rng.choice((-500, 100, 100, 200, 300, 0))
+    if rng.random() < 0.6:
+        entry = {"id": identifier, "amount": of_eur(cents(units))}
+        settled, money = units, of_eur
+    else:
+        entry = {"id": identifier, "amount": of_usd(cents(units))}
+        settled, money = (units * rng.choice((90, 92))) // 100, of_eur
+    fee = rng.choice((0, 3, 30))
+    given = rng.choice(((), ("settled",), ("fee",), ("net",), ("settled", "fee"), ("settled", "net"), ("fee", "net"), ("settled", "fee", "net")))
+    if entry["amount"]["currency"] == "USD" and "settled" not in given and len(given) < 2:
+        given = ("settled", *given)
+    values = {"settled": settled, "fee": fee, "net": settled - fee}
+    for name in given:
+        entry[name] = money(cents(values[name]))
+    return entry
+
+
+def random_reconcile_rows(rng: random.Random, count: int) -> list:
+    rows = []
+    for number in range(count):
+        data = {
+            "ours": [random_entry(rng) for _ in range(rng.randrange(0, 7))],
+            "theirs": [random_entry(rng) for _ in range(rng.randrange(0, 7))],
+        }
+        rows.append({"description": f"random {number}", **data, "result": attempt(reconcile, data)})
+    return rows
+
+
+def item_fields(theirs=None, **more) -> dict:
+    return {
+        "theirs": settled_item() if theirs is None else theirs,
+        "from": "assets:receivable", "to": "assets:processor", "fees": "expenses:fees",
+        "id": "po_1:txn_1", "effective": "2026-03-05", **more,
+    }
+
+
+def settlement_rows() -> list:
+    trading, difference = "equity:trading:EUR-USD", "income:fx"
+    plain = euro(fee=of_eur("2.90"))
+    expected = item(settled=of_eur("92.10"))
+    split = lambda *parts: [{"account": account, "amount": of_eur(value)} for account, value in parts]
+    accepted = [
+        ("one currency", item_fields(plain)),
+        ("one currency, a refund with the fee given back", item_fields(euro(amount="-100.00", fee=of_eur("-2.90")))),
+        ("one currency, no fee", item_fields(euro())),
+        ("one currency, a fee that is all of it", item_fields(euro(net=of_eur("0.00")))),
+        ("one currency, only a fee", item_fields(euro(amount="0.00", fee=of_eur("2.00")))),
+        ("one currency with trading, which has no legs", item_fields(plain, trading=trading)),
+        ("one currency, a rate of one is not kept", item_fields(euro(rate=EUR_EUR))),
+        ("two currencies with trading", item_fields(trading=trading)),
+        ("two currencies with trading and a rate", item_fields(settled_item(rate=USD_EUR_92), trading=trading)),
+        ("two currencies with a difference", item_fields(ours=expected, difference=difference)),
+        ("two currencies with a difference and a rate", item_fields(settled_item(rate=USD_EUR_92), ours=expected, difference=difference)),
+        ("a difference the other way", item_fields(ours=item(settled=of_eur("91.90")), difference=difference)),
+        ("no difference", item_fields(ours=item(settled=of_eur("92.00")), difference=difference)),
+        ("a difference on an account of fees", item_fields(ours=expected, difference="expenses:fees")),
+        ("our fee is not looked at", item_fields(ours=item(settled=of_eur("92.10"), fee=of_eur("9.00")), difference=difference)),
+        ("our amount at another scale", item_fields(ours=item("ch_1", "100.0000", settled=of_eur("92.10")), difference=difference)),
+        ("a refund with trading", item_fields(settled_item("ch_1", "-100.00", "-92.00", "-2.97"), trading=trading)),
+        ("a refund with a difference", item_fields(settled_item("ch_1", "-100.00", "-92.00", "0.00"), ours=item("ch_1", "-100.00", settled=of_eur("-92.10")), difference=difference)),
+        ("a split fee", item_fields(trading=trading, fees=split(("expenses:fees", "2.50"), ("assets:vat", "0.47")))),
+        ("an account twice among the fees", item_fields(trading=trading, fees=split(("expenses:fees", "2.50"), ("expenses:fees", "0.47")))),
+        ("a fee of zero in the list", item_fields(trading=trading, fees=split(("expenses:fees", "2.97"), ("assets:vat", "0.00")))),
+        ("parts of both signs", item_fields(trading=trading, fees=split(("expenses:fees", "3.00"), ("assets:vat", "-0.03")))),
+        ("an empty list for a fee of zero", item_fields(euro(), fees=[])),
+        ("a part at a finer scale", item_fields(trading=trading, fees=split(("expenses:fees", "2.9700")))),
+        ("each leg keeps its scale", item_fields(item(settled=of_eur("92.0000"), net=of_eur("89.03")), trading=trading)),
+        ("nothing to post", item_fields(euro(amount="0.00"))),
+        ("a charge that settled to zero with no fee", item_fields(item(settled=of_eur("0.00")), trading=trading)),
+        ("the other fields are a transaction's", item_fields(plain, key="txn_1", recorded="2026-03-05T09:00:00.000Z", description="payout", metadata={"payout": "po_1"})),
+        ("an empty description and metadata are none", item_fields(plain, description="", metadata={})),
+    ]
+    refused = [
+        ("two currencies with neither trading nor difference", item_fields()),
+        ("ours without difference", item_fields(ours=expected)),
+        ("difference without ours", item_fields(difference=difference)),
+        ("ours beside trading", item_fields(ours=expected, trading=trading)),
+        ("difference beside trading", item_fields(difference=difference, trading=trading)),
+        ("both beside trading", item_fields(ours=expected, difference=difference, trading=trading)),
+        ("ours of another id", item_fields(ours=item("ch_2", settled=of_eur("92.10")), difference=difference)),
+        ("ours of another amount", item_fields(ours=item(amount="99.00", settled=of_eur("92.10")), difference=difference)),
+        ("ours of another charge currency", item_fields(ours=euro(amount="100.00"), difference=difference)),
+        ("ours settled in a third currency", item_fields(ours=item(settled={"amount": "90", "currency": "JPY"}), difference=difference)),
+        ("ours settled in the charge's currency", item_fields(ours=item(), difference=difference)),
+        ("a difference where nothing was converted", item_fields(euro(), ours=euro(), difference=difference)),
+        ("from is to", item_fields(plain, to="assets:receivable")),
+        ("from is the fee account", item_fields(plain, fees="assets:receivable")),
+        ("to is the second fee account", item_fields(trading=trading, fees=split(("expenses:fees", "2.97"), ("assets:processor", "0.00")))),
+        ("from is the second fee account", item_fields(trading=trading, fees=split(("expenses:fees", "2.97"), ("assets:receivable", "0.00")))),
+        ("trading is the second fee account", item_fields(trading=trading, fees=split(("expenses:fees", "2.97"), (trading, "0.00")))),
+        ("trading is from", item_fields(trading="assets:receivable")),
+        ("trading is to", item_fields(trading="assets:processor")),
+        ("trading is a fee account", item_fields(trading="expenses:fees")),
+        ("trading is to, in one currency", item_fields(plain, trading="assets:processor")),
+        ("difference is from", item_fields(ours=expected, difference="assets:receivable")),
+        ("difference is to", item_fields(ours=expected, difference="assets:processor")),
+        ("from is to with nothing to post", item_fields(euro(amount="0.00"), to="assets:receivable")),
+        ("parts that don't add up", item_fields(trading=trading, fees=split(("expenses:fees", "2.50"), ("assets:vat", "0.46")))),
+        ("a second part in another currency", item_fields(trading=trading, fees=split(("expenses:fees", "2.97")) + [{"account": "assets:vat", "amount": of_usd("0.00")}])),
+        ("an empty list for a fee", item_fields(trading=trading, fees=[])),
+        ("a second part that is no object", item_fields(fees=split(("expenses:fees", "2.97")) + [5])),
+        ("a second part with an unknown field", item_fields(fees=split(("expenses:fees", "2.97")) + [{"account": "a", "amount": of_eur("0"), "on": "b"}])),
+        ("a second part without an amount", item_fields(fees=split(("expenses:fees", "2.97")) + [{"account": "a"}])),
+        ("a second part with a bad account", item_fields(trading=trading, fees=split(("expenses:fees", "2.97"), ("assets:", "0.00")))),
+        ("fees that are a number", item_fields(fees=5)),
+        ("no fees", without(item_fields(), "fees")),
+        ("no fees and no fee", without(item_fields(euro()), "fees")),
+        ("no theirs", without(item_fields(), "theirs")),
+        ("theirs that breaks its own rules", item_fields(settled_item(settled="-92.00"), trading=trading)),
+        ("ours that breaks its own rules", item_fields(ours=item(settled=of_eur("-1.00")), difference=difference)),
+        ("no from", without(item_fields(), "from")),
+        ("no to", without(item_fields(), "to")),
+        ("a fee account that is no name, with no fee", item_fields(euro(), fees="assets:")),
+        ("a trading that is no name", item_fields(plain, trading="equity:")),
+        ("an unknown field", item_fields(fee="expenses:fees")),
+        ("a follows", item_fields(follows={"kind": "reverses", "id": "x"})),
+        ("rates", item_fields(rates=[])),
+        ("no id", without(item_fields(), "id")),
+        ("no effective", without(item_fields(), "effective")),
+        ("an effective that is no day, with nothing to post", item_fields(euro(amount="0.00"), effective="2026-02-30")),
+        ("an empty key, with nothing to post", item_fields(euro(amount="0.00"), key="")),
+        ("an empty id", item_fields(plain, id="")),
+    ]
+    rows = [builder_row(description, settlement, fields) for description, fields in accepted + refused]
+    # a row refused for another rule than its own would still look like a vector
+    for number, row in enumerate(rows):
+        if ("error" in row["result"]) != (number >= len(accepted)):
+            sys.exit(f"ledger.settlement: {row['description']!r} gives {row['result']}")
+    return rows
+
+
+def random_settlement_rows(rng: random.Random, count: int) -> list:
+    rows = []
+    for number in range(count):
+        theirs = random_entry(rng)
+        fields = item_fields(theirs)
+        if rng.random() < 0.5:
+            fields["trading"] = "equity:trading"
+        elif rng.random() < 0.5:
+            ours = random_entry(rng)
+            ours["id"], ours["amount"] = theirs["id"], theirs["amount"]
+            fields["ours"], fields["difference"] = ours, "income:fx"
+        rows.append(builder_row(f"random {number}", settlement, fields))
+    return rows
+
+
+def build_reconcile() -> str:
+    return file_text(
+        "ledger",
+        "reconcile",
+        "Reconciliation: what two lists of entries agree in, and the transaction that books one item.",
+        provenance(),
+        [
+            {"op": "ledger.reconcile", "description": "One case per row.", "rows": reconcile_rows()},
+            {"op": "ledger.reconcile", "description": "Random lists with repeated ids.", "rows": random_reconcile_rows(random.Random(SEED + 700), 200)},
+            {"op": "ledger.settlement", "description": "One case per row.", "rows": settlement_rows()},
+            {"op": "ledger.settlement", "description": "Random items.", "rows": random_settlement_rows(random.Random(SEED + 701), 150)},
+        ],
+    )
+
+
 def build_lots() -> str:
     return file_text(
         "ledger",
@@ -5278,6 +5793,7 @@ if __name__ == "__main__":
             vector_path("ledger", "book"): build_book(),
             vector_path("ledger", "lots"): build_lots(),
             vector_path("ledger", "revalue"): build_revalue(),
+            vector_path("ledger", "reconcile"): build_reconcile(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

@@ -55,7 +55,7 @@ export interface RevaluationFields extends Omit<
 export function revalue(about: RevaluationFields): Transaction | undefined {
   const source = fields(about, 'the fields', FIELDS);
   const { balances, rates, gain, rounding } = source;
-  const head = header(source);
+  const head = header(source, true);
   const to = accountName(gain);
   checkRounding(rounding);
   const seen = new Set<string>();

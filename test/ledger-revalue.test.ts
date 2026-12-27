@@ -202,6 +202,11 @@ describe('a store', () => {
     );
     expect(() => checkCommit(revaluation, {})).toThrow("The store does not support 'book'");
     expect(checkCommit(revaluation, { supports: ['book', 'revalues'], book: 'EUR' })).toBe('write');
+    // the second leg alone revalues
+    const second = transaction([credit(FX, eur('3')), gain], { id: 'fx2', ...on(30) });
+    expect(() => checkCommit(second, { supports: ['book'], book: 'EUR' })).toThrow(
+      "The store does not support 'revalues'",
+    );
   });
 });
 
@@ -223,6 +228,16 @@ describe('revalue', () => {
       [{ rates: [exchangeRate('EUR', 'EUR', '1')] }, RangeError, 'A rate from EUR to itself'],
       [{ balances: [] }, RangeError, 'A revaluation needs a balance'],
       [{ balances: [balance, balance] }, RangeError, 'assets:bank:usd is there twice in USD'],
+      [
+        { balances: [balance, { ...balance, account: LOAN }, { ...balance, account: LOAN }] },
+        RangeError,
+        'liabilities:loan:usd is there twice in USD',
+      ],
+      [
+        { balances: [balance, { ...balance, account: LOAN, quantity: eur('0') }] },
+        RangeError,
+        "The quantity of liabilities:loan:usd is in EUR, the books' currency",
+      ],
       [{ gain: BANK }, RangeError, 'The gain account assets:bank:usd is revalued'],
       [
         { balances: [{ account: BANK } as never] },

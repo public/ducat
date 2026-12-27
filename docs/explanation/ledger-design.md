@@ -1,17 +1,18 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7), outputs, spends, `unspent` and [`/ledger/utxo`](#utxo-beads-4-and-9) (ducat-523.4), lots with `buy`, `sell`, `oldestFirst` and `newestFirst` (ducat-523.9), [book values](#book-values-beads-18-12-and-9) with `carrying` and `averageCost` (ducat-523.18), [revaluation](#revaluation-bead-12) with `revalue` (ducat-523.12), and [commodities](#the-other-beads), which need nothing new (ducat-523.13: [the how-to](../how-to/track-shares-crypto-and-points.md)). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7), outputs, spends, `unspent` and [`/ledger/utxo`](#utxo-beads-4-and-9) (ducat-523.4), lots with `buy`, `sell`, `oldestFirst` and `newestFirst` (ducat-523.9), [book values](#book-values-beads-18-12-and-9) with `carrying` and `averageCost` (ducat-523.18), [revaluation](#revaluation-bead-12) with `revalue` (ducat-523.12), [reconciliation](#reconciliation-bead-10) with `reconcile` and `settlement` (ducat-523.10), and [commodities](#the-other-beads), which need nothing new (ducat-523.13: [the how-to](../how-to/track-shares-crypto-and-points.md)). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
 ## Entries
 
-| entry                           | holds                                                                      | beads                            |
-| ------------------------------- | -------------------------------------------------------------------------- | -------------------------------- |
-| `@ducatjs/money/ledger`         | transactions, accounts, journal, pending, reversal, exchange, residuals    | .2, .3, .5, .6, .7, .8, .13, .18 |
-| `@ducatjs/money/ledger/utxo`    | outputs, spending, coin selection, provenance, lots                        | .4, .9                           |
-| `@ducatjs/money/ledger/revalue` | revaluation                                                                | .12                              |
-| later, one each                 | `/ledger/invoice`, `/translate`, `/reconcile`, `/statements`, `/beancount` | .11, .16, .10, .14, .15          |
+| entry                             | holds                                                                   | beads                            |
+| --------------------------------- | ----------------------------------------------------------------------- | -------------------------------- |
+| `@ducatjs/money/ledger`           | transactions, accounts, journal, pending, reversal, exchange, residuals | .2, .3, .5, .6, .7, .8, .13, .18 |
+| `@ducatjs/money/ledger/utxo`      | outputs, spending, coin selection, provenance, lots                     | .4, .9                           |
+| `@ducatjs/money/ledger/revalue`   | revaluation                                                             | .12                              |
+| `@ducatjs/money/ledger/reconcile` | matching a processor's payout, booking its items                        | .10                              |
+| later, one each                   | `/ledger/invoice`, `/translate`, `/statements`, `/beancount`            | .11, .16, .14, .15               |
 
 All are free functions and plain data: no `Money` methods, no global state, no clock and no randomness. Refused: one entry for everything, so that each user of double entry would pay for coin selection.
 
@@ -471,7 +472,7 @@ A **hold** is a balanced transaction marked `pending: { expires?: instant }`. It
 - `balance`, `trialBalance` and `carried` leave holds out altogether: a hold adds no row, no currency and no place in the order. `transactions()` includes holds, voids and expiries, so whoever sums it or a table of legs leaves out those with `pending`.
 - **Floors.** A chart prefix may set `floor?: Money[]`, of any sign, per currency in normal sign, a currency not listed being floored at zero. D: a deeper prefix's list replaces a shorter one's as a whole, and there is no lifting a floor below a prefix: put it on narrower prefixes.
 - D: a floor holds for each account by its **exact name**, counting only the legs that name it, not those beneath it. So money in `x:child` can't be spent from `x`, though `available('x')` shows both; a shared limit over several accounts isn't offered. One sum per leg, which a database can read by equality, is why.
-- A plain transaction changes an account's available by the net of its legs there, a hold by its lowering legs alone. It is refused (`floor`, checked after `follows` and `carried`) if that change is below zero and leaves the account below its floor, naming account, currency, what would be available and the floor. So a plain transaction that raises, or nets to zero, never is, also when the account is below already. A settlement and an exchange are plain transactions. A reversal, capture, void or expiry is never refused: they correct or complete something already recorded, and an account can be below its floor after a reversal. A capture, void or expiry never lowers what is available. [Replay](#accounts-balances-and-the-journal-bead-3) skips floors, so one added later doesn't refuse the past.
+- A plain transaction changes an account's available by the net of its legs there that don't [revalue](#revaluation-bead-12), a hold by its lowering legs alone. It is refused (`floor`, checked after `follows` and `carried`) if that change is below zero and leaves the account below its floor, naming account, currency, what would be available and the floor. So a plain transaction that raises, or nets to zero, never is, also when the account is below already. A settlement and an exchange are plain transactions. A reversal, capture, void or expiry is never refused: they correct or complete something already recorded, and an account can be below its floor after a reversal. A capture, void or expiry never lowers what is available. [Replay](#accounts-balances-and-the-journal-bead-3) skips floors, so one added later doesn't refuse the past.
 - `available` and floors leave out the legs that [revalue](#revaluation-bead-12), which move no money, so that a revaluation loss is never refused.
 
 | kind          | legs and notes      | must follow                                   | floors  |
@@ -774,6 +775,112 @@ value.subtract(money('92', 'EUR')); // → 3.00 EUR (unrealised: value less carr
 money('-95', 'EUR').add(money('92', 'EUR')); // → -3.00 EUR (left in trading: a gain)
 ```
 
+## Reconciliation (bead .10)
+
+`@ducatjs/money/ledger/reconcile` answers two questions about a processor's payout: where do my records and the processor's differ, and what do I book for each item it settled. The caller parses rows into entries; statement and report parsers are another bead (.14). Its points marked D were decided by the coordinator and replace an earlier sketch.
+
+<!-- doctest: skip (declarations) -->
+
+```ts
+interface Entry<Data = unknown> {
+  id: string; // what both sides are matched by
+  amount: Money; // what was charged, in the charge's currency
+  settled?: Money; // the gross in the currency of the processor's balance; default `amount`
+  fee?: Money; // what the processor kept: positive a cost, negative given back; default zero
+  net?: Money; // settled - fee
+  rate?: Rate; // from the currency of `amount` to that of `settled`
+  date?: string; // kept as given, not compared: a payout settles days later
+  data?: Data; // the caller's own, such as its row
+}
+reconcile(ours: readonly Entry[], theirs: readonly Entry[]): {
+  matched: { ours: Entry; theirs: Entry }[];
+  differences: {
+    ours: Entry;
+    theirs: Entry;
+    fields: { field: 'amount' | 'settled' | 'fee' | 'net'; ours: Money; theirs: Money; difference?: Money }[];
+  }[];
+  onlyOurs: Entry[];
+  onlyTheirs: Entry[];
+  totals: { settled: MoneyBag; fee: MoneyBag; net: MoneyBag }; // of `theirs`
+};
+settlement(fields: ItemFields): Transaction | undefined;
+interface ItemFields {
+  theirs: Entry;
+  from: string; // the receivable
+  to: string; // what the processor owes or pays
+  fees: string | readonly { account: string; amount: Money }[];
+  trading?: string;
+  ours?: Entry; // with `difference`
+  difference?: string;
+  // and id, effective, recorded, key, description, metadata
+}
+```
+
+### An entry
+
+D: the sketch had no `net` and no settled amount, so a payout could not be added up. All amounts are signed: a refund is negative. `id` is a non-empty string. D: an optional field that is `undefined` is left out, since `stripeRate` returns that; an unknown field is a `TypeError`, so that `fees` for `fee` isn't passed over. D: `data` is handed back untouched: neither copied, frozen nor looked into. An entry is an object (`TypeError`), its amounts are `Money` (`TypeError`) and `date` a string (`TypeError`).
+
+D: `fee` and `net` are in the currency of `settled`. That currency is the one of whichever of `settled`, `fee` and `net` is given (they must all be the same), and of `amount` when none is. Of the three any may be left out:
+
+| given                        | the others                                           |
+| ---------------------------- | ---------------------------------------------------- |
+| all three                    | must agree: `settled - fee = net`, by value          |
+| `fee` and `net`              | `settled = fee + net`                                |
+| `settled` and `net`          | `fee = settled - net`                                |
+| `settled`, and `fee` or none | `net = settled - fee`, `fee` being zero if left out  |
+| `fee` alone                  | `settled` is `amount`, `net = amount - fee`          |
+| `net` alone                  | `settled` is `amount`, `fee = amount - net`          |
+| none                         | `settled` is `amount`, `fee` zero, `net` is `amount` |
+
+With `fee` or `net` alone in another currency than `amount`, `settled` cannot be `amount`, so another of the three is needed (`RangeError`). Derived amounts are exact, with the larger scale of the two they come from. `settled` in the currency of `amount` must equal it by value, and one of the opposite sign to `amount` is refused; zero passes on either side. All of this is a `RangeError`, also where the arithmetic of `Money` would throw a `CurrencyMismatchError`, which is a `TypeError`; its message names the side, the entry's place and its id.
+
+`rate` is a `Rate`, read once through its `toJSON()` as [`exchange`](#exchange-bead-5) reads one, from the currency of `amount` to that of `settled` (`RangeError`). D: one from a currency to itself is taken if it is exactly 1, since `adyenRate` returns that for a row that wasn't converted, and is never kept in a transaction's `rates`; any other such rate is a `RangeError`.
+
+### Matching
+
+D: entries are matched by `id`, compared as whole strings. There is no tolerance and nothing is matched by amount or date alone, with no option for it. An id may occur more than once on a side, since a charge booked twice is just what this should find. Entries of one id are paired first where `amount` is equal (by value, whatever the scale), each entry of `theirs` in its order taking the first one left in `ours`; then the rest of both, in the order given. What is left over is `onlyOurs` or `onlyTheirs`. So no id is left on both sides, and as many pairs agree in `amount` as can. Two entries equal in id and amount but not in fee pair in the order given, and so may show two differences that cancel.
+
+D: a pair is in `matched` if it agrees in everything **both sides state**, and in `differences` otherwise. A side states:
+
+- `amount`, always;
+- `settled`, if it gave `settled`, or both `fee` and `net`;
+- `fee` and `net`, if it gave `fee` or `net`.
+
+A default isn't a statement: books that don't know the fee don't differ from a report that does. Two amounts agree if their currency and value are the same. `fields` lists, in the order above, those both state that don't agree, each with the two amounts and `difference = theirs - ours`, left out where the currencies differ. Rates aren't compared; what they lead to is.
+
+`matched`, `differences` and `onlyTheirs` are in the order of `theirs`, `onlyOurs` in that of `ours`. An entry in a result is **as it was given**, without the fields left out and without the derived ones, so that a default doesn't become a statement when `onlyOurs` is reconciled again with the next payout. Its `Money` is copied; its `rate` and `data` are the caller's objects. The result is frozen, `data`, `rate` and the bags of `totals` aside: a `MoneyBag`, and a sum in it, are immutable by their types and the core leaves them unfrozen. Both lists are arrays (`TypeError`); each, each entry and each value of one is read once. Time is in proportion to the entries, also when all share one id.
+
+D: `totals` adds up `settled`, `fee` and `net` of every entry of `theirs`, each a `MoneyBag` as `balance` returns one, so a currency that sums to zero stays. The caller compares `net` with the payout: that comparison is the point. The payout's own row in a report isn't an item, so the caller takes it out first.
+
+### Booking an item
+
+D: `settlement` returns the transaction that books one item of the processor's, or `undefined` when there is nothing to post, as `settle` does. It takes an entry and not a whole result, so that each item has its own id and a retry is harmless. Its `fields` are a transaction's but `follows`, `pending`, `residuals` and `rates`, checked also when there is nothing to post. The **key** must name the processor's row, not the id both sides are matched by: a charge and its refunds often share that one, and with it as the key the second of two equal refunds is a repeat and is not booked.
+
+It books what the processor did. The legs, in this order, those of zero left out:
+
+| case                                         | legs                                                                                        |
+| -------------------------------------------- | ------------------------------------------------------------------------------------------- |
+| `settled` in the currency of `amount`        | `from` −settled; `fees` +fee; `to` +net                                                     |
+| two currencies, with `trading`               | `from` −amount, `trading` +amount, `trading` −settled, `fees` +fee, `to` +net               |
+| two currencies, with `ours` and `difference` | `from` −ours.settled, `difference` +(ours.settled − theirs.settled), `fees` +fee, `to` +net |
+
+`fee` and `net` are those of `theirs`. `rates` holds `theirs.rate`, in the two-currency rows, if one is given; a store then needs the feature `'rates'`. Each leg keeps the scale of the amount it comes from.
+
+- The second row is for a receivable booked in the charge's currency. Its legs have no [books](#book-values-beads-18-12-and-9), as `exchange`'s haven't: in a store with books, `carrying` of the receivable is `undefined` after them, unless the caller adds them.
+- The third is for a receivable booked in the settlement currency at a rate of one's own: `ours.settled` is what was expected. `ours.id` must equal `theirs.id` and `ours.amount` that of `theirs` by value, and both `settled` be in one currency other than the charge's (`RangeError`). `ours` without `difference`, or the reverse, and either of them beside `trading`, is a `TypeError`.
+- D: in one currency a given `trading` has no legs and is no error, so that one call serves every row of a payout.
+- D: two currencies with neither `trading` nor `difference` is a `RangeError` that says which to give.
+- D: a difference in `amount` is never booked away. With one currency, what the processor settled is booked, so 99 for 100 leaves 1 on the receivable, where it is seen. ducat doesn't know why it is missing; the caller posts that.
+- D: there is no residual note. The processor rounded, by a rule ducat doesn't know, and what it settled is what is owed; nothing is carried to a later day. What stands on `trading` is the result of the exchange, as in `exchange`.
+
+`fees` is required, also for a fee of zero (`TypeError`): an account, or a list of `{ account, amount }` whose amounts, in the currency of the fee, sum exactly to it (`RangeError`), for a processor that splits it into its fee and tax. Each gives a leg, in the order given. An empty list is only for a fee of zero. D: `from`, `to` and `trading` must each differ from every other account named, whatever the amounts (`RangeError`); `difference` may be one of the fee accounts, and an account may stand twice in the list.
+
+With every amount negated, those of `ours` and of the fee parts too, and the same rate, `settlement` gives the same legs, negated.
+
+### Processors
+
+D: there is no function for Stripe or Adyen, since the caller parses the rows and a few lines make an entry; the [how-to](../how-to/reconcile-a-payout.md) has tested examples. No claim is made about how either rounds or when it pays.
+
 ## What it uses and what those parts lack
 
 | ducat today                    | gives                                   | lacks, which the ledger adds                   |
@@ -807,10 +914,6 @@ addTax(net, '20').tax; // → 0.90 EUR
 <!-- doctest: skip (not built) -->
 
 ```ts
-// .10 /ledger/reconcile: exact, no tolerances. Caller parses rows into entries.
-reconcile(ours: Entry[], theirs: Entry[]): { matched; onlyOurs; onlyTheirs; differences };
-interface Entry { id: string; date: string; amount: Money; fee?: Money; rate?: Rate }
-
 // .11 /ledger/invoice
 invoice(a: Assessment, accounts, fields): Transaction;
 
@@ -854,7 +957,7 @@ An average rate for bead .16 is an exact mean of the rates' `ratio`s, simple or 
 | .7   | holds, capture, void, expiry, available, floors: Pending; locked inputs: UTXO                                                                                                                   |
 | .8   | reversals, keys, two dates, replay: Transactions, Accounts                                                                                                                                      |
 | .9   | acquisition (rate and date in output metadata), FIFO, LIFO, named, gain: Lots; average: Book values (built by .18); lot reports, as examples: Lots                                              |
-| .10  | Stripe and Adyen, exact, differences, fee and FX transactions from the caller's accounts: The other beads                                                                                       |
+| .10  | Stripe and Adyen, exact, differences, fee and FX transactions from the caller's accounts: Reconciliation                                                                                        |
 | .11  | discounts, inclusive, compound, totals: the tax design and `invoice()`; quantity × price: the caller's (changed below)                                                                          |
 | .12  | revalue, post unrealised, reverse: Book values                                                                                                                                                  |
 | .13  | holdings and price history: The other beads                                                                                                                                                     |
@@ -878,7 +981,7 @@ Read from the npm packages named; nothing else is claimed about these products.
 
 Bead .9's lots were built without opening Beancount's or hledger's inventory and lot semantics: they were not checked, and no page claims to match them.
 
-**To check before building**, none opened: Beancount syntax (.15); Square's and Modern Treasury's published ledger designs; IAS 21 and ASC 830, including which items are monetary, the rate for each and the average (.16; they can't be opened from here, so revaluation (.12) is designed without them, and no page says that ducat follows them or what they require); camt.053, MT940 and OFX (.14); Stripe and Adyen report columns beyond ducat's own helpers (.10). The design relies on none of them.
+**To check before building**, none opened: Beancount syntax (.15); Square's and Modern Treasury's published ledger designs; IAS 21 and ASC 830, including which items are monetary, the rate for each and the average (.16; they can't be opened from here, so revaluation (.12) is designed without them, and no page says that ducat follows them or what they require); camt.053, MT940 and OFX (.14); Stripe and Adyen report columns beyond ducat's own helpers (the how-to of .10 names none). The design relies on none of them.
 
 Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to have ended in 2013; the example should use levies without naming a law.
 
@@ -887,7 +990,7 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 - **Lean**, on a model with legs as (account, currency, integer): `post`, `capture` and `reversal` keep each currency's sum at zero; an output is spent at most once; inputs = outputs + fee. As for other [proved models](proofs.md), the TypeScript is checked against oracle fixtures in `spec/vectors`, not proved.
 - **Property tests**: random balanced legs build, and changing any one leg's amount or currency throws; the trial balance is zero after any sequence; replay; a reversed pair changes no balance; a repeat posts nothing; posted + carried = exact through settlements and reversals; available never goes below a floor through a hold or a payment; outputs unspent equal the balance of an account with no ordinary account under it; `carrying` equals the sums over the legs, and the books of all accounts sum to zero.
 - **Fixtures**: the examples above, and the tables of the cycle and of the average-cost case.
-- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted. Bead .6 brought it to 7.30 kB, under a limit of 7.3 kB set for it: the 1.39 more are the notes, their JSON form, the sums, `settle` and the expectations. Bead .5 brought it to 8.28 kB, under a limit of 8.3 kB: the 0.98 more are `exchange` and the rates, mostly the rules of a rate. Bead .7 brought it to 9.89 kB, under a limit of 9.9 kB: the 1.61 more are holds and what resolves them (about 0.4), the chart with floors (0.3), the floor sums and checks (0.2), `available` and `holds` (0.15), and the new fields, idempotency and the store's check. Bead .4 brought it to 11.44 kB, under a limit of 11.5 kB: the 1.55 more are the two leg fields and their rules, the unspent index by account, the checks of a spend and their messages, holds' locks and the store's check. Bead .18 brought it to 12.37 kB, under a limit of 12.40 kB: the 0.93 more are `averageCost` (about 0.2), the rules of books and `carrying` (about 0.1 each), and the leg's book in its readers and writers, the outputs, the `book` conflict and the store's check. With bead .4 `/ledger/utxo` added 1.2 kB on top of `/ledger`, under a limit of 1.3 kB, and was 5.72 kB over the core taken alone, with what it shares. Bead .9 made these 2.11 kB, under a limit of 2.4, and 6.87 kB: about 0.5 for `sell` and 0.35 for `buy` and the order functions, and alone also `averageCost` with its rounding. The 6.87 is the budget in `scripts/size-budgets.json`; `pnpm size` measures 6.84. Bead .12 added 0.38 kB to `/ledger`, under a limit of 0.5: the leg's `revalues` in its rules, readers and writers, `carrying` within bounds and the store's check. `/ledger/utxo` carries 0.2 of it over the core (2.13 on top of `/ledger`), and `/ledger/revalue` is 0.51 kB on top of `/ledger`, under a limit of 1.2, and 5.15 over the core taken alone.
+- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted. Bead .6 brought it to 7.30 kB, under a limit of 7.3 kB set for it: the 1.39 more are the notes, their JSON form, the sums, `settle` and the expectations. Bead .5 brought it to 8.28 kB, under a limit of 8.3 kB: the 0.98 more are `exchange` and the rates, mostly the rules of a rate. Bead .7 brought it to 9.89 kB, under a limit of 9.9 kB: the 1.61 more are holds and what resolves them (about 0.4), the chart with floors (0.3), the floor sums and checks (0.2), `available` and `holds` (0.15), and the new fields, idempotency and the store's check. Bead .4 brought it to 11.44 kB, under a limit of 11.5 kB: the 1.55 more are the two leg fields and their rules, the unspent index by account, the checks of a spend and their messages, holds' locks and the store's check. Bead .18 brought it to 12.37 kB, under a limit of 12.40 kB: the 0.93 more are `averageCost` (about 0.2), the rules of books and `carrying` (about 0.1 each), and the leg's book in its readers and writers, the outputs, the `book` conflict and the store's check. With bead .4 `/ledger/utxo` added 1.2 kB on top of `/ledger`, under a limit of 1.3 kB, and was 5.72 kB over the core taken alone, with what it shares. Bead .9 made these 2.11 kB, under a limit of 2.4, and 6.87 kB: about 0.5 for `sell` and 0.35 for `buy` and the order functions, and alone also `averageCost` with its rounding. The 6.87 is the budget in `scripts/size-budgets.json`; `pnpm size` measures 6.84. Bead .12 added 0.38 kB to `/ledger`, under a limit of 0.5: the leg's `revalues` in its rules, readers and writers, `carrying` within bounds and the store's check. `/ledger/utxo` carries 0.2 of it over the core (2.13 on top of `/ledger`), and `/ledger/revalue` is 0.51 kB on top of `/ledger`, under a limit of 1.2, and 5.15 over the core taken alone. Bead .10: `/ledger/reconcile` is 1.795 kB on top of `/ledger`, under a limit of 1.8, and 7.24 over the core taken alone, since it also loads `add`, `subtract` and `equals`.
 - **Rust**: after the TypeScript API has been used and settled, with shared vectors. The JSON form is the common ground.
 
 ## Build order and changes to the beads

@@ -1219,6 +1219,8 @@
         "ledger.buy",
         "ledger.sell",
         "ledger.revalue",
+        "ledger.reconcile",
+        "ledger.settlement",
         "ledger.oldestFirst",
         "ledger.newestFirst",
         "ledger.averageCost",
@@ -4017,6 +4019,48 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.revalue"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.reconcile"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.reconcile"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.settlement"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.settlement"
                 }
               }
             }
@@ -9429,6 +9473,73 @@
                     "enum": ["type", "range"]
                   }
                 }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.reconcile": {
+        "type": "object",
+        "required": ["description", "ours", "theirs", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "ours": {},
+          "theirs": {},
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["matched", "differences", "onlyOurs", "onlyTheirs", "totals"],
+                "additionalProperties": false,
+                "properties": {
+                  "matched": { "type": "array" },
+                  "differences": { "type": "array" },
+                  "onlyOurs": { "type": "array" },
+                  "onlyTheirs": { "type": "array" },
+                  "totals": { "type": "object" }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": { "error": { "enum": ["type", "range"] } }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.settlement": {
+        "type": "object",
+        "required": ["description", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["transaction"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/ledgerTransaction" }]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": { "error": { "enum": ["type", "range"] } }
               }
             ]
           }

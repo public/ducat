@@ -3,7 +3,12 @@
 import { describe, expect, it, vi } from 'vitest';
 import { credit, debit, transaction, UnbalancedTransactionError } from '../src/entries/ledger.js';
 import { transactionFromJSON, transactionToJSON } from '../src/entries/ledger.js';
+import { exchange, settle } from '../src/entries/ledger.js';
+import { revalue } from '../src/entries/revalue.js';
+import { buy, output, sell } from '../src/entries/utxo.js';
 import { money } from '../src/index.js';
+import { exchangeRate } from '../src/convert.js';
+import { exact } from '../src/exact.js';
 
 // the functions as a JavaScript caller sees them
 const build = transaction as (legs: unknown, fields: unknown) => unknown;
@@ -274,6 +279,88 @@ describe('transaction() refuses the fields', () => {
     '+010000-01-01T00:00:00.000Z',
   ])('when the recorded time is %j (RangeError)', (recorded) => {
     expect(thrownBy(() => build(legs(), { ...fields, recorded }))).toBe(RangeError);
+  });
+});
+
+describe('a builder that writes follows and pending itself', () => {
+  const inEur = (n: string) => money(n, 'EUR');
+  const usd = (n: string) => money(n, 'USD');
+  const head = { id: 't', effective: '2026-03-02' };
+  const lot = output(debit('assets:shares', usd('10'), inEur('9')));
+  const builders: [string, object, (about: never) => unknown][] = [
+    [
+      'exchange',
+      {
+        from: 'a:eur',
+        to: 'a:usd',
+        trading: 'equity:trading',
+        account: 'income:rounding',
+        amount: inEur('10'),
+        rate: exchangeRate('EUR', 'USD', '1.1'),
+        ...head,
+      },
+      exchange,
+    ],
+    [
+      'settle',
+      {
+        carried: exact(usd('2')),
+        on: 'assets:bank',
+        account: 'income:rounding',
+        ...head,
+      },
+      (about) => settle(about)!.transaction,
+    ],
+    [
+      'revalue',
+      {
+        balances: [{ account: 'assets:bank:usd', quantity: usd('100'), book: inEur('92') }],
+        rates: [exchangeRate('USD', 'EUR', '0.95')],
+        gain: 'income:fx',
+        ...head,
+      },
+      revalue,
+    ],
+    [
+      'buy',
+      {
+        to: 'assets:shares',
+        from: 'assets:bank',
+        trading: 'equity:trading',
+        amount: usd('10'),
+        cost: inEur('9'),
+        ...head,
+      },
+      buy,
+    ],
+    [
+      'sell',
+      {
+        lots: [{ ...lot, output: undefined, id: 'b:0', effective: '2026-03-01' }],
+        amount: usd('10'),
+        to: 'assets:bank',
+        trading: 'equity:trading',
+        proceeds: inEur('10'),
+        gain: 'income:gains',
+        ...head,
+      },
+      sell,
+    ],
+  ];
+
+  it.each(builders)('%s() reads a refused field once', (_name, about, builder) => {
+    for (const [field, later] of [
+      ['follows', { kind: 'reverses', id: 'x' }],
+      ['pending', {}],
+    ] as const) {
+      let reads = 0;
+      const given = Object.defineProperty({ ...about }, field, {
+        enumerable: true,
+        get: () => (reads++ === 0 ? undefined : later),
+      });
+      expect(builder(given as never)).not.toHaveProperty(field);
+      expect(reads).toBe(1);
+    }
   });
 });
 
