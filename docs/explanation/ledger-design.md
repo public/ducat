@@ -1,16 +1,17 @@
 # A ledger: design of `@ducatjs/money/ledger`
 
-Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7), outputs, spends, `unspent` and [`/ledger/utxo`](#utxo-beads-4-and-9) (ducat-523.4), lots with `buy`, `sell`, `oldestFirst` and `newestFirst` (ducat-523.9), [book values](#book-values-beads-18-12-and-9) with `carrying` and `averageCost` (ducat-523.18), but not revaluation, and [commodities](#the-other-beads), which need nothing new (ducat-523.13: [the how-to](../how-to/track-shares-crypto-and-points.md)). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
+Status: a design (ducat-523.1), partly built. **Built**, in [`@ducatjs/money/ledger`](../reference/ledger.md): transactions (ducat-523.2: `debit`, `credit`, `transaction`, `UnbalancedTransactionError` and the JSON form), the journal (ducat-523.3: `journal`, accounts, balances, the trial balance, `LedgerConflictError`), completing the first release, idempotency keys, reversals, `checkCommit` and the `LedgerStore` type (ducat-523.8), residual notes with `carried`, `settle`, expectations and `found.supports` (ducat-523.6), `exchange` with the rates a transaction keeps (ducat-523.5), holds with their captures, voids and expiries, `available`, `holds` and floors (ducat-523.7), outputs, spends, `unspent` and [`/ledger/utxo`](#utxo-beads-4-and-9) (ducat-523.4), lots with `buy`, `sell`, `oldestFirst` and `newestFirst` (ducat-523.9), [book values](#book-values-beads-18-12-and-9) with `carrying` and `averageCost` (ducat-523.18), [revaluation](#revaluation-bead-12) with `revalue` (ducat-523.12), and [commodities](#the-other-beads), which need nothing new (ducat-523.13: [the how-to](../how-to/track-shares-crypto-and-points.md)). Everything else is not built. CI checks the figures of the blocks that run; the others are sketches, marked so that the doctests skip them.
 
 The ledger keeps books exactly: transactions that balance in every currency, and balances derived from them. It is arithmetic and rules, not a system of record. It is not a database and keeps nothing durably. It does not check who may post, or claim that the books meet any accounting standard or law, as [the README](../../README.md#audit-and-internal-controls) says of ducat: calculations, not controls.
 
 ## Entries
 
-| entry                        | holds                                                                    | beads                            |
-| ---------------------------- | ------------------------------------------------------------------------ | -------------------------------- |
-| `@ducatjs/money/ledger`      | transactions, accounts, journal, pending, reversal, exchange, residuals  | .2, .3, .5, .6, .7, .8, .13, .18 |
-| `@ducatjs/money/ledger/utxo` | outputs, spending, coin selection, provenance, lots                      | .4, .9                           |
-| later, one each              | `/ledger/invoice`, `/revalue`, `/reconcile`, `/statements`, `/beancount` | .11, .12 and .16, .10, .14, .15  |
+| entry                           | holds                                                                      | beads                            |
+| ------------------------------- | -------------------------------------------------------------------------- | -------------------------------- |
+| `@ducatjs/money/ledger`         | transactions, accounts, journal, pending, reversal, exchange, residuals    | .2, .3, .5, .6, .7, .8, .13, .18 |
+| `@ducatjs/money/ledger/utxo`    | outputs, spending, coin selection, provenance, lots                        | .4, .9                           |
+| `@ducatjs/money/ledger/revalue` | revaluation                                                                | .12                              |
+| later, one each                 | `/ledger/invoice`, `/translate`, `/reconcile`, `/statements`, `/beancount` | .11, .16, .10, .14, .15          |
 
 All are free functions and plain data: no `Money` methods, no global state, no clock and no randomness. Refused: one entry for everything, so that each user of double entry would pay for coin selection.
 
@@ -24,7 +25,7 @@ All are free functions and plain data: no `Money` methods, no global state, no c
 interface Leg {
   account: string;
   amount: Money; // positive is a debit, negative a credit; never zero
-  // and at most one of `output` and `spends`: see UTXO below
+  // and at most one of `output` and `spends` (see UTXO below), or `revalues` (see Revaluation)
 }
 ```
 
@@ -71,7 +72,7 @@ interface Transaction extends Readonly<TransactionFields> {
 
 **Errors.** Shape errors are `TypeError` or `RangeError`, as elsewhere in ducat. What a journal or store refuses because of what it already holds is a `LedgerConflictError` with `reason: 'id' | 'key' | 'recorded' | 'account' | 'book' | 'follows' | 'output' | 'carried' | 'floor'`; later beads may add reasons. A release declares only those it can throw: ducat-523.3 brings `key`, `recorded` and `account`, and ducat-523.8 adds `id` and `follows` with `key` and `follows` themselves, ducat-523.6 `carried` with expectations, ducat-523.7 `floor` with floors, ducat-523.4 `output` with outputs and ducat-523.18 `book` with book values.
 
-**JSON.** A leg's [`book`](#book-values-beads-18-12-and-9) follows its `amount`, and then its `output` or `spends`, each only when there is one, in version 1 still. `transactionToJSON` applies every rule to what it is given, so it never writes in part a value built by hand. `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader takes an object or a string. A value that is no object is a `TypeError`; then the version is looked at, before any other field (a missing or non-number one is a `TypeError`, another number a `RangeError`, so a newer file is refused for its version). Then it refuses any unknown field at every level and an unknown `follows.kind`. The decimals written count as `money()` counts them, after any exponent. A leg coarser than its currency's exponent reads back at the exponent, equal in value. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
+**JSON.** A leg's [`book`](#book-values-beads-18-12-and-9) or [`revalues`](#revaluation-bead-12) follows its `amount`, and then its `output` or `spends`, each only when there is one, in version 1 still. `transactionToJSON` applies every rule to what it is given, so it never writes in part a value built by hand. `version` is 1; absent fields are left out, never `null`; amounts have the shape of `Money`'s own JSON. The ledger's reader takes each amount's scale from its string: the currency's exponent, or the number of decimals written if that is more, so a finer leg reads back as written (`fromJSON` alone would refuse `'1.005'` EUR). A reader takes an object or a string. A value that is no object is a `TypeError`; then the version is looked at, before any other field (a missing or non-number one is a `TypeError`, another number a `RangeError`, so a newer file is refused for its version). Then it refuses any unknown field at every level and an unknown `follows.kind`. The decimals written count as `money()` counts them, after any exponent. A leg coarser than its currency's exponent reads back at the exponent, equal in value. That is why later beads need no new type: they add optional fields and values, and an older reader refuses a newer file instead of reading it without them.
 
 ```json
 {
@@ -260,7 +261,7 @@ checkCommit(
     targetFollowedBy?: Transaction; // one that already follows the target
     lastRecorded?: string;
     carried?: readonly { on: string; account: string; amount: ExactMoney }[];
-    supports?: readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs' | 'book')[];
+    supports?: readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs' | 'book' | 'revalues')[];
     book?: string; // the currency of the store's book values
     available?: readonly { account: string; amount: Money }[];
     outputs?: readonly { output: Output; spentBy?: string; lockedBy?: string }[];
@@ -287,7 +288,7 @@ ducat promises no durability, concurrency control or access control. A store tha
 
 Outputs (bead .4) are created and spent by legs, so their store is this store: a second one could not commit atomically with it. Later beads add to `found` what their checks need.
 
-**Features.** `found.supports` lists the features a store handles. This release knows `'residuals'`, `'rates'`, `'pending'`, `'floors'`, `'outputs'` and `'book'`. An absent list means those of the first release, which are none of these. A store lists `'rates'` once it keeps them; without it, a `t` or a found transaction with rates is a `RangeError` that names the feature, before any conflict. Without `'residuals'`, `checkCommit` refuses a transaction with notes, an expectation, or a found transaction with notes (`RangeError`, naming the feature), before any conflict, so that a store written for the first release rejects notes from a newer ducat rather than dropping them. A store lists a feature only when it does all the feature needs: for this one it keeps the notes, loads `found.carried` and passes `expect` on. One that lists it and doesn't pass `expect` on can post a settlement twice, and `checkCommit` can't tell.
+**Features.** `found.supports` lists the features a store handles. This release knows `'residuals'`, `'rates'`, `'pending'`, `'floors'`, `'outputs'`, `'book'` and `'revalues'`. An absent list means those of the first release, which are none of these. A store lists `'rates'` once it keeps them; without it, a `t` or a found transaction with rates is a `RangeError` that names the feature, before any conflict. Without `'residuals'`, `checkCommit` refuses a transaction with notes, an expectation, or a found transaction with notes (`RangeError`, naming the feature), before any conflict, so that a store written for the first release rejects notes from a newer ducat rather than dropping them. A store lists a feature only when it does all the feature needs: for this one it keeps the notes, loads `found.carried` and passes `expect` on. One that lists it and doesn't pass `expect` on can post a settlement twice, and `checkCommit` can't tell.
 
 Two decisions about the list. A string it doesn't know is a `RangeError`, because a misspelt feature would otherwise look like a missing one and be reported as such. A value that is no array, or an entry that is no string, is a `TypeError`.
 
@@ -465,13 +466,13 @@ A **hold** is a balanced transaction marked `pending: { expires?: instant }`. It
 - D: there are **no builder functions**: `transaction(hold.legs, …)` with `follows` captures in full, `transaction([], …)` voids.
 - A hold can't be reversed (void it), nor can a void or expiry: they have nothing to reverse, and `reversal()` refuses all three at once. A transaction of notes alone can. A capture can, and its hold stays resolved.
 - What a journal refuses because of the hold has reason `follows`, and the message names the cause: the target isn't stored or isn't a hold; it already has a capture, void or expiry; the new one is effective before it; a capture takes more than it holds, or is `recorded` at or after `expires`; an expiry of a hold without `expires`, or before it; a reversal of a hold, void or expiry.
-- `available(account)` = the posted balance less the legs of open holds that lower it: those against the normal side of the account **asked for**, on it or under it. D: each lowering leg counts in full, also when the same hold has a raising leg on that account or beneath it, because a capture may take the one without the other; so a hold that moves money between two assets lowers what is available in `assets`. Pending increases don't count. It takes no date: every posted transaction and every open hold counts, so a future-dated deposit can be spent now (post it as a hold if it can't). Its currencies are those of the balance, then those that only lowering legs of holds bring, in the order stored.
+- `available(account)` = the posted balance less the legs of open holds that lower it: those against the normal side of the account **asked for**, on it or under it. D: each lowering leg counts in full, also when the same hold has a raising leg on that account or beneath it, because a capture may take the one without the other; so a hold that moves money between two assets lowers what is available in `assets`. Pending increases don't count. It takes no date: every posted transaction and every open hold counts, so a future-dated deposit can be spent now (post it as a hold if it can't). Its currencies are those of the posted legs it counts, then those that only lowering legs of holds bring, in the order stored.
 - D: `holds(at?)` gives the open holds in the order stored, expired ones included, so that a caller finds what to expire. With `at`, those that `at` includes and whose resolution it doesn't. Without it, its time is in proportion to the open holds.
 - `balance`, `trialBalance` and `carried` leave holds out altogether: a hold adds no row, no currency and no place in the order. `transactions()` includes holds, voids and expiries, so whoever sums it or a table of legs leaves out those with `pending`.
 - **Floors.** A chart prefix may set `floor?: Money[]`, of any sign, per currency in normal sign, a currency not listed being floored at zero. D: a deeper prefix's list replaces a shorter one's as a whole, and there is no lifting a floor below a prefix: put it on narrower prefixes.
 - D: a floor holds for each account by its **exact name**, counting only the legs that name it, not those beneath it. So money in `x:child` can't be spent from `x`, though `available('x')` shows both; a shared limit over several accounts isn't offered. One sum per leg, which a database can read by equality, is why.
 - A plain transaction changes an account's available by the net of its legs there, a hold by its lowering legs alone. It is refused (`floor`, checked after `follows` and `carried`) if that change is below zero and leaves the account below its floor, naming account, currency, what would be available and the floor. So a plain transaction that raises, or nets to zero, never is, also when the account is below already. A settlement and an exchange are plain transactions. A reversal, capture, void or expiry is never refused: they correct or complete something already recorded, and an account can be below its floor after a reversal. A capture, void or expiry never lowers what is available. [Replay](#accounts-balances-and-the-journal-bead-3) skips floors, so one added later doesn't refuse the past.
-- When bead .12 adds `revalues`, `available` and floors leave out the legs that have it, which move no money, so that a revaluation loss is never refused.
+- `available` and floors leave out the legs that [revalue](#revaluation-bead-12), which move no money, so that a revaluation loss is never refused.
 
 | kind          | legs and notes      | must follow                                   | floors  |
 | ------------- | ------------------- | --------------------------------------------- | ------- |
@@ -622,7 +623,7 @@ The legs of a sale, in order: a spend of each lot taken; the rest, if any; on `t
 
 **Reports** of lots are sums over `unspent()`, not functions: the quantity held, its cost, its value at a rate the caller gives and the difference, the unrealised gain. Convert the total quantity once: the rounded values of single lots need not add up to it, and `allocate` gives each its share. `unspent()` shows the lots of today; for those of an earlier day, replay the history up to it.
 
-**Average cost** is the alternative for an account **without** outputs: `carrying` and [`averageCost`](#book-values-beads-18-12-and-9). An account is one or the other. **Moving a lot** between two accounts of outputs is a `spend` whose output repeats metadata and book.
+**Average cost** is the alternative for an account **without** outputs: `carrying` and [`averageCost`](#book-values-beads-18-12-and-9). An account is one or the other. **Moving a lot** between two accounts of outputs is a `spend` whose output repeats metadata and book. A lot without `acquired` is given one then, its `effective`, or it would be dated by the move.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -636,7 +637,7 @@ kept; // → 600.00 EUR
 
 ## Book values (beads .18, .12 and .9)
 
-Revaluation and gains need the cost of foreign balances in the reporting currency. A leg may carry it: `book?: Money`, what its amount is carried at there, and `journal({ book: 'EUR' })` names the one currency. Bead .18 built the books, `carrying` and `averageCost`, and bead .9 [lots](#lots-bead-9); revaluation (.12) is not built.
+Revaluation and gains need the cost of foreign balances in the reporting currency. A leg may carry it: `book?: Money`, what its amount is carried at there, and `journal({ book: 'EUR' })` names the one currency. Bead .18 built the books, `carrying` and `averageCost`, bead .9 [lots](#lots-bead-9) and bead .12 [revaluation](#revaluation-bead-12).
 
 `book` **is** the caller's figure: ducat checks its sign and that the books sum to zero, not that it is right. It **is not** a claim that the books satisfy an accounting standard.
 
@@ -670,7 +671,7 @@ Each breach is a `RangeError`. D: the last is an `UnbalancedTransactionError` wh
 
 **The books' currency of a journal.** `journal({ book: 'EUR' })` names it; an unknown currency is a `RangeError` (a non-string a `TypeError`). D: a transaction with books is refused, with the new conflict reason `book`, by a journal without `book` or with another one. It is checked right after `account`, in replay too: the same transaction is right in other books, as it is with another chart. So it is no rule of `transaction()`.
 
-**Carrying.** D: `carrying(account, currency)` is the sums over the posted legs in `currency` of **exactly that account** (as `carried`, not rolled up, since a sale posts to one account), open holds left out: `quantity` of their amounts and `book` of their books. Each is at the largest scale summed, and at least its currency's exponent; both are zero when there is no leg. It is **`undefined` when some leg there has no book**: the cost isn't known, and a sum of the others would look like one. That stays so after the leg is reversed. It is a `RangeError` in a journal without `book`, for the books' currency itself, and for an account or currency that `carried` would refuse (`TypeError` for a non-string currency). The journal keeps the sums as it stores, so it takes no time in proportion to the history.
+**Carrying.** D: `carrying(account, currency)` is the sums over the posted legs in `currency`, and those that [revalue](#revaluation-bead-12) it, of **exactly that account** (as `carried`, not rolled up, since a sale posts to one account), open holds left out: `quantity` of the amounts in `currency` and `book` of their books, plus the amounts of the legs that revalue it. Each is at the largest scale summed, and at least its currency's exponent; both are zero when there is no leg. It is **`undefined` when some leg there in `currency` has no book**: the cost isn't known, and a sum of the others would look like one. That stays so after the leg is reversed. It is a `RangeError` in a journal without `book`, for the books' currency itself, and for an account or currency that `carried` would refuse (`TypeError` for a non-string currency). The journal keeps the sums as it stores, so without [a bound](#revaluation-bead-12) it takes no time in proportion to the history.
 
 `settle()` and `exchange()` build legs without books, so one of theirs in another currency than the books', once posted, leaves `carrying` of its account `undefined`. A caller who keeps books adds them before posting: the legs are data, and `transaction()` takes them again with the rest of the fields.
 
@@ -678,7 +679,7 @@ Each breach is a `RangeError`. D: the last is an `UnbalancedTransactionError` wh
 
 D: `sold` is positive and the cost zero or positive, for an asset and a liability alike, since paying back part of a foreign loan is the same sum. A `TypeError` for an argument of a wrong type or a field of `of` other than the two; a `RangeError` for a `sold` of zero or less or more than there is (the magnitude of `quantity`), a quantity of zero and a book of the other sign than the quantity; a `CurrencyMismatchError` for a `sold` in another currency than the quantity. So the cost never exceeds the book, in any mode, and selling to the end leaves zero.
 
-**No expectation guards an average cost.** A purchase stored between the computation and the sale changes the average, and the sale keeps the older one. No money is lost, since what isn't taken stays on the account; it can leave a book on no units. So can reversing an earlier purchase after a sale: buy 14 for 14.00, buy 54 for 46.00, sell 14 at the average book of 12.35, reverse the second buy: 0 units, book 1.65 (other figures leave it negative). The reversal is **not refused**, since it corrects the record. The revaluation of bead .12 takes the carrying to the closing value, here 0, which clears it.
+**No expectation guards an average cost.** A purchase stored between the computation and the sale changes the average, and the sale keeps the older one. No money is lost, since what isn't taken stays on the account; it can leave a book on no units. So can reversing an earlier purchase after a sale: buy 14 for 14.00, buy 54 for 46.00, sell 14 at the average book of 12.35, reverse the second buy: 0 units, book 1.65 (other figures leave it negative). The reversal is **not refused**, since it corrects the record. A [revaluation](#revaluation-bead-12) takes the carrying to the value of the quantity, here 0, which clears it.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -689,7 +690,7 @@ sold; // → 12.35 EUR
 money('14', 'EUR').add(money('46', 'EUR')).subtract(sold).subtract(money('46', 'EUR')); // → 1.65 EUR
 ```
 
-**Everything else** leaves books out: balances, the trial balance, `available`, floors and `carried`. A [reversal](#reversals) negates them. [Idempotency](#idempotency) compares them by value, as amounts (reason `key`). A capture's books are its own and aren't compared with its hold's, except where its legs must be exactly the hold's ([outputs](#utxo-beads-4-and-9)).
+**Everything else** leaves books out: balances, the trial balance, `available`, floors and `carried` read a leg's amount, never its `book` (for a leg that revalues, see [balances](#revaluation-bead-12)). A [reversal](#reversals) negates them. [Idempotency](#idempotency) compares them by value, as amounts (reason `key`). A capture's books are its own and aren't compared with its hold's, except where its legs must be exactly the hold's ([outputs](#utxo-beads-4-and-9)).
 
 **Outputs.** `output()` keeps a leg's `book`, and `Output` has it, so `outputsOf`, `unspent` and a store's table do. A spend negates the stored book as it does the amount: another value, a book where the output has none, or none where it has one is reason `output`. So the reversal of a spend restores it. When part of an output is spent, the caller gives the change output its share: the book less `averageCost` of the part spent, so that the two sum to the whole. An output in another currency than the books', made without a book, can only be spent by a transaction without books; one in the books' currency never has a book, and is spent with books or without.
 
@@ -697,19 +698,71 @@ money('14', 'EUR').add(money('46', 'EUR')).subtract(sold).subtract(money('46', '
 
 **Stores.** D: `found.book` is the currency of the store's books, and `'book'` a new [feature](#storage). A store lists it once it keeps the leg's book, in its outputs too. Without it, a `t` or anything found with a book, or a `found.book`, is a `RangeError` that names the feature, before any conflict. With the feature and no `found.book` the store's books are in no currency, so a transaction with books is reason `book`. The sums of `carrying` are a query over the stored legs.
 
-### Revaluation (bead .12, not built)
+### Revaluation (bead .12)
 
-A leg in the books' currency may say `revalues: 'USD'`: it changes what the account's USD is carried at, not the USD, and the `book` of `carrying` adds the amounts of such legs.
+A leg in the books' currency may say `revalues: 'USD'`: it changes what the account's USD is carried at, not the USD. `revalue` builds the transaction that takes each balance named to its value at a given rate.
 
-A full cycle, book in EUR. The revaluation takes asset and liability accounts only, which leaves out trading accounts (equity), whose foreign balance mirrors the real one:
+<!-- doctest: skip (declarations) -->
 
-| step                       | legs (book in brackets)                                                           |
-| -------------------------- | --------------------------------------------------------------------------------- |
-| buy 100 USD for 92 EUR     | bank:usd +100 USD (92), trading −100 USD (−92), trading +92 EUR, bank:eur −92 EUR |
-| revalue at 0.95            | bank:usd +3 EUR revalues USD, income:fx −3 EUR                                    |
-| reverse at the next period | bank:usd −3 EUR revalues USD, income:fx +3 EUR                                    |
-| sell 100 USD for 95 EUR    | bank:usd −100 USD (−92), trading +100 USD (92), trading −95 EUR, bank:eur +95 EUR |
-| close the trading account  | trading +3 EUR, income:fx −3 EUR: the realised gain                               |
+```ts
+interface Leg {
+  revalues?: string; // never with book, output or spends
+}
+interface Journal {
+  carrying(account: string, currency: string, at?: { effective?: string; recorded?: string }): Carrying | undefined;
+}
+
+// @ducatjs/money/ledger/revalue
+revalue(about: {
+  balances: readonly { account: string; quantity: Money; book: Money }[];
+  rates: readonly Rate[];
+  gain: string;
+  rounding?: RoundingMode | RoundingPolicy;
+  id; effective; recorded?; key?; description?; metadata?;
+}): Transaction | undefined;
+```
+
+**The leg.** D: `revalues` is a known currency code other than that of the leg's amount. A non-string is a `TypeError`; an unknown code, the amount's own, a leg that has `book`, `output` or `spends` beside it, or one in a hold, is a `RangeError`. It is read once, as the rest of a leg.
+
+D: a leg with `revalues` alone makes its transaction one with books, **in the currency of its amount**, wherever it stands among the legs: every leg in another currency then needs a book, all in that one (two books' currencies are a `RangeError`), and they sum to zero.
+
+**The journal.** The amount's currency is the journal's `book`, or the reason is `book`. D: the account is an asset or a liability, else reason `account`, checked before `book`: income, expenses and equity are not carried at anything, and a [trading account](#exchange-bead-5) is equity. An account of outputs takes outputs and spends only, so it refuses such a leg. The account need never have held the currency. `checkCommit` refuses the same.
+
+D: **a capture with such a leg** is reason `follows`. A hold can't have one, and it moves no money, so the capture would pass for a part of what is held.
+
+**Carrying.** The legs that revalue a currency add their amounts to the `book` of the account's balance in it, not to its `quantity`, and never make it `undefined`. With `at`, `carrying` sums the posted legs that the bounds include, as `balance` reads them, and `undefined` is judged on those. D: without `at`, or with neither bound, it takes the sums the journal keeps, in no time in proportion to the history; with a bound it reads the history.
+
+**Balances.** `balance` and the trial balance count such a leg as the amount it is, so the account's balance **in the books' currency** holds the differences. Don't value the account from its balance, which would count them twice: 100 USD bought for 92.00 EUR and revalued at 0.95 holds 100.00 USD and 3.00 EUR, and 100 × 0.95 + 3 is 98.00, not the 95.00 it is worth. What an account is worth in the books' currency is the sum of `leg.book ?? leg.amount` over its posted legs, if every leg in another currency has a book. D: `available` and floors leave these legs out: they move no money, so a loss is never refused and a gain gives nothing to spend.
+
+**`revalue`.** D: the caller names the accounts and passes what each is carried at, as `carrying(account, 'USD', { effective: day })` returns it, so that `revalue` needs no journal and no chart, a store can use it, and which accounts to revalue stays the caller's decision.
+
+- A balance's value is its `quantity` × its rate, rounded **once**, to the books' currency's exponent, by `rounding`: a mode, halfExpand by default, or a policy, which rounds to its own scale and step.
+- The difference is the value less `book`. The legs are, for each balance in the order given, the difference on its account, which revalues the currency of the quantity, and the negation on `gain`; none for a difference of zero. Afterwards each balance is carried at exactly its value. D: one pair for each balance, so that the gain account says which account each amount is from.
+- When no balance differs, `revalue` returns `undefined`.
+- `rates` are `Rate` objects from a currency of the balances to the books' currency, read as [`exchange`](#exchange-bead-5) reads its rate. D: none is inverted or chained, so a rate from the books' currency is not used, and their dates aren't compared with `effective`. The transaction keeps those that valued a quantity, each once, in the order first used; others are ignored. A quantity of zero is worth nothing at every rate, so it needs none, and what is left of its book is taken off.
+- D: no residual note. A revaluation says what a balance is worth and converts nothing: the next one starts from the books again. The sum of rounded values can differ from the rounded sum.
+
+D: a `RangeError` for no balances; an account twice with the same currency; a quantity in the books' currency; books of two currencies; `gain` among the accounts; two rates from one currency to one other; a rate from a currency to itself; and a quantity that is not zero without a rate, naming the pair. A `TypeError` for a balance without `quantity` or `book`, which is what spreading an `undefined` from `carrying` leaves: some leg of the account has no book. A `TypeError` also for a rate that isn't a `Rate` and a `rounding` that isn't a mode or a policy, `null` among them, as `exchange` has it. The other fields are a transaction's and are checked as `transaction()` checks them. All of this is checked before anything is built, also when nothing differs. A liability is negative in `quantity` and `book` and works as it is; a book of the other sign than its quantity is taken as it is, and set right.
+
+**Reversals** keep `revalues` and negate the amount. A reversal whose legs differ in `revalues` is reason `follows`.
+
+**Reverse it, or don't.** Both ways come to the same total gain once everything is sold, and split it differently between unrealised and realised. 100 USD bought for 92.00 EUR, revalued at 0.95 on the last day of the month, sold in the next for 95.00 EUR:
+
+| step                           | reversed                                                                                           | left in place                                     |
+| ------------------------------ | -------------------------------------------------------------------------------------------------- | ------------------------------------------------- |
+| buy 100 USD for 92 EUR         | bank:usd +100 USD (92), trading −100 USD (−92), trading +92 EUR, bank:eur −92 EUR                  | the same                                          |
+| revalue at 0.95                | bank:usd +3 EUR revalues USD, income:fx −3 EUR                                                     | the same                                          |
+| on the next period's first day | bank:usd −3 EUR revalues USD, income:fx +3 EUR                                                     | nothing                                           |
+| sell 100 USD for 95 EUR        | it leaves at 92: bank:usd −100 USD (−92), trading +100 USD (92), trading −95 EUR, bank:eur +95 EUR | it leaves at 95: the same with 95 in the brackets |
+| realised: proceeds − cost      | trading +3 EUR, income:fx −3 EUR                                                                   | nothing                                           |
+
+The gain realised by a sale is its proceeds less the cost it took (`averageCost`), and is posted from the trading account. What is still to be realised on a trading account is its legs in the books' currency **plus** the books of its other legs, a debit positive: −3 and 0 reversed, −3 and +3 left in place. Closing it by its balance in the books' currency alone is the same only while no revaluation stands unreversed at the time of the sale; else it counts the gain twice. Left in place, the dollar account also keeps a debit of 3.00 EUR on no dollars, and the trading account a credit of 3.00 EUR, which cancel.
+
+A revaluation that is to be reversed: **post the reversal right after it**, dated the next period's first day. Until it is stored, `carrying` without `at` includes the unrealised part, and `averageCost` gives some of it to a sale.
+
+**Once a period.** A second `revalue` of the same day, from `carrying` at that day, returns `undefined`; after a late posting it gives only the rest. Two processes can compute at once, so give the transaction a [key](#idempotency) of the period and the number of the closing, such as `fx:2026-03:1`: the second to post writes nothing, or is refused with reason `key` if its figures differ. A closing after a late posting takes the next number, and its reversal follows it.
+
+[Idempotency](#idempotency) compares `revalues`. **JSON**: `revalues` follows a leg's `amount`, only where there is one, in version 1 still. **Stores**: `'revalues'` is a [feature](#storage). A store lists it once it keeps the leg's `revalues` and leaves such legs out of what is available. Without it, a `t` or anything found with such a leg is a `RangeError` that names the feature, before any conflict (`'book'` is named first). The sums of `carrying` add such legs to the books of the currency revalued, and nothing to its quantity.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -761,9 +814,7 @@ interface Entry { id: string; date: string; amount: Money; fee?: Money; rate?: R
 // .11 /ledger/invoice
 invoice(a: Assessment, accounts, fields): Transaction;
 
-// .12 and .16 /ledger/revalue
-revalue(journal, { accounts, rates, date, income, ...fields }): Transaction;
-// translation: closing rate for assets and liabilities, average or transaction for income and
+// .16 translation: closing rate for assets and liabilities, average or transaction for income and
 // expenses, historical for equity, the difference to a translation reserve
 
 // .14 /ledger/statements: text in, entries out (not transactions: one side only); no network
@@ -825,7 +876,9 @@ Read from the npm packages named; nothing else is claimed about these products.
 - **Beancount** (`beancount@0.2.7`, a third-party parser): `open`, `close`, `balance`, `pad`, `price` and `commodity` directives, postings with costs and prices.
 - **Square** (`square@47.0.0`): the SDK has no general ledger resource.
 
-**To check before building**, none opened: Beancount and hledger inventory and lot semantics and Beancount syntax (.9, .15); Square's and Modern Treasury's published ledger designs; IAS 21 and ASC 830, including which items are monetary, the rate for each and the average (.12, .16); camt.053, MT940 and OFX (.14); Stripe and Adyen report columns beyond ducat's own helpers (.10). The design relies on none of them.
+Bead .9's lots were built without opening Beancount's or hledger's inventory and lot semantics: they were not checked, and no page claims to match them.
+
+**To check before building**, none opened: Beancount syntax (.15); Square's and Modern Treasury's published ledger designs; IAS 21 and ASC 830, including which items are monetary, the rate for each and the average (.16; they can't be opened from here, so revaluation (.12) is designed without them, and no page says that ducat follows them or what they require); camt.053, MT940 and OFX (.14); Stripe and Adyen report columns beyond ducat's own helpers (.10). The design relies on none of them.
 
 Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to have ended in 2013; the example should use levies without naming a law.
 
@@ -834,7 +887,7 @@ Bead .11 gives Quebec's QST on GST as a compounding example. That is believed to
 - **Lean**, on a model with legs as (account, currency, integer): `post`, `capture` and `reversal` keep each currency's sum at zero; an output is spent at most once; inputs = outputs + fee. As for other [proved models](proofs.md), the TypeScript is checked against oracle fixtures in `spec/vectors`, not proved.
 - **Property tests**: random balanced legs build, and changing any one leg's amount or currency throws; the trial balance is zero after any sequence; replay; a reversed pair changes no balance; a repeat posts nothing; posted + carried = exact through settlements and reversals; available never goes below a floor through a hold or a payment; outputs unspent equal the balance of an account with no ordinary account under it; `carrying` equals the sums over the legs, and the books of all accounts sum to zero.
 - **Fixtures**: the examples above, and the tables of the cycle and of the average-cost case.
-- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted. Bead .6 brought it to 7.30 kB, under a limit of 7.3 kB set for it: the 1.39 more are the notes, their JSON form, the sums, `settle` and the expectations. Bead .5 brought it to 8.28 kB, under a limit of 8.3 kB: the 0.98 more are `exchange` and the rates, mostly the rules of a rate. Bead .7 brought it to 9.89 kB, under a limit of 9.9 kB: the 1.61 more are holds and what resolves them (about 0.4), the chart with floors (0.3), the floor sums and checks (0.2), `available` and `holds` (0.15), and the new fields, idempotency and the store's check. Bead .4 brought it to 11.44 kB, under a limit of 11.5 kB: the 1.55 more are the two leg fields and their rules, the unspent index by account, the checks of a spend and their messages, holds' locks and the store's check. Bead .18 brought it to 12.37 kB, under a limit of 12.40 kB: the 0.93 more are `averageCost` (about 0.2), the rules of books and `carrying` (about 0.1 each), and the leg's book in its readers and writers, the outputs, the `book` conflict and the store's check. With bead .4 `/ledger/utxo` added 1.2 kB on top of `/ledger`, under a limit of 1.3 kB, and was 5.72 kB over the core taken alone, with what it shares. Bead .9 made these 2.11 kB, under a limit of 2.4, and 6.87 kB: about 0.5 for `sell` and 0.35 for `buy` and the order functions, and alone also `averageCost` with its rounding.
+- **Size**, gzipped over the core today: `exact` 1.63 kB, `allocate` 1.55, `convert` 5.14, `finance` 7.95. Budget: `/ledger` 6 kB by the end of ducat-523.8, `/ledger/utxo` 3 more. These are estimates to hold the build to. With the first release complete `/ledger` is 5.91 kB: about 1.45 for transactions, 1.28 for the journal's own code, 0.96 for keys, reversals and `checkCommit`, and 2.22 for `MoneyBag`, whose `total` and `exactTotal` bring in `exact.ts`, rounding and the rate provider. Bead .6 uses the same `exact.ts` for residual notes, so a smaller balance type would have saved little for long, and a balance in several currencies is where `total` is wanted. Bead .6 brought it to 7.30 kB, under a limit of 7.3 kB set for it: the 1.39 more are the notes, their JSON form, the sums, `settle` and the expectations. Bead .5 brought it to 8.28 kB, under a limit of 8.3 kB: the 0.98 more are `exchange` and the rates, mostly the rules of a rate. Bead .7 brought it to 9.89 kB, under a limit of 9.9 kB: the 1.61 more are holds and what resolves them (about 0.4), the chart with floors (0.3), the floor sums and checks (0.2), `available` and `holds` (0.15), and the new fields, idempotency and the store's check. Bead .4 brought it to 11.44 kB, under a limit of 11.5 kB: the 1.55 more are the two leg fields and their rules, the unspent index by account, the checks of a spend and their messages, holds' locks and the store's check. Bead .18 brought it to 12.37 kB, under a limit of 12.40 kB: the 0.93 more are `averageCost` (about 0.2), the rules of books and `carrying` (about 0.1 each), and the leg's book in its readers and writers, the outputs, the `book` conflict and the store's check. With bead .4 `/ledger/utxo` added 1.2 kB on top of `/ledger`, under a limit of 1.3 kB, and was 5.72 kB over the core taken alone, with what it shares. Bead .9 made these 2.11 kB, under a limit of 2.4, and 6.87 kB: about 0.5 for `sell` and 0.35 for `buy` and the order functions, and alone also `averageCost` with its rounding. The 6.87 is the budget in `scripts/size-budgets.json`; `pnpm size` measures 6.84. Bead .12 added 0.38 kB to `/ledger`, under a limit of 0.5: the leg's `revalues` in its rules, readers and writers, `carrying` within bounds and the store's check. `/ledger/utxo` carries 0.2 of it over the core (2.13 on top of `/ledger`), and `/ledger/revalue` is 0.51 kB on top of `/ledger`, under a limit of 1.2, and 5.15 over the core taken alone.
 - **Rust**: after the TypeScript API has been used and settled, with shared vectors. The JSON form is the common ground.
 
 ## Build order and changes to the beads

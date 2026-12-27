@@ -101,6 +101,7 @@ describe('oldestFirst and newestFirst', () => {
     const sorted = oldestFirst(lots);
     expect(lots.map((lot) => lot.id)).toEqual(['b:0', 'a:0']);
     expect(sorted.map((lot) => lot.id)).toEqual(['a:0', 'b:0']);
+    expect([sorted[0] === lots[1], sorted[1] === lots[0]]).toEqual([false, false]);
     for (const value of [sorted, ...sorted, ...sorted.map((lot) => lot.metadata)]) {
       expect(Object.isFrozen(value)).toBe(true);
     }
@@ -195,6 +196,45 @@ describe('sell', () => {
     }
     for (const effective of ['2026-13-01', 7]) {
       expect(thrown(() => bought('b', '1', '1', 0, { effective })).message).toMatch(/^effective /);
+    }
+  });
+
+  it('checks every lot, not only the first two', () => {
+    const lots = ['a', 'b', 'c'].map((id) => outputsOf(bought(id, '10', '100', 0))[0]!);
+    const third = (change: object) => [lots[0]!, lots[1]!, { ...lots[2]!, ...change } as Output];
+    const why = (change: object) => thrown(() => sold('s', third(change), '4', '50', 1)).message;
+    expect(why({ amount: money('10', 'GBP') })).toBe('Currency mismatch: USD vs GBP');
+    expect(why({ account: 'assets:other' })).toBe('The lots are of different accounts');
+    expect(why({ book: undefined })).toBe('A lot has no book');
+    expect(why({ amount: usd('-10'), book: eur('-100') })).toBe("A position owed can't be sold");
+    expect(why({ book: money('100', 'GBP') })).toBe('The lots are of different books');
+    expect(why({ id: 'b:0' })).toBe('A lot is there twice');
+    for (const order of [oldestFirst, newestFirst]) {
+      expect(() => order(third({ metadata: { acquired: 'May' } }))).toThrow(/^acquired /);
+    }
+  });
+
+  it('keeps a moved lot in its place only if it has a day', () => {
+    const [made] = outputsOf(bought('a', '10', '100', 0));
+    const hand: Output = { ...made!, metadata: {} };
+    const move = (metadata: Record<string, string>) =>
+      outputsOf(
+        spend([hand], [output(debit('assets:other', hand.amount, hand.book), metadata)], {
+          id: 'move',
+          ...on(5),
+        }),
+      )[0]!;
+    const newer = outputsOf(bought('b', '10', '100', 1))[0]!;
+    const first = (moved: Output) => oldestFirst([newer, moved])[0]!.id;
+    expect(first(move({ ...hand.metadata }))).toBe('b:0');
+    expect(first(move({ acquired: hand.effective, ...hand.metadata }))).toBe('move:1');
+  });
+
+  it('names lotMetadata, not the metadata of the transaction', () => {
+    for (const lotMetadata of [null, [], { price: 1 }]) {
+      const error = thrown(() => bought('b', '1', '1', 0, { lotMetadata }));
+      expect(error).toBeInstanceOf(TypeError);
+      expect(error.message).toMatch(/^lotMetadata /);
     }
   });
 

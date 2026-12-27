@@ -291,7 +291,7 @@ A lot sold in part is spent whole, and the rest is a new output with the same me
 
 A sale for nothing (`proceeds` zero) writes the lot off. A fee you post yourself: paid to an expense account it leaves the gain as it is, taken off `proceeds` it makes the gain smaller. Which is right for you is not ducat's to say.
 
-To move a lot to another account, `spend` it into an output with the same metadata and book: `spend([lot], [output(debit('assets:other', lot.amount, lot.book), lot.metadata)], fields)`.
+To move a lot to another account, `spend` it into an output with the same book and metadata, giving it `acquired` if it has none, as a lot you made by hand may: `spend([lot], [output(debit('assets:other', lot.amount, lot.book), { acquired: lot.effective, ...lot.metadata })], fields)`. A lot without `acquired` is dated by the output that holds it, so moved as it is, `oldestFirst` would take it as bought on the day of the move.
 
 ### Sold for a third currency
 
@@ -400,7 +400,7 @@ allocate(value, weights); // → [10.68 EUR, 10.67 EUR]
 
 ### Or the average cost
 
-The other way is an account **without** outputs, carried as one sum: `journal().carrying` and [`averageCost`](keep-books.md#what-a-foreign-balance-cost). An account is one or the other. The same two purchases and a sale of 4 shares:
+The other way is an account **without** outputs, carried as one sum: `journal().carrying` and [`averageCost`](keep-books.md#what-a-foreign-balance-cost). An account is one or the other. To compare: two purchases, 10 shares for 1,000 and then 10 for 1,200, and a sale of 4 shares, by lots and at the average cost:
 
 ```ts
 import { defineCurrency, money } from '@ducatjs/money';
@@ -435,7 +435,7 @@ averageCost({ quantity: money('20', 'ACME'), book: money('2200', 'EUR') }, money
 
 ## What isn't there yet
 
-ducat posts no unrealised gain, and its lot reports are [sums you write](#what-you-hold), not functions. [The design](../explanation/ledger-design.md) describes what is planned.
+ducat posts no unrealised gain for lots: [`revalue`](keep-books.md#revalue-foreign-balances-at-the-end-of-a-month) does for an account without outputs, carried as one sum. Lot reports are [sums you write](#what-you-hold), not functions. [The design](../explanation/ledger-design.md) describes what is planned.
 
 ## Related
 

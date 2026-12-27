@@ -1,0 +1,93 @@
+[
+  {
+    "version": 1,
+    "id": "buy",
+    "effective": "2026-01-01",
+    "recorded": "2026-01-01T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": { "amount": "100.00", "currency": "USD" },
+        "book": { "amount": "92.00", "currency": "EUR" }
+      },
+      {
+        "account": "equity:trading",
+        "amount": { "amount": "-100.00", "currency": "USD" },
+        "book": { "amount": "-92.00", "currency": "EUR" }
+      },
+      { "account": "equity:trading", "amount": { "amount": "92.00", "currency": "EUR" } },
+      { "account": "assets:bank:eur", "amount": { "amount": "-92.00", "currency": "EUR" } },
+      {
+        "account": "equity:trading",
+        "amount": { "amount": "50.00", "currency": "USD" },
+        "book": { "amount": "46.00", "currency": "EUR" }
+      },
+      {
+        "account": "liabilities:loan:usd",
+        "amount": { "amount": "-50.00", "currency": "USD" },
+        "book": { "amount": "-46.00", "currency": "EUR" }
+      },
+      { "account": "assets:bank:eur", "amount": { "amount": "46.00", "currency": "EUR" } },
+      { "account": "equity:trading", "amount": { "amount": "-46.00", "currency": "EUR" } }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "fx-march",
+    "effective": "2026-01-31",
+    "recorded": "2026-01-31T09:00:00.000Z",
+    "key": "fx:2026-03:1",
+    "description": "March",
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": { "amount": "3.00", "currency": "EUR" },
+        "revalues": "USD"
+      },
+      { "account": "income:fx", "amount": { "amount": "-3.00", "currency": "EUR" } },
+      {
+        "account": "liabilities:loan:usd",
+        "amount": { "amount": "-1.50", "currency": "EUR" },
+        "revalues": "USD"
+      },
+      { "account": "income:fx", "amount": { "amount": "1.50", "currency": "EUR" } }
+    ],
+    "rates": [{ "from": "USD", "to": "EUR", "rate": "0.95" }]
+  },
+  {
+    "version": 1,
+    "id": "fx-march-back",
+    "effective": "2026-02-01",
+    "recorded": "2026-02-01T09:00:00.000Z",
+    "follows": { "kind": "reverses", "id": "fx-march" },
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": { "amount": "-3.00", "currency": "EUR" },
+        "revalues": "USD"
+      },
+      { "account": "income:fx", "amount": { "amount": "3.00", "currency": "EUR" } },
+      {
+        "account": "liabilities:loan:usd",
+        "amount": { "amount": "1.50", "currency": "EUR" },
+        "revalues": "USD"
+      },
+      { "account": "income:fx", "amount": { "amount": "-1.50", "currency": "EUR" } }
+    ]
+  },
+  {
+    "version": 1,
+    "id": "fx-april",
+    "effective": "2026-02-28",
+    "recorded": "2026-02-28T09:00:00.000Z",
+    "legs": [
+      {
+        "account": "assets:bank:usd",
+        "amount": { "amount": "2.00", "currency": "EUR" },
+        "revalues": "USD"
+      },
+      { "account": "income:fx", "amount": { "amount": "-2.00", "currency": "EUR" } }
+    ],
+    "rates": [{ "from": "USD", "to": "EUR", "rate": "0.94" }]
+  }
+]

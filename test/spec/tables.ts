@@ -46,6 +46,7 @@ import {
   selectExact,
   sell,
 } from '../../src/utxo.js';
+import { revalue } from '../../src/revalue.js';
 import {
   assess,
   levyRule,
@@ -1310,9 +1311,10 @@ function journalResults(books: Journal, row: Row): Row {
     ...(row['carryingQueries'] === undefined
       ? {}
       : {
-          carrying: (row['carryingQueries'] as readonly Row[]).map(({ account, currency }) =>
+          carrying: (row['carryingQueries'] as readonly Row[]).map(({ account, currency, at }) =>
             ledgerOutcome(() => {
-              const sums = books.carrying(account as string, currency as string);
+              const bounds = at as Parameters<Journal['carrying']>[2];
+              const sums = books.carrying(account as string, currency as string, bounds);
               return sums === undefined
                 ? null
                 : { quantity: specMoney(sums.quantity), book: specMoney(sums.book) };
@@ -1545,6 +1547,34 @@ function sameAsJSON(made: unknown, row: Row): string[] {
   return isDeepStrictEqual(actual, row['result'])
     ? []
     : [`${String(row['description'])}: ${JSON.stringify(actual)}`];
+}
+
+function checkRevalueRow(row: Row): string[] {
+  const made = ledgerOutcome(() => {
+    const { balances, rates, ...rest } = row['fields'] as Row;
+    const transaction = revalue({
+      ...rest,
+      ...(balances === undefined ? {} : { balances: ledgerBalances(balances) }),
+      ...(rates === undefined ? {} : { rates: ledgerRates(rates) }),
+    } as never);
+    return { transaction: transaction === undefined ? null : transactionToJSON(transaction) };
+  });
+  return sameAsJSON(made, row);
+}
+
+// each balance's Money built, anything else left as it is written
+function ledgerBalances(value: unknown): unknown {
+  return Array.isArray(value)
+    ? value.map((item: Row) => ({
+        ...item,
+        ...('quantity' in item ? { quantity: ledgerMoney(item['quantity']) } : {}),
+        ...('book' in item ? { book: ledgerMoney(item['book']) } : {}),
+      }))
+    : value;
+}
+
+function ledgerRates(value: unknown): unknown {
+  return Array.isArray(value) ? value.map((item) => rateFromJSON(item as RateJSON)) : value;
 }
 
 const checkOrderRow =
@@ -1799,6 +1829,7 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.selectExact': { expects: ['result'], checkRow: checkSelectExactRow },
   'ledger.buy': { expects: ['result'], checkRow: checkBuyRow },
   'ledger.sell': { expects: ['result'], checkRow: checkSellRow },
+  'ledger.revalue': { expects: ['result'], checkRow: checkRevalueRow },
   'ledger.oldestFirst': { expects: ['result'], checkRow: checkOrderRow(oldestFirst) },
   'ledger.newestFirst': { expects: ['result'], checkRow: checkOrderRow(newestFirst) },
   ...RATE_OPERATIONS,

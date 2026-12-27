@@ -36,6 +36,7 @@
     "../../src/entries/pg.ts",
     "../../src/entries/policy.ts",
     "../../src/entries/pricing.ts",
+    "../../src/entries/revalue.ts",
     "../../src/entries/stripe-fx.ts",
     "../../src/entries/testing-arbitraries.ts",
     "../../src/entries/testing-index.ts",

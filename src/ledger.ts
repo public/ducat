@@ -31,6 +31,12 @@ export interface Leg {
    * `amount` or zero. A leg in that currency has none.
    */
   readonly book?: Money;
+  /**
+   * The currency whose carrying this leg changes, without moving any of it: `amount`, in the books'
+   * currency, is added to the book of the account's balance in that currency. Never with `book`,
+   * `output` or `spends`, nor in a hold.
+   */
+  readonly revalues?: string;
   /** This leg makes an output, which can be spent once, as a whole. Never with `spends`. */
   readonly output?: { readonly metadata?: Readonly<Record<string, string>> };
   /** This leg spends the output `id`: it is its negation, with its account and metadata. */
@@ -146,7 +152,7 @@ export interface Transaction extends TransactionFields {
 /** The JSON form, version 1, which later releases keep reading. */
 export interface TransactionJSON extends Omit<TransactionFields, 'residuals' | 'rates'> {
   readonly version: 1;
-  readonly legs: readonly (Pick<Leg, 'account' | 'output' | 'spends'> & {
+  readonly legs: readonly (Pick<Leg, 'account' | 'revalues' | 'output' | 'spends'> & {
     readonly amount: MoneyJSON;
     readonly book?: MoneyJSON;
   })[];
@@ -178,18 +184,26 @@ export class UnbalancedTransactionError extends RangeError {
 type Values = Readonly<Record<string, unknown>>;
 
 // what reversal(), settle() and exchange() take: a transaction's fields but the ones they write
-const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
+export const REVERSAL = ['id', 'effective', 'recorded', 'key', 'description', 'metadata'];
 const SETTLEMENT = [...REVERSAL, 'carried', 'on', 'account'];
 const EXCHANGE = [...REVERSAL, 'from', 'to', 'trading', 'account', 'amount', 'rate', 'rounding'];
 export const FIELDS = [...REVERSAL, 'follows', 'pending', 'residuals', 'rates'];
 const TRANSACTION = [...FIELDS, 'legs'];
-const LEG = ['account', 'amount', 'book', 'output', 'spends'];
+const LEG = ['account', 'amount', 'book', 'revalues', 'output', 'spends'];
 const AVAILABLE = ['account', 'amount'];
 const OUTPUT = ['id', 'account', 'amount', 'book', 'metadata', 'effective'];
 const STANDING = ['output', 'spentBy', 'lockedBy'];
 const NOTE = ['account', 'on', 'amount'];
 // what a store can list in found.supports
-const FEATURES = ['residuals', 'rates', 'pending', 'floors', 'outputs', 'book'] as const;
+const FEATURES = [
+  'residuals',
+  'rates',
+  'pending',
+  'floors',
+  'outputs',
+  'book',
+  'revalues',
+] as const;
 // what `follows` can do, each with what a message calls it
 const KINDS = {
   reverses: 'a reversal',
@@ -492,13 +506,16 @@ function instant(value: unknown, what: string): string {
   return text;
 }
 
-export function metadataCopy(value: unknown): Readonly<Record<string, string>> | undefined {
-  const source = plain(value, 'metadata');
+export function metadataCopy(
+  value: unknown,
+  what = 'metadata',
+): Readonly<Record<string, string>> | undefined {
+  const source = plain(value, what);
   const entries: [string, string][] = [];
   for (const name of Object.keys(source)) {
     const text = source[name];
     if (text !== undefined) {
-      entries.push([name, string(text, `metadata ${JSON.stringify(name)}`)]);
+      entries.push([name, string(text, `${what} ${JSON.stringify(name)}`)]);
     }
   }
   // fromEntries defines properties, so a key such as __proto__ is an ordinary one
@@ -519,6 +536,21 @@ function followsCopy(value: unknown): NonNullable<Transaction['follows']> {
 }
 
 /** Whether `entry` voids or expires a hold: it has nothing but its header. */
+/** `line` with the currency it revalues, if `revalues` names one. */
+function revaluing(line: Leg, revalues: unknown): Leg {
+  if (revalues === undefined) {
+    return line;
+  }
+  const code = currencyName(revalues, 'revalues');
+  if (code === line.amount.currency) {
+    badLeg(line.account, 'revalues the currency of its own amount');
+  }
+  if (line.book !== undefined || isMarked(line)) {
+    badLeg(line.account, 'has revalues beside a book, an output or a spend');
+  }
+  return Object.freeze({ ...line, revalues: code });
+}
+
 function releases({ follows }: Transaction): boolean {
   return follows?.kind === 'voids' || follows?.kind === 'expires';
 }
@@ -582,7 +614,8 @@ function checkBalance(legs: readonly Pick<Leg, 'amount'>[], what?: string): void
 
 /**
  * Throws unless a transaction with books has them on every leg in another currency than theirs, all
- * in one, and they sum to zero. `leg()` has checked each book against its own amount.
+ * in one, and they sum to zero. `leg()` has checked each book against its own amount. A leg with
+ * `revalues` is in the books' currency.
  */
 function checkBooks(legs: readonly Leg[]): void {
   const currency = bookCurrency(legs);
@@ -590,9 +623,12 @@ function checkBooks(legs: readonly Leg[]): void {
     return;
   }
   const books: Pick<Leg, 'amount'>[] = [];
-  for (const { account, amount, book } of legs) {
+  for (const { account, amount, book, revalues } of legs) {
     if (book === undefined) {
       if (amount.currency !== currency) {
+        if (revalues !== undefined) {
+          throw new RangeError(`Books are in ${currency} and ${amount.currency}`);
+        }
         badLeg(account, 'has no book');
       }
     } else if (book.currency !== currency) {
@@ -604,9 +640,13 @@ function checkBooks(legs: readonly Leg[]): void {
   checkBalance(books, 'Unbalanced book values');
 }
 
-/** The currency of the first book, which is that of all in a checked transaction. */
+/**
+ * The books' currency, which a book or a leg with `revalues` names; all of a checked transaction
+ * name one.
+ */
 function bookCurrency(legs: readonly Leg[]): string | undefined {
-  return legs.find((line) => line.book !== undefined)?.book!.currency;
+  const line = legs.find(({ book, revalues }) => book !== undefined || revalues !== undefined);
+  return line && (line.book ?? line.amount).currency;
 }
 
 /** Whether two books are both left out, or equal in value and currency. */
@@ -698,7 +738,7 @@ function rateCopy(value: unknown, depth: number): RateJSON {
 }
 
 /** The fields of a transaction without its legs and notes, checked. */
-function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates'> {
+export function header(source: Values): Omit<Transaction, 'legs' | 'residuals' | 'rates'> {
   const { id, effective, recorded, key, follows, description, metadata, pending } = source;
   const result: {
     -readonly [K in keyof Omit<Transaction, 'legs' | 'residuals' | 'rates'>]: Transaction[K];
@@ -742,8 +782,8 @@ export function check(value: unknown): Transaction {
   const head = header(source);
   const { legs, residuals, rates } = source;
   const lines = list(legs, 'legs').map((item) => {
-    const { account, amount, book, output, spends } = fields(item, 'a leg', LEG);
-    return marked(leg(account, amount, book), output, spends);
+    const { account, amount, book, revalues, output, spends } = fields(item, 'a leg', LEG);
+    return revaluing(marked(leg(account, amount, book), output, spends), revalues);
   });
   const spent = spentIds(lines);
   const seen = new Set<string>();
@@ -770,6 +810,9 @@ export function check(value: unknown): Transaction {
     throw new RangeError(
       kind === 'captures' ? 'A capture needs a leg' : 'A transaction needs a leg or a residual',
     );
+  }
+  if (head.pending && lines.some((line) => line.revalues !== undefined)) {
+    throw new RangeError("A hold can't have a leg with revalues");
   }
   checkBalance(lines);
   checkBooks(lines);
@@ -820,11 +863,12 @@ export function transaction(legs: readonly Leg[], about: TransactionFields): Tra
 
 /** The legs that undo those of `entry`: negated, what it made now spent and what it spent made. */
 function undone({ id, legs }: Transaction): Leg[] {
-  return legs.map(({ account, amount, book, output, spends }, index) => {
+  return legs.map(({ account, amount, book, revalues, output, spends }, index) => {
     const line = {
       account,
       amount: negate(amount),
       ...(book && { book: negate(book) }),
+      ...(revalues && { revalues }),
     };
     if (output !== undefined) {
       return { ...line, spends: { id: `${id}:${index}`, ...output } };
@@ -904,6 +948,29 @@ export function settle(
   });
 }
 
+/** Throws a TypeError unless `rounding` is left out, a mode or a policy. */
+export function checkRounding(rounding: unknown): void {
+  if (rounding !== undefined && typeof rounding !== 'string' && typeof rounding !== 'function') {
+    throw new TypeError('rounding must be a mode or a policy');
+  }
+}
+
+/**
+ * A `Rate` as a transaction keeps it, read from its toJSON() once, and what to convert at: what is
+ * converted is what is kept.
+ */
+export function rateOf(rate: unknown): { readonly kept: RateJSON; readonly at: Rate } {
+  const write = object(rate, 'rate')['toJSON'];
+  if (typeof write !== 'function') {
+    throw new TypeError('rate must be a Rate');
+  }
+  const kept = rateCopy(write.call(rate), 0);
+  if (kept.from === kept.to) {
+    throw new RangeError(`A rate from ${kept.from} to itself`);
+  }
+  return { kept, at: { from: kept.from, to: kept.to, ratio: ratio(kept.rate) } as Rate };
+}
+
 /**
  * Converts `amount` at `rate`, rounding once: it leaves `from` and passes through `trading`, which
  * receives it and gives the value, in `rate.to`, to `to`. What rounding left out is noted on
@@ -926,19 +993,8 @@ export function exchange(about: ExchangeFields): Transaction {
   if (given.minor === 0) {
     throw new RangeError('The amount is zero');
   }
-  // the rate is what its toJSON() writes, once: what is converted is what is kept
-  const write = object(rate, 'rate')['toJSON'];
-  if (typeof write !== 'function') {
-    throw new TypeError('rate must be a Rate');
-  }
-  const used = rateCopy(write.call(rate), 0);
-  if (used.from === used.to) {
-    throw new RangeError(`A rate from ${used.from} to itself`);
-  }
-  if (rounding !== undefined && typeof rounding !== 'string' && typeof rounding !== 'function') {
-    throw new TypeError('rounding must be a mode or a policy');
-  }
-  const at = { from: used.from, to: used.to, ratio: ratio(used.rate) } as Rate;
+  const { kept, at } = rateOf(rate);
+  checkRounding(rounding);
   const { value, residual } = exact(given)
     .convert(at)
     .roundWithResidual(rounding as Parameters<ExactMoney['roundWithResidual']>[0]);
@@ -954,7 +1010,7 @@ export function exchange(about: ExchangeFields): Transaction {
     legs,
     // exact - posted on trading, whose leg is the value negated
     residuals: residual.isZero() ? [] : [{ account: noteTo, on: hub, amount: residual.negate() }],
-    rates: [used],
+    rates: [kept],
   });
 }
 
@@ -1035,9 +1091,9 @@ export function transactionFromJSON(json: unknown): Transaction {
     description,
     metadata,
     legs: list(legs, 'legs').map((item) => {
-      const { account, amount, book, output, spends } = fields(item, 'a leg', LEG);
+      const { account, amount, book, revalues, output, spends } = fields(item, 'a leg', LEG);
       const carried = book === undefined ? undefined : readAmount(book);
-      return { account, amount: readAmount(amount), book: carried, output, spends };
+      return { account, amount: readAmount(amount), book: carried, revalues, output, spends };
     }),
     residuals:
       residuals === undefined
@@ -1129,14 +1185,16 @@ export interface Journal {
   carried(on: string, account: string, currency: string): ExactMoney;
   /**
    * The sums of the posted legs in `currency` of `account` alone, not those under it: their amounts
-   * and their books. `undefined` if one of them has no book, since the cost isn't known then. A
-   * journal without `book` refuses the question, as does one asked about its books' currency.
+   * and their books, to which the legs that revalue `currency` add their amounts. `undefined` if a
+   * leg in `currency` has no book, since the cost isn't known then. With `at`, of the legs the
+   * bounds include, as `balance` reads them. A journal without `book` refuses the question, as
+   * does one asked about its books' currency.
    */
-  carrying(account: string, currency: string): Carrying | undefined;
+  carrying(account: string, currency: string, at?: Bounds): Carrying | undefined;
   /**
    * The balance less the legs of open holds that lower it, those against the normal side of
    * `account`, each in full: what a capture may still take. A hold that has expired counts until
-   * its expiry or void is posted.
+   * its expiry or void is posted. Legs with `revalues`, which move no money, are left out.
    */
   available(account: string): MoneyBag;
   /**
@@ -1349,6 +1407,7 @@ function shares(chart: Chart, entry: Transaction): Map<string, Share> {
     const { account, amount } = line;
     const { type, floor } = lookUp(chart, account);
     if (
+      line.revalues !== undefined ||
       type === undefined ||
       floor === undefined ||
       (entry.pending !== undefined && !lowers(type, line))
@@ -1396,6 +1455,7 @@ function sameLeg(stored: Leg, given: Leg): boolean {
     stored.account === given.account &&
     equals(stored.amount, given.amount) &&
     sameBook(stored.book, given.book) &&
+    stored.revalues === given.revalues &&
     !stored.output === !given.output &&
     stored.spends?.id === given.spends?.id &&
     sameMetadata(
@@ -1490,6 +1550,10 @@ function objection(given: Transaction, target: Transaction, named: string): stri
   const late = expires !== undefined && given.recorded! >= expires;
   if (kind === 'captures' && target.legs.some(isMarked) && !sameLegs(target.legs, given.legs)) {
     return `A capture of ${named}, which has outputs or spends, has exactly its legs`;
+  }
+  // a hold has no such leg, and one moves no money: within() would count it as what is held
+  if (kind === 'captures' && given.legs.some((line) => line.revalues !== undefined)) {
+    return `A capture of ${named} can't have a leg with revalues`;
   }
   if (kind === 'captures' && !within(given, target)) {
     return `The capture takes more than ${named} holds`;
@@ -1617,6 +1681,10 @@ function decide(
     if (outputs !== isMarked(line)) {
       const why = outputs ? 'takes only outputs and spends' : 'is no account of outputs';
       throw new LedgerConflictError('account', `${line.account} ${why}`);
+    }
+    if (line.revalues !== undefined && type !== 'asset' && type !== 'liability') {
+      const why = `Only an asset or a liability is revalued: ${line.account} is ${type}`;
+      throw new LedgerConflictError('account', why);
     }
     if (line.output && lowers(type!, line)) {
       const why = `An output of ${line.account} has the sign of its ${type} account`;
@@ -1748,6 +1816,7 @@ function foundCopy(
     floors: chart.floored,
     outputs: chart.holding || entries.some((entry) => entry.legs.some(isMarked)),
     book: books !== undefined || entries.some((entry) => bookCurrency(entry.legs) !== undefined),
+    revalues: entries.some((entry) => entry.legs.some((line) => line.revalues !== undefined)),
   };
   // a store that does not list a feature would drop what it names, or check no expectation
   const needed = (feature: (typeof FEATURES)[number]): void => {
@@ -1868,7 +1937,8 @@ function foundCopy(
  * that `entry` spends and that is stored. For a chart with floors it lists 'floors' and loads into
  * `available` what stands, by exact account name, in each account and currency whose available
  * `entry` lowers. One that keeps each leg's book, in its outputs too, lists 'book', and one that
- * has books in a currency names it in `book`.
+ * has books in a currency names it in `book`. One that keeps each leg's `revalues`, and leaves
+ * those legs out of what is available, lists 'revalues'.
  */
 export function checkCommit(
   entry: Transaction,
@@ -1880,7 +1950,7 @@ export function checkCommit(
     readonly lastRecorded?: string | undefined;
     readonly carried?: readonly Carried[] | undefined;
     readonly supports?:
-      | readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs' | 'book')[]
+      | readonly ('residuals' | 'rates' | 'pending' | 'floors' | 'outputs' | 'book' | 'revalues')[]
       | undefined;
     /** The currency of the store's book values; left out, it keeps none. */
     readonly book?: string | undefined;
@@ -1952,6 +2022,31 @@ function carriedSum(sums: Sums, one: Carried): ExactMoney {
     });
   }
   return terms[0] ?? new ExactMoney(currency, 0, 1);
+}
+
+/** What the legs of one account and currency sum to, and whether one of them has no book. */
+interface Carry {
+  quantity: Sum;
+  book: Sum;
+  unknown: boolean;
+}
+
+/** Adds a posted leg to `sums`: one with `revalues` is a book alone. */
+function carry(
+  sums: Carry = { quantity: NOTHING, book: NOTHING, unknown: false },
+  { amount, book, revalues }: Leg,
+): Carry {
+  if (revalues !== undefined) {
+    sums.book = plus(sums.book, sumOf(amount));
+    return sums;
+  }
+  sums.quantity = plus(sums.quantity, sumOf(amount));
+  if (book === undefined) {
+    sums.unknown = true;
+  } else {
+    sums.book = plus(sums.book, sumOf(book));
+  }
+  return sums;
 }
 
 /** A stored output, with its place in the order stored. */
@@ -2028,7 +2123,7 @@ export function journal(options?: {
   const followers = new Map<string, Transaction>();
   const carriedSums: Sums = new Map();
   // by account and currency: what posted legs sum to, and whether one of them has no book
-  const carriedSoFar = new Map<string, { quantity: Sum; book: Sum; unknown: boolean }>();
+  const carriedSoFar = new Map<string, Carry>();
   // by id, in the order stored
   const open = new Map<string, Transaction>();
   // what is available in each account with a floor, in its normal sign, kept as entries are stored
@@ -2054,19 +2149,6 @@ export function journal(options?: {
       outputs.set(output.id, held);
       shelve(free, held);
     }
-  }
-
-  /** Adds a posted leg to what its account carries of its currency. */
-  function carry({ account, amount, book: carriedAt }: Leg): void {
-    const key = JSON.stringify([account, amount.currency]);
-    const sums = carriedSoFar.get(key) ?? { quantity: NOTHING, book: NOTHING, unknown: false };
-    sums.quantity = plus(sums.quantity, sumOf(amount));
-    if (carriedAt === undefined) {
-      sums.unknown = true;
-    } else {
-      sums.book = plus(sums.book, sumOf(carriedAt));
-    }
-    carriedSoFar.set(key, sums);
   }
 
   /** Adds what `entry` adds to `standing`, or takes it off. */
@@ -2124,7 +2206,8 @@ export function journal(options?: {
     move(given, resolved);
     if (books !== undefined && given.pending === undefined) {
       for (const line of given.legs) {
-        carry(line);
+        const key = JSON.stringify([line.account, line.revalues ?? line.amount.currency]);
+        carriedSoFar.set(key, carry(carriedSoFar.get(key), line));
       }
     }
     for (const note of given.residuals ?? []) {
@@ -2146,9 +2229,8 @@ export function journal(options?: {
           (known === undefined || entry.recorded! <= known);
   }
 
-  /** The posted legs within the bounds, in the order stored. */
-  function legsAt(bounds: unknown): Leg[] {
-    const included = boundsOf(bounds);
+  /** The posted legs that `included` takes, all of them without it, in the order stored. */
+  function legsAt(included?: (entry: Transaction) => boolean): Leg[] {
     const legs: Leg[] = [];
     for (const entry of stored) {
       if (entry.pending === undefined && (included === undefined || included(entry))) {
@@ -2187,12 +2269,13 @@ export function journal(options?: {
 
   function balance(account: string, bounds?: Bounds): MoneyBag {
     const type = typed(account);
-    return summed(account, type, legsAt(bounds));
+    return summed(account, type, legsAt(boundsOf(bounds)));
   }
 
   function available(account: string): MoneyBag {
     const type = typed(account);
-    const legs = legsAt(undefined);
+    // a revaluation moves no money, so it gives none and takes none
+    const legs = legsAt().filter((line) => line.revalues === undefined);
     for (const hold of open.values()) {
       for (const line of hold.legs) {
         if (lowers(type, line)) {
@@ -2227,7 +2310,7 @@ export function journal(options?: {
     return carriedSum(carriedSums, { account, on, amount: new ExactMoney(code, 0, 1) });
   }
 
-  function carrying(account: string, currency: string): Carrying | undefined {
+  function carrying(account: string, currency: string, at?: Bounds): Carrying | undefined {
     if (books === undefined) {
       throw new RangeError('The journal has no book');
     }
@@ -2236,7 +2319,18 @@ export function journal(options?: {
     if (code === books) {
       throw new RangeError(`${code} is the books' currency`);
     }
-    const sums = carriedSoFar.get(JSON.stringify([account, code]));
+    const included = boundsOf(at);
+    let sums: Carry | undefined;
+    if (included === undefined) {
+      sums = carriedSoFar.get(JSON.stringify([account, code]));
+    } else {
+      // the sums kept are of everything stored: within bounds the history is read
+      for (const line of legsAt(included)) {
+        if (line.account === account && (line.revalues ?? line.amount.currency) === code) {
+          sums = carry(sums, line);
+        }
+      }
+    }
     if (sums?.unknown) {
       return undefined;
     }
@@ -2260,7 +2354,7 @@ export function journal(options?: {
 
   function trialBalance(at?: Bounds): TrialBalance {
     const accounts = new Map<string, Money[]>();
-    for (const { account, amount } of legsAt(at)) {
+    for (const { account, amount } of legsAt(boundsOf(at))) {
       const amounts = accounts.get(account);
       if (amounts === undefined) {
         accounts.set(account, [amount]);

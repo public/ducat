@@ -34,7 +34,13 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
   and refuses another with the new conflict reason `'book'`, `journal().carrying` sums what an
   account holds and what it is carried at, and `averageCost` gives the cost of a part of it. Outputs
   keep their book, and a database store lists `'book'` in `found.supports`. Version 1 of the JSON has
-  the new field, and an older ducat refuses it. There is no revaluation yet.
+  the new field, and an older ducat refuses it.
+- `@ducatjs/money/ledger`: revaluation. A leg in the books' currency may say `revalues`: it changes
+  what an account's balance in another currency is carried at, and moves none of it.
+  `journal().carrying` adds such legs and takes `at`, to sum the books as they stood. The new entry
+  `@ducatjs/money/ledger/revalue` has `revalue`, which builds the transaction that takes the
+  balances you name to their value at the rates you give. A database store lists `'revalues'` in
+  `found.supports`, and an older ducat refuses the new field.
 - `@ducatjs/money/ledger/utxo`, a new entry: `output`, `outputsOf`, `spend`, `select`,
   `selectExact` and `provenance`.
 - `@ducatjs/money/ledger/utxo`: lots. `buy` makes a lot, an output that carries its cost; `sell`

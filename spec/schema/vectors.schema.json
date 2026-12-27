@@ -1218,6 +1218,7 @@
         "ledger.selectExact",
         "ledger.buy",
         "ledger.sell",
+        "ledger.revalue",
         "ledger.oldestFirst",
         "ledger.newestFirst",
         "ledger.averageCost",
@@ -3995,6 +3996,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.buy"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.revalue"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.revalue"
                 }
               }
             }
@@ -8957,7 +8979,10 @@
               "additionalProperties": false,
               "properties": {
                 "account": {},
-                "currency": {}
+                "currency": {},
+                "at": {
+                  "type": "object"
+                }
               }
             }
           },
@@ -9348,6 +9373,50 @@
                 "properties": {
                   "transaction": {
                     "$ref": "#/$defs/ledgerTransaction"
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": {
+                  "error": {
+                    "enum": ["type", "range"]
+                  }
+                }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.revalue": {
+        "type": "object",
+        "required": ["description", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["transaction"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "oneOf": [
+                      {
+                        "type": "null"
+                      },
+                      {
+                        "$ref": "#/$defs/ledgerTransaction"
+                      }
+                    ]
                   }
                 }
               },
@@ -10008,6 +10077,7 @@
               "output": {},
               "spends": {},
               "book": {},
+              "revalues": {},
               "amount": {
                 "type": "object",
                 "required": ["amount", "currency"],

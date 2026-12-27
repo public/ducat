@@ -52,13 +52,14 @@ spec/
 | `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
 | `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
 | `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |   937 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
-| `ledger`     | `commit.json`           |   265 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `journal.json`          |  1022 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
+| `ledger`     | `commit.json`           |   288 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
 | `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
 | `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
 | `ledger`     | `select.json`           |   313 | Python `fractions` | choosing outputs to spend: the two strategies and the search for an exact set                   |
 | `ledger`     | `book.json`             |   225 | Python `fractions` | the average cost of part of what an account carries, in every rounding mode and for both signs  |
 | `ledger`     | `lots.json`             |   266 | Python `fractions` | buying and selling a lot, and lots in the order of acquisition: the transaction, or the refusal |
+| `ledger`     | `revalue.json`          |   213 | Python `fractions` | revaluing what foreign balances are carried at: the transaction, nothing, or the refusal        |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
@@ -893,6 +894,8 @@ A row of `ledger.checkCommit` is one call of [`checkCommit`](../docs/explanation
 A residual is `{ "on", "account", "amount": { "amount": "numerator/denominator", "currency" } }`, and so is an entry of `expect.carried` and `found.carried`. A row of `ledger.settle` is one call of [`settle`](../docs/explanation/ledger-design.md#rounding-residuals-bead-6): `carried` (an exact amount of that form), `on`, `account`, the other `fields`, and the `result`: `{ "transaction", "expect" }`, `null` when there is nothing to post, or `{ "error": kind }`.
 
 A row of `ledger.buy` or `ledger.sell` is one call of [`buy` or `sell`](../docs/explanation/ledger-design.md#lots-bead-9): its `fields` (`amount`, `cost` and `proceeds` as Money's JSON, `lots` as outputs) and the `result`: the `transaction` in its JSON form, `sell`'s with `cost` and `gain`, or `{ "error": kind }`. A row of `ledger.oldestFirst` or `ledger.newestFirst` has `outputs`, and the ids in the order returned or the error.
+
+A row of `ledger.revalue` is one call of [`revalue`](../docs/explanation/ledger-design.md#revaluation-bead-12): its `fields` (each balance's `quantity` and `book` as Money's JSON, each rate as `toJSON()` writes it) and the `result`: the `transaction` in its JSON form, `null` when nothing differs, or `{ "error": kind }`. In `ledger.journal` a query of `carryingQueries` may have `at`, the bounds of `carrying`.
 
 A row of `ledger.select` or `ledger.selectExact` is one call of [`select` or `selectExact`](../docs/explanation/ledger-design.md#utxo-beads-4-and-9): the `unspent` outputs (each with Money's JSON as its `amount`), the `target`, the `strategy` or the optional `limit`, and the `result`: the ids of `inputs` with `change`, or with `finished`; `null` where the outputs don't reach the target; or `{ "error": kind }`. In `ledger.journal` a row may also ask, after each post, what is unspent (`unspentQueries`, answered in `steps`), and at the end where outputs came from (`provenanceQueries`, `provenance`).
 

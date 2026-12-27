@@ -64,6 +64,9 @@
       "ledger/utxo": [
         "./dist/entries/utxo.d.ts"
       ],
+      "ledger/revalue": [
+        "./dist/entries/revalue.d.ts"
+      ],
       "levies": [
         "./dist/entries/levies.d.ts"
       ],
@@ -270,6 +273,10 @@
     "./ledger/utxo": {
       "types": "./dist/entries/utxo.d.ts",
       "default": "./dist/entries/utxo.js"
+    },
+    "./ledger/revalue": {
+      "types": "./dist/entries/revalue.d.ts",
+      "default": "./dist/entries/revalue.js"
     },
     "./levies": {
       "types": "./dist/entries/levies.d.ts",

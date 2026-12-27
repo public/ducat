@@ -205,6 +205,102 @@ averageCost(held, money('14', 'USD')); // → 12.35 EUR
 
 The legs that `exchange` and `settle` build have no book: [add it before you post](../reference/ledger.md#legs-that-settle-and-exchange-build), or `carrying` of those accounts is `undefined`. Nothing guards an average cost against a purchase stored in between: [averageCost](../reference/ledger.md#averagecost) says what that does.
 
+## Revalue foreign balances at the end of a month
+
+A balance in dollars is carried at what it cost. [`revalue`](../reference/ledger-revalue.md) builds the transaction that takes it to its value at the rate you give: a leg in euros on the account, which `revalues` its USD and moves none, and the other side on an account for the gain or loss. You name the accounts: the assets and liabilities you count as money. ducat computes this and makes no claim that it satisfies an accounting standard. The figures are illustrations.
+
+100 USD are bought for 92 EUR, revalued at 0.95 on 31 March and sold in April for 95 EUR. Below once with the revaluation reversed on 1 April, and once with it left in place:
+
+```ts
+import { money } from '@ducatjs/money';
+import { exchangeRate } from '@ducatjs/money/convert';
+import { averageCost, credit, debit, journal, reversal, transaction } from '@ducatjs/money/ledger';
+import { revalue } from '@ducatjs/money/ledger/revalue';
+
+const eur = (n: string) => money(n, 'EUR');
+const usd = (n: string) => money(n, 'USD');
+const on = (effective: string) => ({ effective, recorded: `${effective}T18:00:00.000Z` });
+const bank = 'assets:bank:usd';
+const trading = 'equity:trading:EUR-USD';
+
+function month(reverse: boolean) {
+  const books = journal({ book: 'EUR' });
+  books.post(
+    transaction(
+      [
+        debit(bank, usd('100'), eur('92')),
+        credit(trading, usd('100'), eur('92')),
+        debit(trading, eur('92')),
+        credit('assets:bank:eur', eur('92')),
+      ],
+      { id: 'buy', ...on('2026-03-02') },
+    ),
+  );
+
+  // the end of March: the accounts to revalue, each with what it is carried at that day
+  const day = '2026-03-31';
+  const accounts = [bank];
+  const entry = revalue({
+    balances: accounts.map((account) => ({
+      account,
+      ...books.carrying(account, 'USD', { effective: day })!,
+    })),
+    rates: [exchangeRate('USD', 'EUR', '0.95')],
+    gain: 'income:fx',
+    key: 'fx:2026-03:1',
+    id: 'fx-march',
+    ...on(day),
+  })!;
+  books.post(entry);
+  if (reverse) {
+    books.post(reversal(entry, { id: 'fx-march-back', ...on('2026-04-01') }));
+  }
+
+  // April: the dollars are sold, and leave at what they are carried at
+  const cost = averageCost(books.carrying(bank, 'USD')!, usd('100'));
+  const proceeds = eur('95');
+  books.post(
+    transaction(
+      [
+        credit(bank, usd('100'), cost),
+        debit(trading, usd('100'), cost),
+        debit('assets:bank:eur', proceeds),
+        credit(trading, proceeds),
+      ],
+      { id: 'sell', ...on('2026-04-10') },
+    ),
+  );
+  // what the sale realised, from the trading account to income
+  const realised = proceeds.subtract(cost);
+  if (!realised.isZero()) {
+    books.post(
+      transaction([debit(trading, realised), credit('income:fx', realised)], {
+        id: 'gain',
+        ...on('2026-04-10'),
+      }),
+    );
+  }
+  return {
+    revaluation: String(entry.legs[0]!.amount),
+    cost: String(cost),
+    realised: String(realised),
+    total: String(books.balance('income:fx').get('EUR')),
+    trading: String(books.balance(trading).get('EUR')),
+    bank: String(books.balance(bank).get('EUR')),
+  };
+}
+
+month(true); // → { revaluation: '3.00 EUR', cost: '92.00 EUR', realised: '3.00 EUR', total: '3.00 EUR', trading: '0.00 EUR', bank: '0.00 EUR' }
+month(false); // → { revaluation: '3.00 EUR', cost: '95.00 EUR', realised: '0.00 EUR', total: '3.00 EUR', trading: '3.00 EUR', bank: '3.00 EUR' }
+```
+
+Both ways end with a gain of 3.00 EUR. Reversed, it is unrealised in March, taken back on 1 April and realised by the sale. Left in place, it stays where March put it and the sale realises nothing; the next revaluation posts only the change since.
+
+- **Book what a sale realised as its proceeds less its cost**, as above. Left in place, the trading account still holds a credit of 3.00 EUR (equity is credit-normal, so `balance` says 3.00), and the bank account a debit of 3.00 EUR with no dollars: they cancel. Closing the trading account by its balance in euros, the short way of the [section above](#what-a-foreign-balance-cost), would count the gain a second time. That way holds only while no revaluation stands unreversed at the time of the sale.
+- **Don't value a revalued account from its balance**: it holds the dollars and the difference in euros. [What it is worth](../reference/ledger-revalue.md#what-a-revalued-account-holds).
+- **Post a reversal right after its revaluation**, dated the next period's first day. Until it is stored, `carrying` without a date includes the unrealised part, and `averageCost` gives some of it to a sale.
+- **Run it once a period.** A second `revalue` of the same day gives `undefined`; after a late posting, only what is left, to post under `fx:2026-03:2` and to reverse as well. Two processes that compute at once meet on the key.
+
 ## Authorise now, capture later
 
 A hold reserves money that hasn't moved: a card authorisation, a deposit for a booking, an order not yet shipped. It is a transaction marked `pending`, which is stored and not posted: it lowers what is [`available`](../reference/ledger.md#holds) and leaves every balance as it was. Later you capture it, all or part (a hold of [outputs](#vouchers-and-wallets) only whole), or void it. The names and figures here are illustrations.

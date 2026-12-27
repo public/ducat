@@ -38,8 +38,12 @@ import {
  * journal wants it in the normal sign of its account.
  */
 export function output(line: Leg, metadata?: Readonly<Record<string, string>>): Leg {
-  const given = fields(line, 'a leg', ['account', 'amount', 'book', 'output', 'spends']);
+  const known = ['account', 'amount', 'book', 'revalues', 'output', 'spends'];
+  const given = fields(line, 'a leg', known);
   const { account, amount, book } = given;
+  if (given['revalues'] !== undefined) {
+    throw new RangeError("A leg with revalues can't be an output");
+  }
   if (given['output'] !== undefined || given['spends'] !== undefined) {
     throw new RangeError('The leg is an output or a spend already');
   }
@@ -379,7 +383,7 @@ export function buy(about: BuyFields): Transaction {
     throw new RangeError(`from and trading can't be ${account}`);
   }
   const effective = day(head.effective, 'effective');
-  const kept = lotMetadata === undefined ? undefined : metadataCopy(lotMetadata);
+  const kept = lotMetadata === undefined ? undefined : metadataCopy(lotMetadata, 'lotMetadata');
   const acquired = day(kept?.['acquired'] ?? effective, 'acquired');
   const legs = [
     marked(leg(account, quantity, paid), { metadata: { ...kept, acquired } }, undefined),

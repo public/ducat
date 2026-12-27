@@ -95,7 +95,7 @@ WHITE_SPACE = (
 AMOUNT = re.compile(r"-?[0-9]+(?:\.[0-9]+)?", re.ASCII)
 # an exact amount's one written form is in lowest terms; a reader takes any of this shape
 EXACT = re.compile(r"-?(?:0|[1-9][0-9]*)/(?:0|[1-9][0-9]*)", re.ASCII)
-FEATURES = {"residuals", "rates", "pending", "floors", "outputs", "book"}
+FEATURES = {"residuals", "rates", "pending", "floors", "outputs", "book", "revalues"}
 # the kinds of `follows` that resolve a hold
 RESOLVES = ("captures", "voids", "expires")
 # what ratio() reads: a decimal, or one over another
@@ -312,7 +312,7 @@ def read_metadata(data) -> tuple:
 
 def read_mark(leg: dict):
     """What a leg makes or spends: ("output", None, metadata), ("spends", id, metadata) or None."""
-    if set(leg) - {"account", "amount", "book", "output", "spends"}:
+    if set(leg) - {"account", "amount", "book", "revalues", "output", "spends"}:
         raise Refused("type")
     if "output" in leg and "spends" in leg:
         raise Refused("range")
@@ -339,6 +339,17 @@ def read_book(data, currency: str, value: Fraction) -> tuple:
     if figure * value < 0 or into == currency:
         raise Refused("range")
     return into, figure, max(EXPONENT[into], len(data["amount"].partition(".")[2]))
+
+
+def read_revalues(leg: dict, currency: str, mark) -> str | None:
+    """The currency a leg revalues: a known one, not its amount's, with nothing else beside it."""
+    if "revalues" not in leg:
+        return None
+    code = leg["revalues"]
+    check_currency(code)
+    if code == currency or "book" in leg or mark is not None:
+        raise Refused("range")
+    return code
 
 
 def decimals(text: str) -> int:
@@ -380,7 +391,7 @@ def read_transaction(data: dict) -> dict:
             raise Refused("range")
     elif not data["legs"] and (kind == "captures" or not notes):
         raise Refused("range")
-    legs, marks, sums, spent, books = [], [], {}, set(), []
+    legs, marks, sums, spent, books, revalued = [], [], {}, set(), [], []
     for leg in data["legs"]:
         account, text, currency = leg["account"], leg["amount"]["amount"], leg["amount"]["currency"]
         assert AMOUNT.fullmatch(text), text
@@ -393,13 +404,18 @@ def read_transaction(data: dict) -> dict:
         books.append(read_book(leg["book"], currency, value) if "book" in leg else None)
         mark = read_mark(leg)
         marks.append(mark)
+        revalued.append(read_revalues(leg, currency, mark))
         if mark is not None and mark[0] == "spends":
             if mark[1] in spent:
                 raise Refused("range")
             spent.add(mark[1])
     if any(sums.values()):
         raise Refused("range")
+    if pending is not None and any(revalued):
+        raise Refused("range")
     currencies = {book[0] for book in books if book is not None}
+    # a leg that revalues is in the books' currency, which it names
+    currencies |= {leg[1] for leg, code in zip(legs, revalued) if code is not None}
     if len(currencies) > 1:
         raise Refused("range")
     reporting = currencies.pop() if currencies else None
@@ -426,6 +442,7 @@ def read_transaction(data: dict) -> dict:
             tuple((account, currency, value) for account, currency, value, _ in legs),
             tuple(marks),
             values,
+            tuple(revalued),
             tuple(notes),
             # as text: the published digits are part of the record
             tuple(json.dumps(rate) for rate in rates),
@@ -433,6 +450,7 @@ def read_transaction(data: dict) -> dict:
         "legs": legs,
         "marks": marks,
         "books": books,
+        "revalued": revalued,
         "book": reporting,
         "notes": notes,
         "rates": rates,
@@ -543,7 +561,9 @@ def floor_changes(chart: dict, given: dict) -> dict:
     if given["follows"] is not None:
         return {}
     changes = {}
-    for account, currency, value, _ in given["legs"]:
+    for (account, currency, value, _), code in zip(given["legs"], given["revalued"]):
+        if code is not None:
+            continue
         if property_of(chart, account, "floor") is None or type_of(chart, account) is None:
             continue
         sign = sign_of(chart, account)
@@ -704,6 +724,8 @@ def check_supports(given: dict, found: dict, expected: list, chart: dict) -> Non
     )
     if "book" not in supports and (books or "book" in found):
         raise Refused("range")
+    if "revalues" not in supports and any(any(entry["revalued"]) for entry in noted):
+        raise Refused("range")
     marked = any(mark is not None for entry in noted for mark in entry["marks"])
     if "outputs" not in supports and (marked or any(entry.get("outputs") for entry in chart.values())):
         raise Refused("range")
@@ -733,6 +755,7 @@ def check_follows(given: dict, found: dict) -> None:
             or given["notes"] != [(o, a, c, -v) for o, a, c, v in target["notes"]]
             or given["marks"] != swapped
             or negated(given, 1) != negated(target, -1)
+            or given["revalued"] != target["revalued"]
         ):
             raise Refused("follows")
         return
@@ -740,6 +763,8 @@ def check_follows(given: dict, found: dict) -> None:
         raise Refused("follows")
     expires = target["pending"][0]
     if kind == "captures":
+        if any(given["revalued"]):
+            raise Refused("follows")
         if any(mark is not None for mark in target["marks"]):
             exact = lambda entry: [
                 (a, c, v, mark, book)
@@ -799,6 +824,9 @@ def decide(
         if bool(property_of(types, account, "outputs")) != (mark is not None):
             raise Refused("account")
         if mark is not None and mark[0] == "output" and lowers(sign_of(types, account), value):
+            raise Refused("account")
+    for (account, _, _, _), code in zip(given["legs"], given["revalued"]):
+        if code is not None and type_of(types, account) not in ("asset", "liability"):
             raise Refused("account")
     for on, account, _, _ in given["notes"]:
         if property_of(types, on, "outputs") or property_of(types, account, "outputs"):
@@ -903,9 +931,10 @@ class Journal:
             raise Refused("range")
         return exact_text(self.sums.get((on, account, currency), Fraction(0)))
 
-    def carrying(self, account, currency):
-        """The sums of the posted legs of one account in one currency and of their books, or None
-        if one of them has no book."""
+    def carrying(self, account, currency, at=None):
+        """The sums of the posted legs of one account in one currency and of their books, plus what
+        the legs that revalue the currency add to the books; None if a leg in it has no book. With
+        `at`, of what the bounds include."""
         if self.book is None:
             raise Refused("range")
         if not isinstance(account, str) or not isinstance(currency, str):
@@ -916,11 +945,14 @@ class Journal:
             raise Refused("range")
         quantity, carried, known = Fraction(0), Fraction(0), True
         scale, fine = EXPONENT[currency], EXPONENT[self.book]
-        for entry in self.stored:
+        for entry in self.within(at or {}):
             if entry["pending"] is not None:
                 continue
-            for (name, code, value, places), book in zip(entry["legs"], entry["books"]):
-                if (name, code) != (account, currency):
+            for (name, code, value, places), book, of in zip(entry["legs"], entry["books"], entry["revalued"]):
+                if (name, of) == (account, currency):
+                    carried, fine = carried + value, max(fine, places)
+                    continue
+                if of is not None or (name, code) != (account, currency):
                     continue
                 quantity, scale = quantity + value, max(scale, places)
                 if book is None:
@@ -1026,7 +1058,7 @@ class Journal:
     def standing(self, account: str, currency: str) -> Fraction:
         """What is available in one account, by its exact name, in its normal sign."""
         sign = sign_of(self.chart, account)
-        total = sum((v for a, c, v, _ in self.legs({}) if (a, c) == (account, currency)), Fraction(0))
+        total = sum((v for a, c, v, _ in self.legs({}, False) if (a, c) == (account, currency)), Fraction(0))
         for hold in self.open_holds({}):
             for a, c, v, _ in hold["legs"]:
                 if (a, c) == (account, currency) and lowers(sign, v):
@@ -1047,11 +1079,13 @@ class Journal:
             and ("recorded" not in at or transaction["recorded"] <= at["recorded"])
         ]
 
-    def legs(self, at: dict):
-        """The posted legs: a hold's are not among them."""
+    def legs(self, at: dict, revaluing=True):
+        """The posted legs: a hold's are not among them. Without `revaluing`, those that move money."""
         for transaction in self.within(at):
             if transaction["pending"] is None:
-                yield from transaction["legs"]
+                for one, code in zip(transaction["legs"], transaction["revalued"]):
+                    if revaluing or code is None:
+                        yield one
 
     def open_holds(self, at: dict) -> list:
         included = self.within(at)
@@ -1068,7 +1102,7 @@ class Journal:
         return [entry["id"] for entry in self.open_holds(at)]
 
     def available(self, account: str) -> list:
-        return self.balance(account, {}, self.lowering(account))
+        return self.balance(account, {}, self.lowering(account), False)
 
     def lowering(self, account: str) -> list:
         """The legs of open holds that lower the account asked for, itself or under it."""
@@ -1082,13 +1116,13 @@ class Journal:
             if (leg[0] == account or leg[0].startswith(account + ":")) and lowers(sign, leg[2])
         ]
 
-    def balance(self, account: str, at: dict, more=()) -> list:
+    def balance(self, account: str, at: dict, more=(), revaluing=True) -> list:
         if not valid_account(account):
             raise Refused("range")
         kind = self.type_of(account)
         if kind is None:
             raise Refused("range")
-        legs = [*self.legs(at), *more]
+        legs = [*self.legs(at, revaluing), *more]
         sums = {}
         for name, currency, value, scale in legs:
             if name == account or name.startswith(account + ":"):
@@ -1198,7 +1232,10 @@ def row(
         out["provenanceQueries"] = list(provenance)
         out["provenance"] = [attempt(journal.provenance, name) for name in provenance]
     if carrying is not None:
-        out["carryingQueries"] = [{"account": a, "currency": c} for a, c in carrying]
+        out["carryingQueries"] = [
+            {"account": query[0], "currency": query[1], **({"at": query[2]} if len(query) > 2 else {})}
+            for query in carrying
+        ]
         out["carrying"] = [attempt(journal.carrying, *query) for query in carrying]
     if carried is not None:
         out["carriedQueries"] = [
@@ -1572,6 +1609,8 @@ def undo(identifier, of: dict, **more):
             back["spends"] = {"id": f"{of['id']}:{index}", **item["output"]}
         if "spends" in item:
             back["output"] = {k: v for k, v in item["spends"].items() if k != "id"}
+        if "revalues" in item:
+            back["revalues"] = item["revalues"]
         legs.append(back)
     more.setdefault("effective", of["effective"])
     more.setdefault("follows", {"kind": "reverses", "id": of["id"]})
@@ -3781,6 +3820,54 @@ def held_commit_rows(commit, held) -> list:
     return rows
 
 
+def revaluing_commit_rows(commit, held) -> list:
+    buy = bought("buy", key="kb")
+    gain = revaluing("r", key="kr")
+    back = undo("u", gain, key="ku")
+    plain = move("p", "assets:bank", "income:sales", key="kp")
+    holding = hold("h", pair("assets:bank", "assets:card", "3.00"), key="kh")
+    capture = resolve("c", "captures", holding, holding["legs"], key="kc")
+    second = tx("c", [holding["legs"][0], holding["legs"][1] | {"revalues": "USD"}],
+                follows={"kind": "captures", "id": "h"}, key="kc")
+    both = ["book", "revalues"]
+
+    def able(features=both, book="EUR", **found):
+        more = {} if book is None else {"book": book}
+        return held(supports=list(features), **more, **found)
+
+    rows = [
+        commit("a revaluation, to a store that keeps them", gain, able()),
+        commit("a revaluation, to a store that keeps books alone", gain, able(["book"])),
+        commit("a revaluation, to a store that keeps revalues and no books", gain, able(["revalues"], None)),
+        commit("a revaluation, to a store that lists nothing", gain, held()),
+        commit("a revaluation, to a store whose books are in no currency", gain, able(book=None)),
+        commit("a revaluation, to a store with other books", gain, able(book="JPY")),
+        commit("no revaluation, to a store that keeps them", plain, able()),
+        commit("a found byKey that revalues, not listed", move("p", "assets:bank", "income:sales", key="kr"), able(["book"], byKey=gain)),
+        commit("a found byId that revalues, not listed", move("r", "assets:bank", "income:sales"), able(["book"], byId=gain | {"key": "r"})),
+        commit("a found target that revalues, not listed", undo("x", move("r", "assets:bank", "income:sales")), able(["book"], target=gain)),
+        commit("a found targetFollowedBy that revalues, not listed", undo("x", move("r", "assets:bank", "income:sales")), able(["book"], target=move("r", "assets:bank", "income:sales"), targetFollowedBy=undo("y", gain))),
+        commit("a revaluation sent again", gain, able(byKey=gain, byId=gain)),
+        commit("sent again with another currency revalued", revaluing("r", "JPY", key="kr"), able(byKey=gain, byId=gain)),
+        commit("sent again as a plain move", move("r", USD_BANK, "income:fx", "3.00", key="kr"), able(byKey=gain, byId=gain)),
+        commit("a revaluation reversed", back, able(target=gain)),
+        commit("a reversal without its revalues", tx("u", [{k: v for k, v in item.items() if k != "revalues"} for item in back["legs"]], follows=back["follows"], key="ku"), able(target=gain)),
+        commit("revaluing an income account", revaluing("r", account="income:other", key="kr"), able()),
+        commit("account comes before book, for a revaluation", revaluing("r", account="income:other", key="kr"), able(book="JPY")),
+        commit("a capture without revalues", capture, able([*both, "pending"], target=holding)),
+        commit("a capture whose second leg revalues", second, able([*both, "pending"], target=holding)),
+        commit("a hold with a leg that revalues", hold("h", gain["legs"], key="kh"), able([*both, "pending"])),
+    ]
+    floors = {"assets": floored(("0.00", "EUR"))}
+    loss = tx("r", [leg("income:fx", "3.00"), leg(USD_BANK, "-3.00") | {"revalues": "USD"}], key="kr")
+    standing = [{"account": USD_BANK, "amount": {"amount": "0.00", "currency": "EUR"}}]
+    rows += [
+        commit("a loss on an account with a floor asks for nothing available", loss, able([*both, "floors"]), floors),
+        commit("available for the pair of a revaluing leg is ignored", loss, able([*both, "floors"], available=standing), floors),
+    ]
+    return rows
+
+
 def outputs_commit_rows(commit, held) -> list:
     sale = issue("i", ("50.00", "20.00"), key="ki")
     use = redeem("u", [("i:1", "50.00"), ("i:2", "20.00")], change="10.00", key="ku")
@@ -4221,7 +4308,7 @@ def book_commit_rows(commit, held) -> list:
         ("a stored book in the amount's currency", spend, stands("10.00", "USD"), listed),
     ):
         rows.append(commit(name, data, held(supports=list(features), outputs=loaded, **({"book": "EUR"} if "book" in features else {})), wallet))
-    return rows
+    return rows + revaluing_commit_rows(commit, held)
 
 
 def average_row(description, quantity, book, part, *rounding, currency="USD", reporting="EUR", sold_in=None) -> dict:
@@ -4297,6 +4384,450 @@ def build_book() -> str:
         "The average cost of a part of what an account carries at a book value.",
         provenance(),
         [{"op": "ledger.averageCost", "description": "One case per row.", "rows": average_rows()}],
+    )
+
+
+# Revaluation (ducat-523.12), from "Revaluation" in the design.
+
+CARRIED = [(USD_BANK, "USD"), (TRADING, "USD")]
+DAY = "2026-03-31"
+
+
+def revaluing(identifier, currency="USD", amount="3.00", account=USD_BANK, against="income:fx", **more):
+    """A leg that revalues and the other side."""
+    more.setdefault("effective", DAY)
+    return tx(identifier, [
+        leg(account, amount) | {"revalues": currency},
+        leg(against, negate_text(amount)),
+    ], **more)
+
+
+def revaluing_rows() -> list:
+    rows = []
+
+    def add(description, posts, **extra):
+        extra.setdefault("carrying", CARRIED)
+        rows.append(book_row(description, posts, **extra))
+
+    buy = bought("buy")
+    gain = revaluing("gain")
+    back = undo("back", gain, effective="2026-04-01")
+
+    def sale(cost, identifier="sell"):
+        return sold(identifier, "100.00", cost, "95.00", effective="2026-04-10")
+
+    realised = move("realised", TRADING, "income:fx", "3.00", effective="2026-04-10")
+    add("the cycle, the revaluation reversed: it leaves at cost and the sale realises the gain",
+        [buy, gain, back, sale("92.00"), realised])
+    add("the cycle, the revaluation left in place: it leaves at the value",
+        [buy, gain, sale("95.00")])
+    add("a loss", [buy, revaluing("loss", amount="-4.00")])
+    add("a liability", [
+        tx("borrow", [
+            at_cost("liabilities:loan:usd", "-100.00", "-92.00"), at_cost(TRADING, "100.00", "92.00"),
+            leg(TRADING, "-92.00"), leg("assets:bank:eur", "92.00"),
+        ]),
+        revaluing("loss", account="liabilities:loan:usd", amount="-3.00"),
+    ], carrying=[("liabilities:loan:usd", "USD"), (TRADING, "USD")])
+    add("an account that never held the currency", [revaluing("gain")], carrying=[(USD_BANK, "USD"), (USD_BANK, "JPY")])
+    add("two currencies revalued, each its own account's book", [
+        buy, gain, revaluing("yen", "JPY", "-1.25"),
+    ], carrying=[*CARRIED, (USD_BANK, "JPY")])
+    add("a revaluation in books of no decimals", [
+        revaluing_in("a", "JPY", "300", "USD"),
+    ], book="JPY")
+    add("a finer revaluation gives the book its scale", [buy, revaluing("gain", amount="3.0010")])
+    add("an unbooked leg stays unknown with a revaluation", [
+        move("plain", USD_BANK, "income:sales", "5.00", "USD"), gain,
+    ])
+    add("a revaluation on another account of the same name's start", [buy, revaluing("gain", account="assets:bank:usd:fees")],
+        carrying=[*CARRIED, ("assets:bank:usd:fees", "USD"), ("assets:bank", "USD")])
+
+    # the books' currency is that of the leg's amount, wherever the leg stands
+    good = [at_cost("assets:a", "100.00", "92.00"), at_cost("assets:b", "-100.00", "-92.00")]
+    second = [leg("income:fx", "-3.00"), leg(USD_BANK, "3.00") | {"revalues": "USD"}]
+    add("the second leg revalues", [tx("p", second)])
+    add("the second leg revalues beside booked legs", [tx("p", [*good, *second])])
+    add("the second leg revalues and another leg has no book", [
+        tx("p", [*second, leg("assets:c", "5.00", "JPY"), leg("assets:d", "-5.00", "JPY")]),
+    ])
+    add("books in another currency than the revaluing leg", [
+        tx("p", [
+            at_cost("assets:a", "100.00", "92", reporting="JPY"), at_cost("assets:b", "-100.00", "-92", reporting="JPY"),
+            *second,
+        ]),
+    ], book="JPY")
+    add("revaluing legs in two currencies", [
+        tx("p", [
+            *second, leg("income:fx", "-3", "JPY"), leg(USD_BANK, "3", "JPY") | {"revalues": "USD"},
+        ]),
+    ])
+    for name, value in (
+        ("a number", 1), ("null", None), ("unknown", "XYZ"), ("empty", ""), ("its own amount's currency", "EUR"),
+    ):
+        add(f"revalues is {name}", [tx("p", [second[0], second[1] | {"revalues": value}])])
+    add("revalues beside a book", [
+        tx("p", [
+            leg("income:fx", "-3.00") | {"book": {"amount": "-3", "currency": "JPY"}},
+            leg(USD_BANK, "3.00") | {"revalues": "USD", "book": {"amount": "3", "currency": "JPY"}},
+        ]),
+    ], book="JPY")
+    wallet = {"liabilities:wallet": {"outputs": True}}
+    add("revalues beside an output", [
+        tx("p", [
+            leg("income:fx", "3.00"),
+            leg("liabilities:wallet", "-3.00") | {"output": {}, "revalues": "USD"},
+        ]),
+    ], chart=wallet)
+    add("revalues beside a spend", [
+        tx("i", [leg("liabilities:wallet", "-3.00") | {"output": {}}, leg("assets:bank:eur", "3.00")]),
+        tx("p", [
+            leg("income:fx", "-3.00"),
+            leg("liabilities:wallet", "3.00") | {"spends": {"id": "i:0"}, "revalues": "USD"},
+        ]),
+    ], chart=wallet)
+    add("an account of outputs takes no leg that revalues", [
+        revaluing("p", account="liabilities:wallet"),
+    ], chart=wallet)
+    add("a hold with a leg that revalues", [hold("h", second)])
+
+    # the journal's rules
+    for name, account in (("income", "income:other"), ("expenses", "expenses:fx"), ("equity", "equity:trading"), ("no type", "asset:x")):
+        add(f"the second leg revalues an account of {name}", [
+            tx("p", [leg("assets:a", "-3.00"), leg(account, "3.00") | {"revalues": "USD"}]),
+        ])
+    add("a chart names the types", [revaluing("p", account="stock:usd", against="assets:x")], chart={"stock": {"type": "asset"}})
+    add("account comes before book", [revaluing("p", account="income:other")], book="JPY")
+    add("a journal in other books refuses a revaluation", [gain], book="JPY")
+    add("a journal with no books' currency refuses a revaluation", [gain], book=None, carrying=None)
+
+    holding = hold("h", pair("assets:card", "assets:bank", "5.00"))
+    add("a capture whose second leg revalues", [
+        holding, tx("c", [holding["legs"][0], holding["legs"][1] | {"revalues": "USD"}],
+                    follows={"kind": "captures", "id": "h"}),
+    ])
+
+    # reversals
+    add("a reversal keeps revalues", [gain, back])
+    bare = undo("u", gain)
+    del bare["legs"][0]["revalues"]
+    add("a reversal without revalues is none", [gain, bare])
+    other = undo("u", gain)
+    other["legs"][0]["revalues"] = "JPY"
+    add("a reversal that revalues another currency is none", [gain, other])
+    added = undo("u", move("m", USD_BANK, "income:fx", "3.00"))
+    added["legs"][0]["revalues"] = "USD"
+    add("a reversal that adds revalues is none", [move("m", USD_BANK, "income:fx", "3.00"), added])
+
+    # idempotency
+    keyed = revaluing("gain", key="fx:2026-03:1")
+    add("sent again", [keyed, revaluing("other", key="fx:2026-03:1")])
+    add("sent again with another currency revalued", [keyed, revaluing("gain", "JPY", key="fx:2026-03:1")])
+    add("sent again without revalues", [keyed, move("gain", USD_BANK, "income:fx", "3.00", effective=DAY, key="fx:2026-03:1")])
+
+    # available and floors leave these legs out, balances don't
+    floors = {"assets": floored(("0.00", "EUR"))}
+    add("a loss is not refused by a floor and a gain gives nothing to spend", [
+        revaluing("loss", amount="-4.00"),
+        revaluing("gain", amount="10.00"),
+        move("pay", "income:fx", USD_BANK, "1.00", effective=DAY),
+    ], chart=floors, available=["assets", USD_BANK, "income"], holds=[{}])
+
+    # carrying within bounds
+    later = revaluing("gain", recorded="2026-04-01T09:00:00.000Z")
+    unbooked = move("plain", USD_BANK, "income:sales", "5.00", "USD", effective="2026-04-05", recorded="2026-04-05T09:00:00.000Z")
+    ats = [
+        {}, {"effective": "2026-02-28"}, {"effective": "2026-03-01"}, {"effective": "2026-03-30"},
+        {"effective": DAY}, {"effective": "2026-04-05"}, {"recorded": "2026-03-01T08:59:59.999Z"},
+        {"recorded": "2026-03-01T09:00:00.000Z"}, {"recorded": "2026-04-01T09:00:00.000Z"},
+        {"effective": DAY, "recorded": "2026-03-01T09:00:00.000Z"},
+        {"effective": "2026-03-01", "recorded": "2026-04-05T09:00:00.000Z"},
+    ]
+    add("carrying within bounds, a revaluation and a later leg without a book", [buy, later, unbooked],
+        carrying=[(USD_BANK, "USD"), *[(USD_BANK, "USD", at) for at in ats]])
+    holding = hold("h", bought("x")["legs"])
+    add("within bounds, a hold is left out and its capture counts from its own date", [
+        holding,
+        resolve("c", "captures", holding, bought("x", "50.00", "47.00")["legs"], effective="2026-03-05"),
+    ], carrying=[(USD_BANK, "USD", {"effective": "2026-03-01"}), (USD_BANK, "USD", {"effective": "2026-03-05"})])
+    add("bounds that carrying refuses", [buy], carrying=[
+        (USD_BANK, "USD", {"effective": "2026-02-30"}), (USD_BANK, "USD", {"effective": "today"}),
+        (USD_BANK, "USD", {"recorded": "2026-03-01"}), (USD_BANK, "USD", {"day": DAY}),
+        (USD_BANK, "EUR", {}), ("assets:", "USD", {"effective": DAY}),
+    ])
+    return rows
+
+
+def revaluing_in(identifier, currency, amount, revalued):
+    return tx(identifier, [
+        leg(USD_BANK, amount, currency) | {"revalues": revalued},
+        leg("income:fx", "-" + amount, currency),
+    ])
+
+
+def revaluation(data: dict) -> dict:
+    """`revalue`, from its fields: the balances and rates as JSON, the result's transaction or None."""
+    fields = dict(data)
+    taken = ("balances", "rates", "gain", "rounding")
+    balances, rates, gain = (fields.pop(name, None) for name in taken[:3])
+    given_mode = "rounding" in fields
+    mode = fields.pop("rounding", "halfExpand")
+    if set(fields) - {"id", "effective", "recorded", "key", "description", "metadata"}:
+        raise Refused("type")
+    gain = account_name(gain)
+    if given_mode and not isinstance(mode, str):
+        raise Refused("type")
+    if not isinstance(balances, list) or not isinstance(rates, list):
+        raise Refused("type")
+    books, held, seen = None, [], set()
+    for item in balances:
+        if not isinstance(item, dict) or set(item) - {"account", "quantity", "book"}:
+            raise Refused("type")
+        account = account_name(item.get("account"))
+        if "quantity" not in item or "book" not in item:
+            raise Refused("type")
+        currency, quantity, _ = read_amount(item["quantity"])
+        reporting, book, scale = read_amount(item["book"])
+        books = books or reporting
+        if reporting != books or currency == books or account == gain or (account, currency) in seen:
+            raise Refused("range")
+        seen.add((account, currency))
+        held.append((account, currency, quantity, book, scale))
+    if books is None:
+        raise Refused("range")
+    pairs = {}
+    for item in rates:
+        rate = read_rate(item)
+        pair = (rate["from"], rate["to"])
+        if pair[0] == pair[1] or pair in pairs:
+            raise Refused("range")
+        pairs[pair] = rate
+    used, legs = {}, []
+    for account, currency, quantity, book, scale in held:
+        value = Fraction(0)
+        if quantity:
+            rate = pairs.get((currency, books))
+            if rate is None:
+                raise Refused("range")
+            used[currency] = rate
+            exact = quantity * read_ratio(rate["rate"]) * 10 ** EXPONENT[books]
+            if exact.denominator != 1 and mode not in MODES:
+                raise Refused("range")
+            value = Fraction(round_units(exact, mode), 10 ** EXPONENT[books])
+        difference = value - book
+        if difference:
+            places = max(EXPONENT[books], scale)
+            legs.append(posting(account, difference, books, places) | {"revalues": currency})
+            legs.append(posting(gain, -difference, books, places))
+    if "id" not in fields or "effective" not in fields:
+        raise Refused("type")
+    check_date(fields["effective"])
+    if not legs:
+        # the other fields are checked although nothing differs
+        read_transaction({"version": 1, **fields, "legs": [leg("assets:a", "1.00"), leg("assets:b", "-1.00")]})
+        return {"transaction": None}
+    made = {"version": 1}
+    made.update({name: value for name, value in fields.items() if (name, value) not in (("description", ""), ("metadata", {}))})
+    made["legs"] = legs
+    # an empty list of rates is none
+    if used:
+        made["rates"] = list(used.values())
+    read_transaction(made)
+    return {"transaction": made}
+
+
+USD_EUR = {"from": "USD", "to": "EUR", "rate": "0.95"}
+JPY_EUR = {"from": "JPY", "to": "EUR", "rate": "0.0062"}
+
+
+def held_at(account=USD_BANK, quantity="100.00", book="92.00", currency="USD", reporting="EUR") -> dict:
+    return {
+        "account": account,
+        "quantity": {"amount": quantity, "currency": currency},
+        "book": {"amount": book, "currency": reporting},
+    }
+
+
+def revalue_fields(balances=None, rates=None, **more) -> dict:
+    return {
+        "balances": [held_at()] if balances is None else balances,
+        "rates": [USD_EUR] if rates is None else rates,
+        "gain": "income:fx", "id": "fx-march", "effective": DAY, **more,
+    }
+
+
+def revalue_rows() -> list:
+    second = "assets:wallet:usd"
+    yen = held_at("assets:bank:jpy", "10000", "60.00", "JPY")
+    cases = [
+        ("a gain", revalue_fields()),
+        ("a loss", revalue_fields(rates=[USD_EUR | {"rate": "0.9"}])),
+        ("nothing differs", revalue_fields(rates=[USD_EUR | {"rate": "0.92"}])),
+        ("nothing differs once rounded", revalue_fields(rates=[USD_EUR | {"rate": "0.92004"}])),
+        ("a liability", revalue_fields([held_at("liabilities:loan:usd", "-100.00", "-92.00")])),
+        ("a book of the other sign is set right", revalue_fields([held_at(book="-1.00")])),
+        ("zero units: what is left of the book is taken off, with no rate", revalue_fields([held_at(quantity="0.00", book="0.35")], [])),
+        ("zero units carried at zero", revalue_fields([held_at(quantity="0.00", book="0.00")], [])),
+        ("zero units and an unneeded rate, which is not kept", revalue_fields([held_at(quantity="0.00", book="0.35")])),
+        ("two currencies, in the order of the balances", revalue_fields([yen, held_at()], [USD_EUR, JPY_EUR])),
+        ("one account in two currencies", revalue_fields([held_at(), held_at(quantity="10000", book="60.00", currency="JPY")], [JPY_EUR, USD_EUR])),
+        ("two balances at one rate, kept once", revalue_fields([held_at(), held_at(second, "10.00", "9.00")])),
+        ("the second of two differs", revalue_fields([held_at(second, "10.00", "9.50"), held_at()])),
+        ("the rate of a balance that does not differ is kept", revalue_fields([held_at(), yen | {"book": {"amount": "62.00", "currency": "EUR"}}], [JPY_EUR, USD_EUR])),
+        ("unneeded rates are ignored", revalue_fields(rates=[{"from": "EUR", "to": "USD", "rate": "1.05"}, JPY_EUR, USD_EUR])),
+        ("each value is rounded on its own", revalue_fields([held_at(quantity="0.01", book="0.00"), held_at(second, "0.01", "0.00")], [USD_EUR | {"rate": "0.5"}])),
+        ("a tie, halfExpand by default", revalue_fields(rates=[USD_EUR | {"rate": "0.92005"}])),
+        ("a tie, halfEven", revalue_fields(rates=[USD_EUR | {"rate": "0.92005"}], rounding="halfEven")),
+        ("a tie on a negative value, floor", revalue_fields([held_at("liabilities:loan:usd", "-100.00", "-92.00")], [USD_EUR | {"rate": "0.92005"}], rounding="floor")),
+        ("books of no decimals", revalue_fields([held_at(quantity="100.01", book="14000", reporting="JPY")], [{"from": "USD", "to": "JPY", "rate": "150.5"}])),
+        ("a finer book: the difference is exact", revalue_fields([held_at(book="92.0001")])),
+        ("a finer book that is its value", revalue_fields([held_at(book="95.0000")])),
+        ("a finer quantity", revalue_fields([held_at(quantity="100.000001")])),
+        ("a composite rate is kept whole", revalue_fields(rates=[{"from": "USD", "to": "EUR", "rate": "0.8", "quote": {"rate": "1.25", "inverted": True}, "asOf": "2025-01-01", "source": "x"}])),
+        ("the other fields are a transaction's", revalue_fields(key="fx:2026-03:1", recorded="2026-04-01T09:00:00.000Z", description="March", metadata={"by": "ann"})),
+        ("an empty description and metadata are none", revalue_fields(description="", metadata={})),
+        ("an unknown mode with nothing to round", revalue_fields(rounding="nearest")),
+        ("an unknown mode with something to round", revalue_fields(rates=[USD_EUR | {"rate": "0.92005"}], rounding="nearest")),
+        ("rounding is null", revalue_fields(rounding=None)),
+        ("rounding is a number", revalue_fields(rounding=2)),
+        ("no balances", revalue_fields([])),
+        ("balances that are no list", revalue_fields({})),
+        ("rates that are no list", revalue_fields(rates=USD_EUR)),
+        ("no rates field", without(revalue_fields(), "rates")),
+        ("an unknown field", revalue_fields(pending={})),
+        ("a follows", revalue_fields(follows={"kind": "reverses", "id": "x"})),
+        ("no id", without(revalue_fields(), "id")),
+        ("no effective", without(revalue_fields(), "effective")),
+        ("no gain", without(revalue_fields(), "gain")),
+        ("a gain that is no name", revalue_fields(gain="income:")),
+        ("an effective that is no day, when nothing differs", revalue_fields(rates=[USD_EUR | {"rate": "0.92"}], effective="2026-02-30")),
+        ("an empty key, when nothing differs", revalue_fields(rates=[USD_EUR | {"rate": "0.92"}], key="")),
+        ("an empty id", revalue_fields(id="")),
+    ]
+    # one fault each, in the second balance
+    ok = held_at(second, "10.00", "9.00")
+    for name, item in (
+        ("without quantity", without(ok, "quantity")),
+        ("without book", without(ok, "book")),
+        ("without both, as an unknown carrying spreads", {"account": second}),
+        ("without account", without(ok, "account")),
+        ("with another field", ok | {"currency": "USD"}),
+        ("with an account that is no name", ok | {"account": "assets:"}),
+        ("with a quantity that is no object", ok | {"quantity": "10.00"}),
+        ("with a quantity of an unknown currency", ok | {"quantity": {"amount": "10.00", "currency": "XYZ"}}),
+        ("with a book that is no object", ok | {"book": "9.00"}),
+        ("with a quantity in the books' currency", held_at(second, "10.00", "9.00", "EUR")),
+        ("with books of another currency", held_at(second, "10.00", "900", reporting="JPY")),
+        ("on the gain account", held_at("income:fx", "10.00", "9.00")),
+        ("the same account and currency again", held_at()),
+    ):
+        cases.append((f"the second balance {name}", revalue_fields([held_at(), item])))
+    for name, rate in (
+        ("a second rate for the same pair", USD_EUR),
+        ("a second rate for the same pair, unneeded", None),
+        ("a rate from a currency to itself", {"from": "EUR", "to": "EUR", "rate": "1"}),
+        ("a rate of zero", {"from": "JPY", "to": "EUR", "rate": "0"}),
+    ):
+        rates = [USD_EUR, JPY_EUR, JPY_EUR] if rate is None else [USD_EUR, rate]
+        cases.append((name, revalue_fields(rates=rates)))
+    cases += [
+        ("the second balance has no rate", revalue_fields([held_at(), yen])),
+        ("the only rate is the other way round", revalue_fields(rates=[{"from": "EUR", "to": "USD", "rate": "1.05"}])),
+        ("the only rate is to another currency", revalue_fields(rates=[{"from": "USD", "to": "JPY", "rate": "150"}])),
+    ]
+    return [builder_row(description, revaluation, fields) for description, fields in cases]
+
+
+def random_revalue_rows(rng: random.Random, count: int) -> list:
+    rows = []
+    cents = lambda units: money_text(Fraction(units, 100), 2)
+    for number in range(count):
+        balances = []
+        for at in range(rng.randrange(1, 5)):
+            currency = rng.choice(("USD", "JPY", "KWD"))
+            places = EXPONENT[currency]
+            units = rng.choice((0, rng.randrange(-10**6, 10**6)))
+            balances.append(held_at(
+                f"assets:a{at}", money_text(Fraction(units, 10**places), places),
+                cents(rng.randrange(-10**5, 10**5)), currency,
+            ))
+        rates = [
+            {"from": currency, "to": "EUR", "rate": rng.choice(("0.95", "0.005", "2.5", "1/3", "0.92005", "1"))}
+            for currency in ("USD", "JPY", "KWD")
+        ]
+        rng.shuffle(rates)
+        fields = revalue_fields(balances, rates)
+        if rng.random() < 0.7:
+            fields["rounding"] = rng.choice(MODES)
+        rows.append(builder_row(f"random {number}", revaluation, fields))
+    return rows
+
+
+def random_revalued_row(rng: random.Random, number: int) -> dict:
+    """Purchases, sales at the average cost, revaluations from what is carried, and reversals."""
+    journal = Journal(None, "EUR")
+    posts = []
+    cents = lambda units: money_text(Fraction(units, 100), 2)
+    day = 1
+    for step in range(rng.randrange(6, 18)):
+        name = f"t{step}"
+        day += rng.randrange(0, 3)
+        on = f"2026-03-{day:02d}"
+        choice = rng.choice(("buy", "buy", "sell", "revalue", "revalue", "reverse", "late"))
+        account = rng.choice((USD_BANK, "liabilities:loan:usd"))
+        held = journal.carrying(account, "USD")
+        quantity = Fraction(held["quantity"]["amount"])
+        plainly = {key: {k: of[k] for k in ("amount", "currency")} for key, of in held.items()}
+        sign = 1 if account == USD_BANK else -1
+        if choice == "sell" and quantity * sign > 0 and Fraction(held["book"]["amount"]) * sign >= 0:
+            whole = int(quantity * sign * 100)
+            part = cents(sign * (whole if rng.random() < 0.3 else rng.randrange(1, whole + 1)))
+            # average_cost takes a quantity held: a debt is turned round and back
+            of = {key: each | {"amount": each["amount"] if sign > 0 else negate_text(each["amount"])} for key, each in plainly.items()}
+            sold_part = part if sign > 0 else negate_text(part)
+            cost = average_cost(of, {"amount": sold_part, "currency": "USD"}, rng.choice(MODES))["amount"]
+            cost = cost if sign > 0 else negate_text(cost)
+            price = cents(sign * rng.randrange(1, 10000))
+            data = tx(name, [
+                at_cost(account, negate_text(part), negate_text(cost)), at_cost(TRADING, part, cost),
+                leg(TRADING, negate_text(price)), leg("assets:bank:eur", price),
+            ], effective=on)
+        elif choice == "revalue":
+            fields = revalue_fields(
+                [{"account": account, **plainly}], [USD_EUR | {"rate": rng.choice(("0.9", "0.95", "0.92005"))}],
+                id=name, effective=on, recorded="2026-03-01T09:00:00.000Z",
+            )
+            data = revaluation(fields)["transaction"]
+            if data is None:
+                continue
+        elif choice == "reverse" and posts:
+            data = undo(name, rng.choice(posts), effective=on)
+        else:
+            units = sign * rng.randrange(1, 10000)
+            cost = cents(sign * rng.randrange(0, 10000))
+            data = tx(name, [
+                at_cost(account, cents(units), cost), at_cost(TRADING, cents(-units), negate_text(cost)),
+                leg(TRADING, cost), leg("assets:bank:eur", negate_text(cost)),
+            ], effective=f"2026-03-{rng.randrange(1, day + 1):02d}" if choice == "late" else on)
+        if attempt(journal.post, data) == ("stored", name):
+            posts.append(data)
+    accounts = (USD_BANK, "liabilities:loan:usd", TRADING)
+    ats = [{"effective": f"2026-03-{rng.randrange(1, day + 1):02d}"} for _ in range(3)]
+    return book_row(f"random {number}", posts, carrying=[
+        (account, "USD", *at) for account in accounts for at in ((), *((one,) for one in ats))
+    ])
+
+
+def build_revalue() -> str:
+    return file_text(
+        "ledger",
+        "revalue",
+        "Revaluation: what foreign balances are carried at, taken to their value.",
+        provenance(),
+        [
+            {"op": "ledger.revalue", "description": "One case per row.", "rows": revalue_rows()},
+            {"op": "ledger.revalue", "description": "Random balances.", "rows": random_revalue_rows(random.Random(SEED + 600), 150)},
+        ],
     )
 
 
@@ -4715,10 +5246,16 @@ def build() -> str:
     tables += [
         {"op": "ledger.journal", "description": "Book values and carrying.", "rows": book_rows()},
         {"op": "ledger.journal", "description": "Outputs that carry books.", "rows": book_output_rows()},
+        {"op": "ledger.journal", "description": "Legs that revalue, and carrying within bounds.", "rows": revaluing_rows()},
         {
             "op": "ledger.journal",
             "description": "Random sequences of purchases, sales at the average cost, holds and reversals.",
             "rows": [random_book_row(random.Random(SEED + 400 + number), number) for number in range(60)],
+        },
+        {
+            "op": "ledger.journal",
+            "description": "Random sequences of purchases, sales, revaluations and reversals.",
+            "rows": [random_revalued_row(random.Random(SEED + 500 + number), number) for number in range(40)],
         },
     ]
     return file_text(
@@ -4740,6 +5277,7 @@ if __name__ == "__main__":
             vector_path("ledger", "select"): build_select(),
             vector_path("ledger", "book"): build_book(),
             vector_path("ledger", "lots"): build_lots(),
+            vector_path("ledger", "revalue"): build_revalue(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

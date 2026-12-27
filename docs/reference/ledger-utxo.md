@@ -62,7 +62,7 @@ The index is what follows the last `:`, so a transaction id may hold colons. Ids
 
 `output(leg: Leg, metadata?: Record<string, string>): Leg`
 
-Marks a leg made by [`debit` or `credit`](ledger.md#debit-and-credit) as one that makes an output, so no sign is chosen by hand. `metadata` follows the rules of a transaction's; none and `{}` are the same. The leg's [`book`](ledger.md#book-values) is kept. A leg that already is an output or a spend is a `RangeError`. The journal refuses an output against the normal side of its account.
+Marks a leg made by [`debit` or `credit`](ledger.md#debit-and-credit) as one that makes an output, so no sign is chosen by hand. `metadata` follows the rules of a transaction's; none and `{}` are the same. The leg's [`book`](ledger.md#book-values) is kept. A leg that already is an output or a spend, or one that [revalues](ledger.md#legs-that-revalue), is a `RangeError`. The journal refuses an output against the normal side of its account.
 
 ### outputsOf
 
@@ -201,7 +201,7 @@ Lots are taken in the order given until `amount` is reached; the others are left
 
 `cost` is the sum of the books sold and `gain` is `proceeds - cost`, negative for a loss. The legs, in order: a spend of each lot taken; the rest, if any; on `trading`, `+amount` with book `+cost`; on `trading`, `-cost`; on `gain`, `-gain`; on `to`, `+proceeds`. A leg of zero is left out. The rest has the most decimals of `amount` and the lots taken, `cost` of their books.
 
-A `RangeError`: no lots; an `amount` of zero or less or more than the lots hold; one id twice; lots of different accounts; a lot without a book, books of different currencies, or an amount below zero (**a position owed can't be sold this way yet**); `proceeds` below zero; `to`, `trading` or `gain` equal to the lots' account. A `CurrencyMismatchError`: a lot or an `amount` in another currency than the first lot's, or `proceeds` in another than the books'. All lots are checked, also those after the last one needed, and every account, also one whose leg is left out.
+A `RangeError`: no lots; an `amount` of zero or less or more than the lots hold; one id twice; lots of different accounts; a lot without a book, books of different currencies, or an amount below zero (**a position owed can't be sold this way yet**); `proceeds` below zero; `to`, `trading` or `gain` equal to the lots' account. A `CurrencyMismatchError`: a lot or an `amount` in another currency than the first lot's, or `proceeds` in another than the books'. All lots are checked, also those after the last one needed, and every account, also one whose leg is left out. A `TypeError`: `lots` that is no array, a lot that has a field `Output` lacks, a value of a wrong type, or an unknown field.
 
 `sell` and the two ordering functions check every lot they are given, so they take time in proportion to the lots **given**, not taken (some microseconds each).
 
@@ -212,7 +212,7 @@ A `RangeError`: no lots; an `amount` of zero or less or more than the lots hold;
 `oldestFirst(outputs: readonly Output[]): readonly Output[]`
 `newestFirst(outputs: readonly Output[]): readonly Output[]`
 
-A new array of the outputs by the metadata `acquired`, or `effective` where there is none, the earliest or the latest first. **Both keep ties in the order given**, so `newestFirst` is not `oldestFirst` backwards. They take any outputs, with or without books. An `acquired` that is no real date `'YYYY-MM-DD'` is a `RangeError`.
+A new array of the outputs by the metadata `acquired`, or `effective` where there is none, the earliest or the latest first. **Both keep ties in the order given**, so `newestFirst` is not `oldestFirst` backwards. They take any outputs, with or without books. An `acquired` that is no real date `'YYYY-MM-DD'` is a `RangeError`; a list that is no array, or an output of a wrong type or with a field `Output` lacks, a `TypeError`.
 
 ## Types
 

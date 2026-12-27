@@ -2,7 +2,7 @@
 
 Transactions that balance in every currency, a journal that stores them and reports balances, idempotency keys, reversals, holds with their captures, voids and expiries, floors on what is available, notes of what rounding left out with their settlement, exchange between currencies, book values with average cost, and the check a database makes before it writes. **Installs:** nothing: free functions and plain data. Not part of `/fn` or `/all`, where names such as `transaction` and `debit` would say too little.
 
-Related: [keep books](../how-to/keep-books.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet: revaluation and more.
+Related: [keep books](../how-to/keep-books.md), [revaluation](ledger-revalue.md), and [the design](../explanation/ledger-design.md), which also describes what isn't built yet.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -131,7 +131,7 @@ readBack(JSON.stringify(fee)); // → 'version must be a number'
 
 Reads that form, as an object or a string, and applies every rule again. Each amount's scale comes from its string: the currency's exponent, or the decimals written (after any exponent) if more, so `'1.005'` EUR reads back. A leg coarser than the exponent reads back at the exponent, equal in value.
 
-A leg's [`book`](#book-values) is read as its amount is. A residual's amount is read only as an optional minus, digits, `/`, digits, neither with a leading zero: another string, or a denominator of zero, is a `RangeError`. One not in lowest terms reads as its value (`'2/4'` as `'1/2'`).
+A leg's [`book`](#book-values) is read as its amount is. [`revalues`](#legs-that-revalue) follows a leg's amount, only where there is one, in version 1 still; a release without revaluation refuses such a file for the unknown field. A residual's amount is read only as an optional minus, digits, `/`, digits, neither with a leading zero: another string, or a denominator of zero, is a `RangeError`. One not in lowest terms reads as its value (`'2/4'` as `'1/2'`).
 
 It throws `TypeError` for a value that is no object, a wrong shape or type, or an unknown field; `RangeError` for another `version` or a bad value; `SyntaxError` for a string that isn't JSON; and what [`money()`](money.md) throws for an amount that isn't a number. The version is looked at before any other field. A custom currency must be [defined](currencies.md) first.
 
@@ -519,7 +519,7 @@ books.balance('assets:bank:usd').get('USD'); // → 54.00 USD
 
 ### The rules of books
 
-A transaction where any leg has a `book` is one with books, in the currency of those, and then:
+A transaction where any leg has a `book`, or [revalues](#legs-that-revalue) a currency, is one with books, in the currency of those books or of that leg's amount, and then:
 
 - every leg in another currency has a `book`, **of the sign of its amount or zero** (a small part of a lot rounds to 0.00);
 - a leg in the books' currency has none: its amount is its own book;
@@ -532,17 +532,29 @@ Each breach is a `RangeError`; the last is an `UnbalancedTransactionError` whose
 
 `transaction()` doesn't know which currency your books are in. A journal does: one without `book` refuses a transaction with books, and one with it refuses books in another currency, both with `LedgerConflictError` of reason `book`, in a [replay](#replay) too.
 
-Balances, the trial balance, `available`, floors and `carried` leave books out. A [reversal](#reversal) negates them. A [retry](#post) compares them by value, as amounts. A [capture](#holds) has books of its own, which aren't compared with its hold's, except where its legs must be exactly the hold's ([outputs](#outputs)).
+Balances, the trial balance, `available`, floors and `carried` read a leg's amount, never its `book`. A [reversal](#reversal) negates them. A [retry](#post) compares them by value, as amounts. A [capture](#holds) has books of its own, which aren't compared with its hold's, except where its legs must be exactly the hold's ([outputs](#outputs)).
+
+### Legs that revalue
+
+A leg in the books' currency may say `revalues: 'USD'`: it changes what the account's USD is carried at, not the USD. [`revalue`](ledger-revalue.md) builds them; a leg of your own is one more field: `{ account: 'assets:bank:usd', amount: money('3', 'EUR'), revalues: 'USD' }`.
+
+- `revalues` is a known currency code other than that of the leg's amount. A non-string is a `TypeError`; an unknown code, the amount's own, a leg that has `book`, `output` or `spends` too, or one in a [hold](#holds), is a `RangeError`.
+- The transaction is one with books, in the currency of the leg's amount, wherever the leg stands: [the rules of books](#the-rules-of-books) hold for all its legs.
+- A journal wants its `book` to be the currency of the amount (else `book`) and the account to be an asset or a liability (else `account`). An [account of outputs](#outputs) takes no such leg. The account need never have held the currency.
+- A capture can't have one, whatever its hold has: `follows`.
+- [`reversal`](#reversal) keeps `revalues` and negates the amount, and a [retry](#post) compares it.
+- `balance` and `trialBalance` count the leg as its amount, so the account's balance **in the books' currency** holds the differences. **Don't value the account from that balance**, which counts them twice: [what it is worth](ledger-revalue.md#what-a-revalued-account-holds).
+- `available` and floors leave the leg out: it moves no money, so a loss is never refused and a gain gives nothing to spend.
 
 ### carrying
 
-`journal().carrying(account: string, currency: string): { quantity: Money; book: Money } | undefined`
+`journal().carrying(account: string, currency: string, at?: { effective?, recorded? }): { quantity: Money; book: Money } | undefined`
 
-The sums over the posted legs in `currency` of **exactly that account**, not those under it, open [holds](#holds) left out: `quantity` of their amounts, `book` of their books. Each has the largest scale summed, and at least its currency's decimals. Both are zero when there is no leg.
+The sums over the posted legs in `currency` of **exactly that account**, not those under it, open [holds](#holds) left out: `quantity` of their amounts, `book` of their books, plus the amounts of the legs that [revalue](#legs-that-revalue) `currency`. With `at`, of the legs that the bounds include, read as [`balance`](#reading-the-books) reads them. Each has the largest scale summed, and at least its currency's decimals. Both are zero when there is no leg.
 
-**It is `undefined` when one of those legs has no `book`**: the cost isn't known then, and a sum of the others would look like one. It stays `undefined` after that transaction is reversed.
+**It is `undefined` when one of those legs in `currency` has no `book`**: the cost isn't known then, and a sum of the others would look like one. It stays `undefined` after that transaction is reversed. With `at`, a leg that the bounds leave out doesn't count.
 
-It is a `RangeError` in a journal without `book`, for the books' currency itself, and for an account or currency that [`carried`](#reading-the-books) would refuse; a non-string is a `TypeError`. It takes no time in proportion to the history.
+It is a `RangeError` in a journal without `book`, for the books' currency itself, and for an account or currency that [`carried`](#reading-the-books) would refuse; a non-string is a `TypeError`. Without `at`, or with neither bound, it takes no time in proportion to the history; with a bound it reads the history.
 
 ### Legs that `settle` and `exchange` build
 
@@ -668,8 +680,8 @@ tooMuch(); // → 'assets:bank would have -50.01 EUR available, below its floor 
    - A stored one has this key and other content: `LedgerConflictError`, `key`.
    - A stored one has this key and the same content: that stored transaction is returned with `duplicate: true`, and nothing is written, whatever `id` and `recorded` say now; use the one returned.
 2. `recorded` is missing: `RangeError`. It is before the last stored one: `LedgerConflictError`, `recorded`. An equal one is accepted. So once something recorded after a time T is stored, the books as recorded at T never change; up to then, another transaction recorded at T can still join them. `effective` has no such order: backdating is ordinary. Writers whose clocks differ each stamp the later of their own time and the last stored one, and try again if refused.
-3. An account of a leg, of a residual (`on` or `account`) or of an expectation has no type, or a leg or residual breaks the rules of the [accounts of outputs](#outputs): `LedgerConflictError`, `account`.
-4. The transaction has [book values](#book-values) and the journal none, or another currency's: `LedgerConflictError`, `book`.
+3. An account of a leg, of a residual (`on` or `account`) or of an expectation has no type, or a leg or residual breaks the rules of the [accounts of outputs](#outputs), or a leg that [revalues](#legs-that-revalue) is on an account that is no asset or liability: `LedgerConflictError`, `account`.
+4. The transaction has [book values](#book-values), or a leg that revalues, and the journal no `book`, or another currency: `LedgerConflictError`, `book`.
 5. With `follows`: the transaction it names (by id, not key) is stored, nothing follows it yet and `effective` is not before its own; a reversal's legs and residuals are its exact reversal in order, their books and what they make and spend too, and what resolves a hold keeps the [rules above](#holds). Otherwise `LedgerConflictError`, `follows`. A transaction built by hand with `follows` passes the same checks. The scale of an amount doesn't matter here: `1 EUR` reverses `1.00 EUR`.
 6. A leg spends what it [can't](#outputs): `LedgerConflictError`, `output`.
 7. What is carried differs from an amount of `expect`: `LedgerConflictError`, `carried`.
@@ -804,22 +816,22 @@ ducat ships the type and the check, not a store, and promises no durability, con
 
 What `journal().post` decides, for a store that has looked up what bears on `t`: `'write'` it; or `'duplicate'`, in which case `found.byKey` is what to return and nothing is written; or it throws what `post` throws, in the same order. It applies every rule of `transaction()` to `t` and to each transaction in `found`, and reads `expect` as `post` does. Without a `chart`, the five default prefixes type accounts. It looks nothing up and writes nothing.
 
-| `found`            | load                                                                                                      |
-| ------------------ | --------------------------------------------------------------------------------------------------------- |
-| `byKey`            | the stored transaction with `t`'s key, `t.key ?? t.id`                                                    |
-| `byId`             | the one with `t.id`                                                                                       |
-| `target`           | with `t.follows`: the one whose id is `t.follows.id`                                                      |
-| `targetFollowedBy` | with `t.follows`: the one whose `follows.id` is `t.follows.id`                                            |
-| `lastRecorded`     | the last stored `recorded`, on **every** commit, retries too; absent in an empty ledger                   |
-| `carried`          | with `expect`: what is stored for each pair and currency it names, retries too                            |
-| `supports`         | the features your store handles: `'residuals'`, `'rates'`, `'pending'`, `'floors'`, `'outputs'`, `'book'` |
-| `book`             | the currency of your store's book values, if it keeps books in one; [below](#books-in-a-store)            |
-| `available`        | with floors: what stands in the accounts `t` lowers, [below](#floors-in-a-store)                          |
-| `outputs`          | the outputs `t` spends that are stored, [below](#outputs-in-a-store)                                      |
+| `found`            | load                                                                                                                    |
+| ------------------ | ----------------------------------------------------------------------------------------------------------------------- |
+| `byKey`            | the stored transaction with `t`'s key, `t.key ?? t.id`                                                                  |
+| `byId`             | the one with `t.id`                                                                                                     |
+| `target`           | with `t.follows`: the one whose id is `t.follows.id`                                                                    |
+| `targetFollowedBy` | with `t.follows`: the one whose `follows.id` is `t.follows.id`                                                          |
+| `lastRecorded`     | the last stored `recorded`, on **every** commit, retries too; absent in an empty ledger                                 |
+| `carried`          | with `expect`: what is stored for each pair and currency it names, retries too                                          |
+| `supports`         | the features your store handles: `'residuals'`, `'rates'`, `'pending'`, `'floors'`, `'outputs'`, `'book'`, `'revalues'` |
+| `book`             | the currency of your store's book values, if it keeps books in one; [below](#books-in-a-store)                          |
+| `available`        | with floors: what stands in the accounts `t` lowers, [below](#floors-in-a-store)                                        |
+| `outputs`          | the outputs `t` spends that are stored, [below](#outputs-in-a-store)                                                    |
 
 Leave out, or set to `undefined`, what isn't there. An unknown field is a `TypeError`.
 
-**`supports`** says what the store does, so that one which would drop something is not given it. Without `'residuals'`, a `t` with residuals, an `expect` that names an amount, or a found transaction with residuals is a `RangeError` that names the feature, before any conflict. List it only once the store keeps the notes, loads `carried` and passes `expect` on. Without `'rates'`, a `t` or a found transaction with rates is a `RangeError` that names it; list it once the store keeps them. An exchange that leaves a remainder needs both. Without `'pending'`, a hold, capture, void or expiry, as `t` or in `found`, is refused the same way, a reversal of a capture among them, since `found` holds the capture; list it once the store keeps `pending` and lets one transaction follow a hold. Without `'floors'`, a chart with any `floor` is refused; list it once the store loads `available`. Without `'outputs'`, a `t` or a found transaction with an output or a spend, or a chart with any `outputs: true`, is refused; list it once the store keeps the two leg fields and a table of outputs and loads `outputs`. Without `'book'`, a `t`, a found transaction or a found output with a [book](#book-values) is refused, and so is a `found.book`; list it once the store keeps each leg's `book`, in its outputs too. Another string is a `RangeError`, so that a misspelt one doesn't look like a missing feature; a value that is no array of strings is a `TypeError`.
+**`supports`** says what the store does, so that one which would drop something is not given it. Without `'residuals'`, a `t` with residuals, an `expect` that names an amount, or a found transaction with residuals is a `RangeError` that names the feature, before any conflict. List it only once the store keeps the notes, loads `carried` and passes `expect` on. Without `'rates'`, a `t` or a found transaction with rates is a `RangeError` that names it; list it once the store keeps them. An exchange that leaves a remainder needs both. Without `'pending'`, a hold, capture, void or expiry, as `t` or in `found`, is refused the same way, a reversal of a capture among them, since `found` holds the capture; list it once the store keeps `pending` and lets one transaction follow a hold. Without `'floors'`, a chart with any `floor` is refused; list it once the store loads `available`. Without `'outputs'`, a `t` or a found transaction with an output or a spend, or a chart with any `outputs: true`, is refused; list it once the store keeps the two leg fields and a table of outputs and loads `outputs`. Without `'book'`, a `t`, a found transaction or a found output with a [book](#book-values) is refused, and so is a `found.book`; list it once the store keeps each leg's `book`, in its outputs too. Without `'revalues'`, a `t` or a found transaction with a leg that [revalues](#legs-that-revalue) is refused (a store that lacks `'book'` as well is told of that one); list it once the store keeps each leg's `revalues` and leaves those legs out of what is available. Another string is a `RangeError`, so that a misspelt one doesn't look like a missing feature; a value that is no array of strings is a `TypeError`.
 
 #### Books in a store
 
@@ -880,6 +892,7 @@ CREATE TABLE ledger_leg (
   currency text NOT NULL,
   amount   numeric NOT NULL,      -- in major units, positive a debit
   book     numeric,               -- in the books' currency; null for none
+  revalues text,                  -- the currency revalued; null for none
   PRIMARY KEY (seq, line)
 );
 CREATE INDEX ledger_leg_account ON ledger_leg (account, currency);
@@ -903,20 +916,20 @@ CREATE INDEX ledger_output_locked ON ledger_output (locked_by) WHERE locked_by I
 
 1. Take one copy of the argument, `transactionToJSON(t)`, and read it back with `transactionFromJSON`: what is checked is then what is written.
 2. Begin, and lock the row of `ledger_head` (`SELECT … FOR UPDATE`) before reading anything else.
-3. Load the table above and call `checkCommit`, with `supports: ['residuals', 'rates', 'pending', 'floors', 'outputs', 'book']`, the `book` of your books' currency, your chart and the `expect` that `commit` was given. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
+3. Load the table above and call `checkCommit`, with `supports: ['residuals', 'rates', 'pending', 'floors', 'outputs', 'book', 'revalues']`, the `book` of your books' currency, your chart and the `expect` that `commit` was given. The reads must see what was committed while the lock was waited for: in PostgreSQL, `READ COMMITTED` does, and a stricter level fails the commit instead, which you then try again.
 4. For `'write'`, insert the row, its notes and its legs, set `last_recorded` and keep the [outputs](#the-table-of-outputs). For `'duplicate'`, write nothing and return `found.byKey`. Commit.
 
 For `found.available`, run this once for each account and currency among `t`'s legs, after the row is locked. `$3` is `1` for an asset or expense account and `-1` for another, by your chart, and the answer is `$3` times the sum:
 
 ```sql
 SELECT COALESCE(SUM(l.amount), 0) FROM ledger_leg l JOIN ledger t ON t.seq = l.seq
-WHERE l.account = $1 AND l.currency = $2
+WHERE l.account = $1 AND l.currency = $2 AND l.revalues IS NULL
   AND (NOT t.pending
        OR (l.amount * $3 < 0
            AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.follows_id = t.id)));
 ```
 
-Read the figure with `money(text, currency, { scale })`, `scale` being the decimals of the text if they are more than the currency's. A balance of your own reads the same table and **leaves out every hold** (`NOT t.pending`). The open holds, to list them or to find those to expire:
+Read the figure with `money(text, currency, { scale })`, `scale` being the decimals of the text if they are more than the currency's. A balance of your own reads the same table, the legs that revalue among them, and **leaves out every hold** (`NOT t.pending`). The open holds, to list them or to find those to expire:
 
 ```sql
 SELECT body FROM ledger h
@@ -924,13 +937,14 @@ WHERE pending AND NOT EXISTS (SELECT 1 FROM ledger r WHERE r.follows_id = h.id)
 ORDER BY seq;
 ```
 
-For what `carrying` gives, sum the same table. It is a query of your own, not part of a commit: `averageCost` takes its two figures. If `unbooked` isn't zero, the cost isn't known.
+For what `carrying` gives, sum the same table: a leg that revalues counts for the book of the currency it revalues, and for no quantity. For its `at`, keep `effective` and `recorded` in columns of `ledger` too, and bound them. It is a query of your own, not part of a commit: `averageCost` takes its two figures. If `unbooked` isn't zero, the cost isn't known.
 
 ```sql
-SELECT COALESCE(SUM(l.amount), 0) AS quantity, COALESCE(SUM(l.book), 0) AS book,
-       COUNT(*) - COUNT(l.book) AS unbooked
+SELECT COALESCE(SUM(CASE WHEN l.revalues IS NULL THEN l.amount END), 0) AS quantity,
+       COALESCE(SUM(CASE WHEN l.revalues IS NULL THEN l.book ELSE l.amount END), 0) AS book,
+       COUNT(CASE WHEN l.revalues IS NULL AND l.book IS NULL THEN 1 END) AS unbooked
 FROM ledger_leg l JOIN ledger t ON t.seq = l.seq
-WHERE l.account = $1 AND l.currency = $2 AND NOT t.pending;
+WHERE l.account = $1 AND COALESCE(l.revalues, l.currency) = $2 AND NOT t.pending;
 ```
 
 #### The table of outputs
@@ -1258,7 +1272,7 @@ Non-empty segments joined by `:`, case-sensitive (`assets:bank:eur`), with no wh
 
 ## Types
 
-- `Leg`: `account: string`, `amount: Money`, optionally `book: Money` (see [book values](#book-values)), and at most one of `output` (`{ metadata? }`) and `spends` (`{ id, metadata? }`), for [outputs](#outputs). A positive amount is a debit, a negative one a credit. `Output` is on the [page of the entry](ledger-utxo.md).
+- `Leg`: `account: string`, `amount: Money`, optionally `book: Money` (see [book values](#book-values)) or `revalues: string` ([legs that revalue](#legs-that-revalue)), and at most one of `output` (`{ metadata? }`) and `spends` (`{ id, metadata? }`), for [outputs](#outputs). A positive amount is a debit, a negative one a credit. `Output` is on the [page of the entry](ledger-utxo.md).
 - `TransactionFields`: `id` (the caller's), `effective` (`'YYYY-MM-DD'`, the day it counts in the books), and optionally `recorded` (`'YYYY-MM-DDTHH:mm:ss.sssZ'`, when the books learned of it), `key` (the idempotency key), `follows` (`{ kind: 'reverses' | 'captures' | 'voids' | 'expires', id }`), `pending` (`{ expires? }`), `description`, `metadata` (string values), `residuals` and `rates`.
 - `Transaction`: the fields and `legs`.
 - `TransactionJSON`: the fields, `version: 1`, `legs` with their amounts as [`Money`'s JSON](money.md), `residuals` with theirs as `{ amount: 'numerator/denominator', currency }`, and `rates` as [`RateJSON`](convert.md).
