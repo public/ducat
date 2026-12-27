@@ -111,7 +111,7 @@ When `settle` returns a transaction, post it with its `expect`, so that it is st
 
 ## Change currency
 
-[`exchange`](../reference/ledger.md#exchange) passes an amount through a trading account, so that each currency still sums to zero, and notes what rounding left out. You give it the rate; `/ledger` looks none up and never converts otherwise. The rate here is an illustration.
+[`exchange`](../reference/ledger.md#exchange) passes an amount through a trading account, so that each currency still sums to zero, and notes what rounding left out. You give it the rate; `/ledger` looks none up. The rate here is an illustration.
 
 ```ts
 import { money } from '@ducatjs/money';

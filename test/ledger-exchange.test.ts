@@ -12,6 +12,7 @@ import {
   debit,
   exchange,
   journal,
+  LedgerConflictError,
   reversal,
   settle,
   transaction,
@@ -525,6 +526,22 @@ describe('the rates a transaction keeps', () => {
     expect(reads).toBe(2);
   });
 
+  it('are all kept, in order, and each is part of the content', () => {
+    const gbp = exchangeRate('GBP', 'USD', '1.3').toJSON();
+    const both = [EUR_USD.toJSON(), gbp];
+    const t = rated(both);
+    expect(t.rates).toEqual(both);
+    expect(transactionToJSON(t).rates).toEqual(both);
+    expect(transactionFromJSON(JSON.stringify(transactionToJSON(t))).rates).toEqual(both);
+    // another second rate, and another order, are other content under one id
+    const books = journal();
+    books.post(t);
+    for (const rates of [[both[0], { ...gbp, rate: '1.4' }], [gbp, both[0]], [both[0]]]) {
+      expect(thrown(() => books.post(rated(rates)))).toBe(LedgerConflictError);
+    }
+    expect(books.post(rated(both)).duplicate).toBe(true);
+  });
+
   it('are refused as a Rate object, and beside a reversal', () => {
     expect(thrown(() => rated([EUR_USD]))).toBe(TypeError);
     const t = buy('a');
@@ -544,16 +561,10 @@ describe('the rates a transaction keeps', () => {
     expect(() => rated([self])).toThrow(/More than 100 levels/);
   });
 
-  // the exceptions to "what a Rate writes is accepted"
-  it('are refused for years past 9999 and more than 1000 decimals', () => {
+  // one of the exceptions to "what a Rate writes is accepted"
+  it('are refused for years past 9999', () => {
     const late = exchangeRate('EUR', 'USD', '2', { asOf: new Date(Date.UTC(10_000, 0, 1)) });
     expect(() => buy('a', { rate: late })).toThrow(RangeError);
-    const long = Array.from({ length: 101 }).reduce<Rate>(
-      (rate) => rate.andThen(exchangeRate('USD', 'USD', '1.0000000001')),
-      exchangeRate('EUR', 'USD', '1.0000000001'),
-    );
-    expect(long.toString().split('.')[1]!.length).toBeGreaterThan(1000);
-    expect(() => buy('a', { rate: long })).toThrow(RangeError);
   });
 
   const usd = { from: 'EUR', to: 'USD', rate: '2', source: 'a' };

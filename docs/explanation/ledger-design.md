@@ -408,7 +408,7 @@ Decided:
 - **Errors.** `trading` equal to `from`, `to` or `account` (with or without a note, so that the error doesn't depend on the amount), a rate from a currency to itself, an unknown target currency and a zero amount are a `RangeError`. An amount in another currency than `rate.from` is a `CurrencyMismatchError`: nothing is inverted for the caller.
 - **The trading account is the caller's.** `equity:trading:` and the two codes sorted serves both directions; neither the name nor its type is checked.
 
-A bank that states what it paid, and not a rate, is `impliedRate(given, received)`: those legs exactly, and no note. A trading account's balance, valued at one rate, is what has been gained or lost on the conversions through it. It is typed equity, so revaluation leaves it alone. Refused: converting a balance implicitly, which hides where the rate came from. `/ledger` never converts unless `exchange` is called.
+A bank that states what it paid, and not a rate, is `impliedRate(given, received)`: those legs exactly, and no note. A trading account's balance, valued at one rate, is what has been gained or lost on the conversions through it. It is typed equity, so revaluation leaves it alone. Refused: converting a balance implicitly, which hides where the rate came from. `/ledger` converts only when asked: in `exchange`, or by `total` or `exactTotal` on a balance, which is a `MoneyBag`.
 
 ### The rates a transaction keeps
 

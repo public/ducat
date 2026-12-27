@@ -92,7 +92,8 @@ use crate::{
     AnyMoney, Currency, CurrencyCode, Error, Factor, Int, Money, Ratio, Rounding, RoundingInput,
 };
 
-/// The rate's exact decimal when that terminates, else `num/den`.
+/// The rate's exact decimal when that terminates within 1,000 places, the most a decimal is read
+/// with, else `num/den`.
 fn canonical(f: &mut dyn fmt::Write, ratio: &Ratio) -> fmt::Result {
     match ratio.terminating_scale(0) {
         Some(scale) => {
@@ -1013,7 +1014,8 @@ impl AnyRate {
 
 impl fmt::Display for AnyRate {
     /// The exact rate: the digits it was published with when it has a one-for-one quote
-    /// (`136.80`), else its exact decimal when that terminates, or `num/den` (`2000/2233`).
+    /// (`136.80`), else its exact decimal when that terminates within 1,000 places, or `num/den`
+    /// (`2000/2233`).
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match &self.info.quote {
             Some(quote) if quote.is_direct() => f.write_str(&quote.rate),

@@ -144,8 +144,8 @@ Methods:
 - `withMargin(margin: Factor): Rate<From, To>`: this rate × (1 + margin), exactly. `withMargin('-0.02')` gives 2% less `to` per `from`.
 - `round(places: number, rounding?: RoundingMode): Rate<From, To>`: a new rate rounded to `places` decimals, for businesses that quote rounded rates. `rounding` defaults to `'halfEven'`.
 - `toDecimal(places: number, rounding?: RoundingMode): string`: the rate with exactly `places` decimals, for display, with `rounding` (default `'halfEven'`). The rate itself keeps every digit.
-- `toString(): string`: the exact rate, such as `'1.1165'`, or `'2000/2233'` when its decimal expansion doesn't terminate. A rate keeps the digits it was given (`'136.80'`).
-- `toJSON(): RateJSON`: the rate, its metadata and its audit chain. `rateFromJSON` reverses it.
+- `toString(): string`: the exact rate, such as `'1.1165'`, or `'num/den'` in lowest terms (`'2000/2233'`) when its decimal expansion doesn't terminate or has more than 1,000 places, the most [`ratio()`](math.md) reads. A rate keeps the digits it was given (`'136.80'`).
+- `toJSON(): RateJSON`: the rate, its metadata and its audit chain. Each `rate` in it, in `derivedFrom` too, is written as `toString()` writes it, so a long chain of margins or of rates can come out as a fraction. `rateFromJSON` reverses it.
 - `isExpired(now?: string | Date): boolean`: whether `validUntil` has passed at `now` (default: the system clock). A date is valid all day (UTC).
 - `isAvailable(at: string | Date): boolean`: whether the rate had been published by `at`; always true without an `availableAt`. A date `at` means by the end of that UTC day.
 - `convert(money: Money<From>, rounding?: RoundingInput, options?: ConvertOptions): Money<To>`: converts, rounding once (see `convert`). Throws `CurrencyMismatchError` for another currency, and `RateExpiredError` with `strictValidity: true` past `validUntil`.
@@ -263,7 +263,7 @@ A new array of `items` in ascending order of their value in `options.base`, as `
 - `RateInfo`: `{ source?: string; asOf?: string | Date; availableAt?: string | Date; validUntil?: string | Date; type?: RateType; quote?: RateQuote }`. Dates are ISO-8601 dates (`'2026-11-06'`) or instants in the [strict grammar](#times), or a `Date`. `availableAt` hides the rate from lookups before then; a date means from the start of that UTC day.
 - `RateType`: `'mid' | 'bid' | 'ask'` or any other string (`'reference'`). `inverse()` swaps `'bid'` and `'ask'`.
 - `RateQuote`: `{ rate: string; per?: number; inverted?: boolean }`: the number exactly as published (trailing zeros kept), how many units of the published direction's first currency it is for (100 for "NOK per 100 JPY"; omitted for 1), and whether the source quoted `to` → `from`.
-- `RateJSON`: `{ from; to; rate: string; source?; asOf?; availableAt?; validUntil?; type?; quote?; derivedFrom?: RateJSON[] }`. `rate` is the exact decimal string, or `'num/den'`; `quote` is present only when it says more than `rate`.
+- `RateJSON`: `{ from; to; rate: string; source?; asOf?; availableAt?; validUntil?; type?; quote?; derivedFrom?: RateJSON[] }`. `rate` is the exact decimal string, or `'num/den'` when there is none of at most 1,000 places; `quote` is present only when it says more than `rate`.
 - `ConvertOptions`: `{ scale?: number; strictValidity?: boolean }`. `scale` is the result scale (default: the target currency's exponent).
 - `ProviderConvertOptions`: `ConvertOptions` and `{ asOf?: string | Date }`.
 - `DetailedConversion<From, To>`: `{ value: Money<To>; residual: ExactMoney<To>; rate: Rate<From, To> }`.

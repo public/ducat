@@ -7,6 +7,12 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ## [Unreleased]
 
+### Fixed
+
+- A `Rate` whose decimals end after more than 1,000 places (a long chain of margins or of rates) is
+  written by `toString()` and `toJSON()` as `num/den`, which `ratio()`, `rateFromJSON` and `/ledger`
+  read. It was written in full, which they refused. Up to 1,000 places the text is as before.
+
 ### Added
 
 - `@ducatjs/money/ledger`, the start of a ledger: `transaction()` builds a transaction from legs and

@@ -35,7 +35,7 @@ spec/
 | `convert`    | `pydecimal.json`        |   250 | Python `decimal`   | conversion at a rate, every rounding mode                                                       |
 | `convert`    | `rates-fractions.json`  |   600 | Python `fractions` | rate inverses and chains, and converting through a chain with the residual                      |
 | `convert`    | `sources.json`          |   393 | reference data     | the rate-source parsers on spec/fixtures/, quoted rates, dated lookups, Stripe and Adyen rates  |
-| `convert`    | `providers.json`        | 1,434 | Python `fractions` | rate metadata and its JSON, validity at UTC day boundaries, rate providers, multi-currency bags |
+| `convert`    | `providers.json`        | 1,442 | Python `fractions` | rate metadata and its JSON, validity at UTC day boundaries, rate providers, multi-currency bags |
 | `exact`      | `fractions.json`        | 1,000 | Python `fractions` | exact amounts: divide and round with the residual, exact decimals, tax, multiply                |
 | `tax`        | `pydecimal.json`        | 1,000 | Python `decimal`   | percentages, discounts, adding and extracting tax                                               |
 | `finance`    | `fractions.json`        | 2,420 | Python `fractions` | day counts, interest, amortisation, proration, NPV and IRR                                      |
@@ -494,7 +494,8 @@ and `derivedFrom`. Every field is judged exactly, as JSON; `error` names the out
 
 - **Rate text:** a published decimal keeps its digits when its canonical form would drop trailing
   zeros (`1.10`, `136.80`); otherwise a rate prints as its exact decimal (`01.50` is `1.5`), or as
-  `num/den` when that doesn't terminate. A rounded rate prints canonically.
+  `num/den` (lowest terms) when that doesn't terminate or has more than 1,000 places, the most a
+  decimal is read with. A rounded rate prints canonically.
 - **Quotes** are a published positive price for a positive whole number of units, and must
   describe their rate exactly: the rate is `quote ÷ per`, or `per ÷ quote` when `inverted` (`per`
   defaults to 1). A rate with a quote whose number isn't positive, whose `per` isn't a positive

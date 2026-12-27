@@ -92,7 +92,10 @@ export class RateExpiredError extends RangeError {
   }
 }
 
-/** The JSON form of a Rate: the exact decimal string, or "num/den" when it doesn't terminate. */
+/**
+ * The JSON form of a Rate: the exact decimal string, or "num/den" when it doesn't terminate within
+ * 1,000 places.
+ */
 export interface RateJSON {
   from: string;
   to: string;
@@ -454,8 +457,9 @@ export class Rate<From extends string = string, To extends string = string> {
   }
 
   /**
-   * The exact rate: '1.1165', or '2000/2233' when its decimal expansion doesn't terminate. A rate
-   * published one unit for one unit keeps the published digits ('136.80').
+   * The exact rate: '1.1165', or '2000/2233' when its decimal expansion doesn't terminate within
+   * 1,000 places, the most ratio() reads. A rate published one unit for one unit keeps the
+   * published digits ('136.80').
    */
   toString(): string {
     const quote = this.quote;

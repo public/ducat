@@ -325,16 +325,21 @@ export function ratio(value: Factor, den?: Factor): Ratio {
   return cached;
 }
 
-/** num/den -> exact decimal string if the expansion terminates, else null. */
+/**
+ * num/den as the exact decimal string, if it has one that ratio() reads: the expansion terminates
+ * within MAX_DECIMAL_SCALE places. Else null.
+ */
 export function ratioToDecimal(value: Ratio): string | null {
   let remainingDenominator = value.den;
   let twos = 0;
   let fives = 0;
-  while (remainingDenominator % 2n === 0n) {
+  // no more factors than places allowed: a denominator with more is left above 1, and a long one
+  // isn't divided down to the end
+  while (twos < MAX_DECIMAL_SCALE && remainingDenominator % 2n === 0n) {
     remainingDenominator /= 2n;
     twos++;
   }
-  while (remainingDenominator % 5n === 0n) {
+  while (fives < MAX_DECIMAL_SCALE && remainingDenominator % 5n === 0n) {
     remainingDenominator /= 5n;
     fives++;
   }

@@ -39,7 +39,7 @@ A leg with one signed amount: `debit` keeps the positive `amount`, `credit` nega
 The legs and fields, [`residuals`](#residuals) and [`rates`](#rates) among them, as one transaction, or an error:
 
 - `UnbalancedTransactionError` unless the amounts of each currency sum to zero. Legs of different scales are summed exactly.
-- `RangeError`: neither a leg nor a residual, a leg or residual of zero, a residual whose `on` is its `account` or whose currency is unknown, an invalid account name, an empty `id` or `key`, a `follows` of another `kind` than `'reverses'` or with an empty `id`, or a date that isn't in its exact form or isn't a real day and time (`2026-02-30`, `24:00`, a second of 60).
+- `RangeError`: neither a leg nor a residual, a leg or residual of zero, a residual whose `on` is its `account` or whose currency is unknown, an invalid account name, an empty `id` or `key`, a `follows` of another `kind` than `'reverses'` or with an empty `id`, [`rates`](#rates) beside a `follows` of `'reverses'`, or a date that isn't in its exact form or isn't a real day and time (`2026-02-30`, `24:00`, a second of 60).
 - `TypeError`: an unknown field, a leg's amount that isn't Money or a residual's that isn't an [`ExactMoney`](exact.md) (those of a second installed copy of ducat included), or a wrong type, `null` included.
 
 When a value breaks several rules, which error is thrown isn't promised; the sums are checked last.
@@ -574,13 +574,13 @@ What goes wrong without each:
 - **With `'residuals'` listed and `expect` not passed on**, two settlements of one carried amount are both stored, and it is posted twice. `checkCommit` can't tell: it is not given what was expected.
 - **With a `key` column that is null** for a transaction without a key, the constraint lets in both a transaction `x` and another with the key `x`.
 
-The columns must compare exactly, as JavaScript strings do (the accounts and currency of a note too): a case-insensitive collation would call the ids `A` and `a` one. The unique index on `follows_id` must let any number of rows be null. PostgreSQL's `text` refuses the character U+0000, and a lone surrogate doesn't survive UTF-8: refuse ids, keys and account names that hold either before you commit them. It also limits an index entry to about 2,700 bytes, so an id, a key, a followed id, or a note's two accounts and currency together, longer than that fails the insert unless it compresses well enough, and a `numeric` holds at most 131,072 digits before the point, which limits a note's numerator and denominator. ducat accepts all of these: refuse what your columns can't hold before you commit. The one lock puts all commits in line: that is the cost of the date rule.
+The columns must compare exactly, as JavaScript strings do (the accounts and currency of a note too): a case-insensitive collation would call the ids `A` and `a` one. The unique index on `follows_id` must let any number of rows be null. PostgreSQL's `text` refuses the character U+0000, and a lone surrogate doesn't survive UTF-8: refuse ids, keys and account names that hold either before you commit them. With a `jsonb` body, the insert also fails, and nothing is stored, when `description`, `metadata` (a name or a value) or a rate's `from`, `to`, `source` or `type` holds one. It also limits an index entry to about 2,700 bytes, so an id, a key, a followed id, or a note's two accounts and currency together, longer than that fails the insert unless it compresses well enough, and a `numeric` holds at most 131,072 digits before the point, which limits a note's numerator and denominator. ducat accepts all of these: refuse what your columns can't hold before you commit. The one lock puts all commits in line: that is the cost of the date rule.
 
 A store computes its own balances, or loads transactions into `journal({ history })` to report them, **in the order committed** (`ORDER BY seq`, filled under the lock). `recorded` can't give that order: transactions may share it, and a journal refuses a reversal that comes before what it reverses.
 
 ## Exchange
 
-`/ledger` never converts an amount unless you call `exchange`, and a balance in several currencies is not converted behind your back. Currencies don't mix in one sum, so a conversion needs legs that balance each one: they pass through a **trading account**. Every rate on this page is an illustration.
+`/ledger` converts only when you ask: in `exchange`, or when you call `total` or `exactTotal` on a [balance](#reading-the-books), which is a `MoneyBag`. A balance in several currencies is not converted behind your back. Currencies don't mix in one sum, so a conversion needs legs that balance each one: they pass through a **trading account**. Every rate on this page is an illustration.
 
 ### exchange
 
@@ -611,8 +611,8 @@ sale.rates?.map((rate) => rate.rate); // → ['1.083712']
 - `rounding` is what [`convertDetailed`](convert.md) takes, a mode or a [rounding policy](policy.md), default `halfExpand`. There is no `scale` or `strictValidity` (`TypeError`, as any unknown field): the latter reads the clock, which the ledger never does.
 - The rate's `asOf`, `availableAt` and `validUntil` are **not compared** with `effective`: your lookup chose the rate.
 - `from` and `to` may be one account, as a wallet that holds both currencies.
-- **`RangeError`**: `trading` equal to `from`, `to` or `account` (whether or not there is a residual), a rate from a currency to itself, an unknown target currency, a zero amount, an invalid account name. **`CurrencyMismatchError`**: an amount in another currency than `rate.from`; nothing is inverted for you. **`TypeError`**: a `rate` that isn't a Rate, a `RateJSON` included (read it with `rateFromJSON`), or a wrong type.
-- The rate is read once, through its `toJSON()`, and the amount is converted by what that returns, so what is converted is what is kept. The amount isn't compared with anything: an expiry check is yours.
+- **`RangeError`**: `trading` equal to `from`, `to` or `account` (whether or not there is a residual), a rate from a currency to itself, an unknown target currency, a zero amount, an invalid account name. **`CurrencyMismatchError`**: an amount in another currency than `rate.from`; nothing is inverted for you. **`TypeError`**: a `rate` with no `toJSON()` method, a `RateJSON` included (read it with `rateFromJSON`), or a wrong type. Any other object with one is taken for a Rate, and what it returns has to pass the [rules of a rate](#rates).
+- The rate is read once, through its `toJSON()`, and the amount is converted by what that returns, so what is converted is what is kept. Of the amount, only its currency is compared with the rate, and no expiry is checked: that check is yours.
 
 `exchange` doesn't check the name or the type of the trading account. `equity:trading:` and the two codes sorted gives one account for both directions. Type it equity, as the default chart does: its balance in each currency is what passed through, and a revaluation of assets and liabilities leaves it alone.
 
@@ -780,7 +780,7 @@ rateFromJSON(kept!).source; // → 'desk'
 - `quote`: `{ rate, per?, inverted? }` that agrees with `rate`: `rate / per`, or `per / rate` when inverted.
 - `derivedFrom`: a list of rates of this form, at most 100 levels below the rate, so that a list that holds itself ends.
 
-A missing `from`, `to` or `rate`, a wrong type or an unknown field at any depth is a `TypeError`; a bad value a `RangeError`. `rateFromJSON` itself is more lenient: it ignores unknown fields and reads times with an offset. What the `toJSON()` of a well-typed `Rate` writes is accepted, with three exceptions, each a `RangeError`: more than 100 levels of `derivedFrom`, a `Date` outside the years 0 to 9999, and a rate whose decimals end after more than 1,000 places (which `rateFromJSON` doesn't read either).
+A missing `from`, `to` or `rate`, a wrong type or an unknown field at any depth is a `TypeError`; a bad value a `RangeError`. `rateFromJSON` itself is more lenient: it ignores unknown fields and reads times with an offset. Not everything the `toJSON()` of a well-typed `Rate` writes is accepted. Refused, for example: more than 100 levels of `derivedFrom`, an empty `from` or `to`, a `Date` outside the years 0 to 9999 (each a `RangeError`), and a scaled or inverted quote with a property of its own besides `rate`, `per` and `inverted` (a `TypeError`). `rateFromJSON` reads the levels, the empty code and the extra property, and refuses the `Date`.
 
 ## Account names
 
@@ -791,7 +791,7 @@ Non-empty segments joined by `:`, case-sensitive (`assets:bank:eur`), with no wh
 - `Leg`: `account: string` and `amount: Money`. A positive amount is a debit, a negative one a credit.
 - `TransactionFields`: `id` (the caller's), `effective` (`'YYYY-MM-DD'`, the day it counts in the books), and optionally `recorded` (`'YYYY-MM-DDTHH:mm:ss.sssZ'`, when the books learned of it), `key` (the idempotency key), `follows` (`{ kind: 'reverses', id }`), `description`, `metadata` (string values), `residuals` and `rates`.
 - `Transaction`: the fields and `legs`.
-- `TransactionJSON`: the fields, `version: 1`, `legs` with their amounts as [`Money`'s JSON](money.md) `residuals` with theirs as `{ amount: 'numerator/denominator', currency }`, and `rates` as [`RateJSON`](convert.md).
+- `TransactionJSON`: the fields, `version: 1`, `legs` with their amounts as [`Money`'s JSON](money.md), `residuals` with theirs as `{ amount: 'numerator/denominator', currency }`, and `rates` as [`RateJSON`](convert.md).
 - `Residual` and `Carried`: `on`, `account` and an `ExactMoney` `amount`; a `Residual`'s is not zero. `Expectations`: `{ carried?: readonly Carried[] }`.
 - `SettlementFields`: `TransactionFields` without `follows`, `residuals` and `rates`, with `on`, `account` and `carried`.
 - `ExchangeFields`: the same omissions, with `from`, `to`, `trading`, `account`, `amount`, `rate` and `rounding`.

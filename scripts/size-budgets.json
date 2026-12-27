@@ -65,8 +65,8 @@
     "@ducatjs/money/iso/EUR": 0.01
   },
   "aggregateCeilings": {
-    "@ducatjs/money/fn": 61.51,
-    "@ducatjs/money/all": 62.34
+    "@ducatjs/money/fn": 61.6,
+    "@ducatjs/money/all": 62.45
   },
   "snippets": {
     "excel: xnpv alone": {

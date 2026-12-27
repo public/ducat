@@ -53,15 +53,18 @@ EXPONENT = iso_exponents()
 
 
 def read_rate(text: str) -> Fraction:
-    """A decimal ('1.1165') or 'num/den'."""
+    """A decimal ('1.1165') of at most 1,000 places, or 'num/den'."""
     if "/" in text:
         num, den = text.split("/")
         return Fraction(int(num), int(den))
+    if len(text.partition(".")[2]) > 1000:
+        raise RateError("range")
     return Fraction(text)
 
 
 def canonical(value: Fraction) -> str:
-    """The exact decimal when it terminates, else 'num/den'; an integer without a point."""
+    """The exact decimal when it terminates within 1,000 places, the most that is read, else
+    'num/den'; an integer without a point."""
     den = value.denominator
     twos = fives = 0
     while den % 2 == 0:
@@ -70,9 +73,9 @@ def canonical(value: Fraction) -> str:
     while den % 5 == 0:
         den //= 5
         fives += 1
-    if den != 1:
-        return f"{value.numerator}/{value.denominator}"
     places = max(twos, fives)
+    if den != 1 or places > 1000:
+        return f"{value.numerator}/{value.denominator}"
     return scaled(value.numerator * 10**places // value.denominator, places)
 
 
@@ -677,6 +680,17 @@ def json_rows(rng) -> list:
         {"from": "EUR", "to": "USD", "rate": "1.1", "quote": {"rate": "0"}},
         {"from": "EUR", "to": "USD", "rate": "1.1165", "source": "ECB", "asOf": "2026-11-06", "availableAt": "2026-11-06T16:00:00+01:00", "validUntil": "2026-11-07T00:00Z", "type": "reference"},
         {"from": "USD", "to": "EUR", "rate": "2000/2233", "asOf": "2026-11-06", "derivedFrom": [{"from": "EUR", "to": "USD", "rate": "1.1165", "source": "ECB", "asOf": "2026-11-06"}]},
+    ]
+    # both sides of the 1,000 places a decimal may have: a rate beyond them is written as a fraction
+    inputs += [
+        {"from": "EUR", "to": "USD", "rate": f"1/{2**1000}"},
+        {"from": "EUR", "to": "USD", "rate": f"1/{2**1001}"},
+        {"from": "EUR", "to": "USD", "rate": f"3/{5**1001}"},
+        {"from": "EUR", "to": "USD", "rate": f"2/{2 * 10**1000}"},
+        {"from": "EUR", "to": "USD", "rate": f"1/{10**1001}"},
+        {"from": "EUR", "to": "USD", "rate": "1." + "0" * 999 + "1"},
+        {"from": "EUR", "to": "USD", "rate": "1." + "0" * 1000 + "1"},
+        {"from": "EUR", "to": "USD", "rate": "2", "derivedFrom": [{"from": "EUR", "to": "USD", "rate": f"1/{2**1001}"}]},
     ]
     rows = [{"json": item} for item in inputs]
     for row in derive_rows(random.Random(SEED + 1))[:60]:

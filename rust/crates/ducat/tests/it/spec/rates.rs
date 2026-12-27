@@ -219,13 +219,14 @@ fn from_json(row: &Value) -> Fields {
     let result = serde_json::from_value::<AnyRate>(row["json"].clone())
         .map(|rate| vec![("want", rate_json(&rate))])
         .map_err(|error| {
-            // the only failures in the table are a rate that isn't positive or a quote that isn't
-            // the rate, both range errors; anything else is a runner bug
+            // the only failures in the table are a rate that isn't positive, one of more than 1,000
+            // decimals or a quote that isn't the rate, all range errors; anything else is a runner bug
             let text = error.to_string();
             // or a per that isn't an integer, which serde refuses as the wrong type
             assert!(
                 text.contains("positive")
                     || text.contains("quote")
+                    || text.contains("beyond 1000")
                     || text.contains("invalid type"),
                 "unexpected: {text}"
             );
