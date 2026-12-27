@@ -37,5 +37,6 @@ extractTaxExact(money('12', 'EUR'), '20'); // → { net: 10 EUR, tax: 2 EUR, gro
 
 ## Related
 
+- Guide: [How to round tax on an invoice](round-tax-on-an-invoice.md), per line or once per rate
 - Reference: [`@ducatjs/money/tax`](../reference/tax.md), [`@ducatjs/money/exact`](../reference/exact.md), [`@ducatjs/money/policy`](../reference/policy.md)
 - Explanation: [About rounding](../explanation/rounding.md), [What is proved](../explanation/proofs.md) (the tax model)

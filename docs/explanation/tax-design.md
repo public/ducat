@@ -573,42 +573,15 @@ If it did not fit (categories other than standard-rated have not been read), the
 
 ### ducat-eg3.8: Japan and China (#169)
 
-**Decided: documented, tested example rules, and no preset code** (Alex, 2026-12-26). `level` and `mode` say all of it, so a preset would add only ducat's claim about each country's law. The bead states the following; none of it has been checked against a publication. Japan: rounded once per rate per invoice, the direction left to the business. China: 2 decimals per line, with a tolerance between the line taxes and the computed total.
+**Decided: documented, tested example rules, and no preset code** (Alex, 2026-12-26). `level` and `mode` say all of it, so a preset would add only ducat's claim about each country's law.
 
-```ts
-import { money } from '@ducatjs/money';
-import { exact, sumExact } from '@ducatjs/money/exact';
+**Built:** the guide [How to round tax on an invoice](../how-to/round-tax-on-an-invoice.md), with a test of each example. Its rates, directions and tolerance are inputs of the examples. No publication of Japan's National Tax Agency or China's State Taxation Administration has been read, so neither example has been checked against one; the left column below is what the bead reports of each country.
 
-const tax = exact(money('105', 'JPY')).percentage('10'); // → 21/2 JPY
-tax.round('trunc'); // → 10 JPY (per line: 30 for three lines)
-sumExact([tax, tax, tax]).round('trunc'); // → 31 JPY (once per invoice)
-
-const line = exact(money('10.04', 'CNY')).percentage('13').round(); // → 1.31 CNY
-line.multiply(3); // → 3.93 CNY
-exact(money('30.12', 'CNY')).percentage('13').round(); // → 3.92 CNY (0.01 apart)
-```
-
-<!-- doctest: skip (not built) -->
-
-```ts
-const japan = levyRule({
-  currency: 'JPY',
-  prices: 'exclusive',
-  levies: [
-    { id: 'standard', rate: { percent: '10' } },
-    { id: 'reduced', rate: { percent: '8' } },
-  ],
-  rounding: { level: 'rate', mode: 'trunc' }, // the business's choice
-});
-// China: rounding { level: 'line' }; the caller compares a total's residual with their tolerance
-```
-
-| Item                                                          | Covered                                                         |
-| ------------------------------------------------------------- | --------------------------------------------------------------- |
-| Japan: once per rate per invoice, direction chosen            | level `rate`, `mode`                                            |
-| China: 2 decimals per line                                    | level `line`                                                    |
-| China: tolerance                                              | the total's `exact` and `amount`; the tolerance is the caller's |
-| worked examples from NTA and STA; checked against regulations | **to check before building**                                    |
+| example                                  | said with                                                                              |
+| ---------------------------------------- | -------------------------------------------------------------------------------------- |
+| Japan: once per rate and invoice         | one levy per rate, level `rate`, and a `mode`                                          |
+| China: 2 decimals per line               | level `line`                                                                           |
+| China: a tolerance against the exact tax | the caller compares the absolute value of a total's `residual` with a figure of theirs |
 
 ## Prior art
 
@@ -619,7 +592,7 @@ Read from the npm packages named; nothing else is claimed about these products.
 - **TaxJar** (`taxjar@5.0.0`): a client of a service; the breakdown splits tax and rates by jurisdiction level, as JavaScript numbers.
 - **`sales-tax@2.24.0`**: ships a table of rates as floating-point numbers. This design refuses that.
 
-**To check before building**, none opened: EU member states' rounding practice (ducat-eg3.3), WCO valuation rules (ducat-eg3.4), Odoo's and ERPNext's tax engines (ducat-eg3.2; only API clients are on npm), Japan's and China's publications (ducat-eg3.8), the EN 16931 test files (ducat-eg3.7). The design relies on none of them.
+**To check before building**, none opened: EU member states' rounding practice (ducat-eg3.3), WCO valuation rules (ducat-eg3.4), Odoo's and ERPNext's tax engines (ducat-eg3.2; only API clients are on npm), Japan's and China's publications (ducat-eg3.8, whose examples were written without them), the EN 16931 test files (ducat-eg3.7). The design relies on none of them.
 
 ## Proofs, tests, size and Rust
 

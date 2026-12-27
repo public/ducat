@@ -12,9 +12,14 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 - A `Rate` whose decimals end after more than 1,000 places (a long chain of margins or of rates) is
   written by `toString()` and `toJSON()` as `num/den`, which `ratio()`, `rateFromJSON` and `/ledger`
   read. It was written in full, which they refused. Up to 1,000 places the text is as before.
+- `tieredPrice` follows the same rule for a `TierLine`'s `quantity` and the numbers its errors name,
+  for a quantity given as `'a/b'` or a `Ratio`.
 
 ### Added
 
+- A guide, [How to round tax on an invoice](docs/how-to/round-tax-on-an-invoice.md): per line or once
+  per rate with `/levies`, with two example rules named for Japan and China that aren't checked
+  against either country's regulations.
 - `@ducatjs/money/ledger`, the start of a ledger: `transaction()` builds a transaction from legs and
   refuses one that doesn't sum to zero in every currency (`UnbalancedTransactionError`), with
   `debit`, `credit` and a versioned JSON form (`transactionToJSON`, `transactionFromJSON`). Version 1

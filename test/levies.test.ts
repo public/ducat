@@ -1993,3 +1993,156 @@ describe('greatest, least and sum', () => {
     );
   });
 });
+
+// The two rules of docs/how-to/round-tax-on-an-invoice.md (ducat-eg3.8). The names say which country
+// the example is after; neither has been checked against its regulations, and every figure here is
+// an illustration worked out by hand.
+describe('the example rule named for Japan: yen, rounded once per rate', () => {
+  // standard: three lines of 105 at 10%, 10.5 each, 31.5 on 315
+  // reduced: two lines of 120 at 8%, 9.6 each, 19.2 on 240
+  const prices = ['105', '105', '105', '120', '120'];
+  const invoice = (level: Rounding['level'], mode: Mode, sign = 1) =>
+    assess(
+      {
+        currency: 'JPY',
+        prices: 'exclusive',
+        levies: [
+          { id: 'standard', rate: { percent: '10' } },
+          { id: 'reduced', rate: { percent: '8' } },
+        ],
+        rounding: { level, mode },
+      },
+      {
+        lines: prices.map((price, at) => ({
+          id: String(at + 1),
+          amounts: { price: money(price, 'JPY').multiply(sign) },
+          levies: [price === '105' ? 'standard' : 'reduced'],
+        })),
+      },
+    );
+  const printed = ({ totals, gross }: Assessment) => [
+    ...totals.map((total) => `${total.amount} on ${total.base}`),
+    String(gross),
+  ];
+
+  it.each([
+    // 3 × 10 and 2 × 9
+    ['line', 'trunc', 30, 18, 603],
+    // 3 × 11 and 2 × 10
+    ['line', 'expand', 33, 20, 608],
+    // 31.5 and 19.2 rounded once
+    ['rate', 'trunc', 31, 19, 605],
+    ['rate', 'expand', 32, 20, 607],
+  ] as const)('at level %s with %s', (level, mode, standard, reduced, gross) => {
+    expect(printed(invoice(level, mode))).toEqual([
+      `${standard} JPY on 315 JPY`,
+      `${reduced} JPY on 240 JPY`,
+      `${gross} JPY`,
+    ]);
+    // the credit note mirrors it
+    expect(printed(invoice(level, mode, -1))).toEqual([
+      `-${standard} JPY on -315 JPY`,
+      `-${reduced} JPY on -240 JPY`,
+      `-${gross} JPY`,
+    ]);
+  });
+
+  // cells round half away from zero (11, 11, 11 and 10, 10); the steps come off the first lines
+  it('shares the rounded total of a rate over its lines', () => {
+    const cells = invoice('rate', 'trunc').lines.map((each) => String(each.levies[0]!.amount));
+    expect(cells).toEqual(['10 JPY', '10 JPY', '11 JPY', '9 JPY', '10 JPY']);
+  });
+});
+
+describe('tax-inclusive prices: the mode rounds the net, and the tax is what remains', () => {
+  // two lines of 555 at 10% inclusive: the exact net of each is 504.5454…, of both 1009.0909…,
+  // so the exact tax of both is 100.9090…
+  const invoice = (level: Rounding['level'], mode: Mode) =>
+    assess(
+      {
+        currency: 'JPY',
+        prices: 'inclusive',
+        levies: [{ id: 'standard', rate: { percent: '10' } }],
+        rounding: { level, mode },
+      },
+      {
+        lines: ['1', '2'].map((id) => ({
+          id,
+          amounts: { price: money('555', 'JPY') },
+          levies: ['standard'],
+        })),
+      },
+    );
+
+  it.each([
+    // the net of both, rounded once; then of each line
+    ['halfEven', 101, 100],
+    ['halfExpand', 101, 100],
+    ['halfTrunc', 101, 100],
+    ['expand', 100, 100],
+    ['trunc', 101, 102],
+  ] as const)('with %s the tax is %i once, %i per line', (mode, once, perLine) => {
+    for (const [level, tax] of [
+      ['rate', once],
+      ['line', perLine],
+    ] as const) {
+      const { totals, net, gross } = invoice(level, mode);
+      expect([totals[0]!.amount, net, totals[0]!.base, gross].map(String)).toEqual(
+        [tax, 1110 - tax, 1110 - tax, 1110].map((figure) => `${figure} JPY`),
+      );
+    }
+  });
+
+  it('throws with unnecessary, at either level', () => {
+    expect(outcome(() => invoice('rate', 'unnecessary'))).toBe('RoundingError');
+    expect(outcome(() => invoice('line', 'unnecessary'))).toBe('RoundingError');
+  });
+});
+
+describe('the example rule named for China: yuan, rounded per line, with a tolerance', () => {
+  // an assumption of the example, not a figure from any authority
+  const tolerance = money('0.02', 'CNY');
+  const taxOf = (prices: string[]) =>
+    assess(
+      {
+        currency: 'CNY',
+        prices: 'exclusive',
+        levies: [{ id: 'vat', rate: { percent: '13' } }],
+        rounding: { level: 'line' },
+      },
+      {
+        lines: prices.map((price, at) => ({
+          id: String(at + 1),
+          amounts: { price: money(price, 'CNY') },
+          levies: ['vat'],
+        })),
+      },
+    ).totals[0]!;
+  const printed = (prices: string[]) => {
+    const total = taxOf(prices);
+    return {
+      amount: String(total.amount),
+      exact: String(total.exact),
+      residual: String(total.residual),
+      within: total.residual.abs().lessThanOrEqual(tolerance),
+      roundedOnce: String(total.exact.round('halfExpand')),
+    };
+  };
+
+  it.each([
+    // 0.0455 → 0.05 three times and 1.2987 → 1.30, against 11.04 × 13% = 1.4352
+    [['0.35', '0.35', '0.35', '9.99'], '1.45', '897/625', '-37/2500', true, '1.44'],
+    [['-0.35', '-0.35', '-0.35', '-9.99'], '-1.45', '-897/625', '37/2500', true, '-1.44'],
+    // six times 0.05, against 2.10 × 13% = 0.273
+    [Array(6).fill('0.35'), '0.30', '273/1000', '-27/1000', false, '0.27'],
+    [Array(6).fill('-0.35'), '-0.30', '-273/1000', '27/1000', false, '-0.27'],
+  ])('%j', (prices, amount, exactTax, residual, within, roundedOnce) => {
+    expect(printed(prices)).toEqual({
+      amount: `${amount} CNY`,
+      exact: `${exactTax} CNY`,
+      residual: `${residual} CNY`,
+      within,
+      roundedOnce: `${roundedOnce} CNY`,
+    });
+  });
+});

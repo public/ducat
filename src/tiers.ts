@@ -70,7 +70,10 @@ export interface TieredPriceOptions<C extends string> {
 export interface TierLine<C extends string> {
   /** The tier's index in `tiers`. */
   readonly tier: number;
-  /** The units priced in this tier, as a decimal string ('num/den' when it doesn't terminate). */
+  /**
+   * The units priced in this tier, as a decimal string; 'num/den' when there is none of at most
+   * 1,000 places.
+   */
   readonly quantity: string;
   /** The exact charge: quantity × unit amount + flat amount. */
   readonly exact: ExactMoney<C>;
@@ -108,7 +111,7 @@ function isLess(left: Ratio, right: Ratio): boolean {
   return left.num * right.den < right.num * left.den;
 }
 
-/** A ratio as a decimal string when it terminates, else as 'num/den'. */
+/** A ratio as a decimal string when it terminates within 1,000 places, else as 'num/den'. */
 function decimalOf(value: Ratio): string {
   return ratioToDecimal(value) ?? `${value.num}/${value.den}`;
 }

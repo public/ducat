@@ -65,5 +65,5 @@ tieredPrice(12, { mode: 'volume', tiers }).lines[0]?.quantity; // → '12'
 - `PriceTier<C>`: `{ upTo: Quantity | 'inf' | null; unitAmount?: Money<C>; flatAmount?: Money<C> }`.
 - `TiersMode`: `'graduated' | 'volume'`.
 - `TieredPriceOptions<C>`: `{ mode: TiersMode; tiers: readonly PriceTier<C>[]; rounding?: RoundingInput; beyondLastTier?: 'throw' | 'cap'; chargeQuantity?: Quantity }`.
-- `TierLine<C>`: `{ tier: number; quantity: string; exact: ExactMoney<C>; amount: Money<C> }`: the tier's index, the units priced in it (a decimal string, or `'num/den'` when it doesn't terminate), the exact charge, and the rounded amount.
+- `TierLine<C>`: `{ tier: number; quantity: string; exact: ExactMoney<C>; amount: Money<C> }`: the tier's index, the units priced in it (a decimal string, or `'num/den'` when there is none of at most 1,000 places), the exact charge, and the rounded amount.
 - `TieredPrice<C>`: `{ total: Money<C>; exact: ExactMoney<C>; lines: TierLine<C>[] }`. `lines` lists every tier the quantity reached, in order (one in volume mode).

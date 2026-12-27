@@ -33,6 +33,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 **Tax, finance and conversion**
 
 - [How to add and extract tax](how-to/add-and-extract-tax.md)
+- [How to round tax on an invoice](how-to/round-tax-on-an-invoice.md): per line or once per rate, with two example rules
 - [How to calculate interest, loans, NPV and proration](how-to/calculate-interest-and-loans.md)
 - [How to convert currencies](how-to/convert-currencies.md)
 - [How to use historical exchange rates](how-to/use-historical-rates.md)
