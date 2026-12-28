@@ -66,6 +66,7 @@ lots, "Book values" but not revaluation), independently of ducat's TypeScript:
     spec/vectors/ledger/exchange.json
     spec/vectors/ledger/select.json
     spec/vectors/ledger/book.json
+    spec/vectors/ledger/invoice.json
 
 checked by test/spec.test.ts.
 
@@ -5586,7 +5587,7 @@ def settlement_rows() -> list:
         ("a difference the other way", item_fields(ours=item(settled=of_eur("91.90")), difference=difference)),
         ("no difference", item_fields(ours=item(settled=of_eur("92.00")), difference=difference)),
         ("a difference on an account of fees", item_fields(ours=expected, difference="expenses:fees")),
-        ("our fee is not looked at", item_fields(ours=item(settled=of_eur("92.10"), fee=of_eur("9.00")), difference=difference)),
+        ("our fee is read and not posted", item_fields(ours=item(settled=of_eur("92.10"), fee=of_eur("9.00")), difference=difference)),
         ("our amount at another scale", item_fields(ours=item("ch_1", "100.0000", settled=of_eur("92.10")), difference=difference)),
         ("a refund with trading", item_fields(settled_item("ch_1", "-100.00", "-92.00", "-2.97"), trading=trading)),
         ("a refund with a difference", item_fields(settled_item("ch_1", "-100.00", "-92.00", "0.00"), ours=item("ch_1", "-100.00", settled=of_eur("-92.10")), difference=difference)),
@@ -5674,6 +5675,484 @@ def random_settlement_rows(rng: random.Random, count: int) -> list:
             fields["ours"], fields["difference"] = ours, "income:fx"
         rows.append(builder_row(f"random {number}", settlement, fields))
     return rows
+
+
+# Invoicing (ducat-523.11), from "Invoicing (bead .11)" in the design.
+
+INVOICE_HEADER = ("id", "effective", "recorded", "key", "description", "metadata")
+INVOICE_FIELDS = set(INVOICE_HEADER) | {"as", "party", "net", "levies", "rounding"}
+
+
+def read_invoice_header(data: dict) -> dict:
+    """The header fields of the invoice's fields, with the header's rules."""
+    if "id" not in data or "effective" not in data:
+        raise Refused("type")
+    if not isinstance(data["id"], str):
+        raise Refused("type")
+    if data["id"] == "":
+        raise Refused("range")
+    check_date(data["effective"])
+    if "recorded" in data:
+        check_instant(data["recorded"])
+    if "key" in data:
+        if not isinstance(data["key"], str):
+            raise Refused("type")
+        if data["key"] == "":
+            raise Refused("range")
+    if "description" in data and not isinstance(data["description"], str):
+        raise Refused("type")
+    if "metadata" in data:
+        if not isinstance(data["metadata"], dict):
+            raise Refused("type")
+        if any(not isinstance(value, str) for value in data["metadata"].values()):
+            raise Refused("type")
+    return {name: data[name] for name in INVOICE_HEADER if name in data}
+
+
+def invoice(data: dict) -> dict:
+    """`invoice`: the transaction of an assessment on one side, or None, from its fields."""
+    if not isinstance(data, dict):
+        raise Refused("type")
+    if set(data) - INVOICE_FIELDS - {"assessment"}:
+        raise Refused("type")
+    header = read_invoice_header(data)
+    side = data.get("as")
+    if not isinstance(side, str):
+        raise Refused("type")
+    if side not in ("seller", "buyer"):
+        raise Refused("range")
+    party = account_name(data.get("party"))
+    net_option = data.get("net")
+    if isinstance(net_option, str):
+        single_net = account_name(net_option)
+        net_map = None
+    elif isinstance(net_option, dict):
+        single_net = None
+        net_map = net_option
+    else:
+        raise Refused("type")
+    levies_map = data.get("levies")
+    if not isinstance(levies_map, dict):
+        raise Refused("type")
+    rounding = account_name(data.get("rounding"))
+    if "assessment" not in data:
+        raise Refused("type")
+    assessment = data["assessment"]
+    if not isinstance(assessment, dict):
+        raise Refused("type")
+
+    lines_raw = assessment.get("lines")
+    if not isinstance(lines_raw, list):
+        raise Refused("type")
+    lines = []
+    for item in lines_raw:
+        if not isinstance(item, dict):
+            raise Refused("type")
+        ident = item.get("id")
+        if not isinstance(ident, str):
+            raise Refused("type")
+        if "net" not in item:
+            raise Refused("type")
+        currency, value, scale = read_amount(item["net"])
+        lines.append((ident, currency, value, scale))
+
+    totals_raw = assessment.get("totals")
+    if not isinstance(totals_raw, list):
+        raise Refused("type")
+    totals = []
+    for item in totals_raw:
+        if not isinstance(item, dict):
+            raise Refused("type")
+        ident = item.get("id")
+        if not isinstance(ident, str):
+            raise Refused("type")
+        if "amount" not in item or "residual" not in item:
+            raise Refused("type")
+        currency, amount, amount_scale = read_amount(item["amount"])
+        residual_currency, residual = read_exact(item["residual"])
+        totals.append((ident, currency, amount, amount_scale, residual_currency, residual))
+
+    conversions_raw = assessment.get("conversions")
+    if not isinstance(conversions_raw, list):
+        raise Refused("type")
+    rates, seen_rates = [], set()
+    for item in conversions_raw:
+        if not isinstance(item, dict):
+            raise Refused("type")
+        if "rate" not in item:
+            raise Refused("type")
+        rate = read_rate(item["rate"])
+        if rate["from"] == rate["to"]:
+            raise Refused("range")
+        text = json.dumps(rate, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        if text not in seen_rates:
+            seen_rates.add(text)
+            rates.append(rate)
+
+    if "net" not in assessment or "adjustment" not in assessment or "payable" not in assessment:
+        raise Refused("type")
+    net_currency, net_value, net_scale = read_amount(assessment["net"])
+    adjustment_currency, adjustment, adjustment_scale = read_amount(assessment["adjustment"])
+    payable_currency, payable, payable_scale = read_amount(assessment["payable"])
+
+    net_legs = []
+    if net_map is None:
+        if lines:
+            currency, total, scale = None, Fraction(0), 0
+            for _, line_currency, line_value, line_scale in lines:
+                if currency is None:
+                    currency = line_currency
+                elif line_currency != currency:
+                    raise Refused("type")
+                total += line_value
+                scale = max(scale, line_scale)
+            if total != 0:
+                net_legs.append((single_net, currency, total, scale))
+    else:
+        sums = {}
+        for ident, line_currency, line_value, line_scale in lines:
+            if ident not in net_map:
+                raise Refused("range")
+            account = account_name(net_map[ident])
+            if account not in sums:
+                sums[account] = [line_currency, line_value, line_scale]
+            else:
+                held = sums[account]
+                if held[0] != line_currency:
+                    raise Refused("type")
+                held[1] += line_value
+                held[2] = max(held[2], line_scale)
+        for account, (currency, value, scale) in sums.items():
+            if value != 0:
+                net_legs.append((account, currency, value, scale))
+
+    levy_accounts = []
+    for ident, _, _, _, _, _ in totals:
+        if ident not in levies_map:
+            raise Refused("range")
+        levy_accounts.append(account_name(levies_map[ident]))
+
+    sign = 1 if side == "seller" else -1
+    legs = []
+    if payable != 0:
+        legs.append(posting(party, sign * payable, payable_currency, payable_scale))
+    for account, currency, value, scale in net_legs:
+        legs.append(posting(account, sign * -value, currency, scale))
+    for index, (_, currency, amount, amount_scale, _, _) in enumerate(totals):
+        if amount != 0:
+            legs.append(posting(levy_accounts[index], sign * -amount, currency, amount_scale))
+    if adjustment != 0:
+        legs.append(posting(rounding, sign * -adjustment, adjustment_currency, adjustment_scale))
+    notes = []
+    for index, (_, _, _, _, residual_currency, residual) in enumerate(totals):
+        if residual != 0:
+            notes.append(note(levy_accounts[index], rounding, exact_text(sign * -residual), residual_currency))
+    if not legs and not notes:
+        return {"transaction": None}
+    made = {"version": 1}
+    made.update({
+        name: value
+        for name, value in header.items()
+        if (name, value) not in (("description", ""), ("metadata", {}))
+    })
+    made["legs"] = legs
+    if notes:
+        made["residuals"] = notes
+    if rates:
+        made["rates"] = rates
+    read_transaction(made)
+    return {"transaction": made}
+
+
+def of(currency: str, amount: str) -> dict:
+    return {"amount": amount, "currency": currency}
+
+
+def inv_line(ident: str, amount: str, currency: str = "EUR", **extra) -> dict:
+    return {"id": ident, "net": of(currency, amount), **extra}
+
+
+def inv_total(ident: str, amount: str, residual: str = "0/1", currency: str = "EUR",
+              residual_currency: str | None = None, **extra) -> dict:
+    return {
+        "id": ident,
+        "amount": of(currency, amount),
+        "residual": {"amount": residual, "currency": residual_currency or currency},
+        **extra,
+    }
+
+
+def inv_assessment(
+    lines=None, totals=None, conversions=None,
+    net="100.00", adjustment="0.00", payable="120.00", currency="EUR", **extra,
+) -> dict:
+    return {
+        "lines": [inv_line("l1", "100.00", currency)] if lines is None else lines,
+        "totals": [inv_total("vat", "20.00", currency=currency)] if totals is None else totals,
+        "conversions": [] if conversions is None else conversions,
+        "net": of(currency, net),
+        "gross": of(currency, "0.00"),
+        "adjustment": of(currency, adjustment),
+        "payable": of(currency, payable),
+        **extra,
+    }
+
+
+def inv_fields(a=None, **more) -> dict:
+    if "conversions" in more and a is not None:
+        a = a | {"conversions": more.pop("conversions")}
+    fields = {
+        "assessment": a,
+        "as": "seller",
+        "party": "assets:receivable",
+        "net": "income:sales",
+        "levies": {"vat": "liabilities:vat"},
+        "rounding": "income:rounding",
+        "id": "inv-1",
+        "effective": "2026-03-01",
+    }
+    if a is None:
+        fields.pop("assessment")
+    fields.update(more)
+    if fields.get("assessment") is None and "assessment" in fields:
+        fields.pop("assessment")
+    return fields
+
+
+def rate_json(from_: str, to: str, rate: str, **info) -> dict:
+    return {"from": from_, "to": to, "rate": rate, **info}
+
+
+EUR_USD_INV = rate_json("EUR", "USD", "1.0837")
+
+
+def invoice_rows() -> list:
+    rows = []
+
+    def ok(description, fields):
+        result = attempt(invoice, fields)
+        if "error" in result:
+            sys.exit(f"ledger.invoice: accepted {description!r} gives {result}")
+        rows.append({"description": description, "fields": fields, "result": result})
+
+    def refused(description, fields, kind):
+        result = attempt(invoice, fields)
+        if result != {"error": kind}:
+            sys.exit(f"ledger.invoice: refused {description!r} gives {result}, not {kind}")
+        rows.append({"description": description, "fields": fields, "result": result})
+
+    # A sale and a purchase, and the signs of every leg
+    simple = inv_assessment()
+    ok("a sale with one levy", inv_fields(simple))
+    ok("a purchase negates every leg", inv_fields(simple, **{"as": "buyer"}))
+    both = inv_assessment(
+        lines=[inv_line("l1", "100.00"), inv_line("l2", "50.00")],
+        totals=[inv_total("vat", "20.00", "1/200"), inv_total("duty", "0.50", "-1/100")],
+        net="150.00", payable="170.50",
+    )
+    ok("a sale with two levies, their residuals noted on the rounding account", inv_fields(both, net="income:sales", levies={"vat": "liabilities:vat", "duty": "liabilities:duty"}))
+    ok("a purchase with two levies, the notes negated", inv_fields(both, **{"as": "buyer"}, net="expenses:purchases", levies={"vat": "assets:vat", "duty": "assets:duty"}))
+    cash = inv_assessment(lines=[inv_line("l1", "9.95")], totals=[inv_total("vat", "0.81", "-1/200")], net="9.95", adjustment="0.04", payable="10.80")
+    ok("cash rounding is an ordinary leg", inv_fields(cash))
+    ok("cash rounding on a purchase", inv_fields(cash, **{"as": "buyer"}))
+    credit = inv_assessment(lines=[inv_line("l1", "-100.00")], totals=[inv_total("vat", "-20.00", "-1/200")], net="-100.00", payable="-120.00")
+    ok("a credit note is the invoice negated", inv_fields(credit))
+
+    # Zero legs are left out; notes alone; rates alone
+    zero = inv_assessment(lines=[], totals=[], net="0.00", payable="0.00")
+    ok("nothing to post", inv_fields(zero, levies={}))
+    ok("nothing to post, an account each", inv_fields(zero, net={}, levies={}))
+    lone_note = inv_assessment(lines=[inv_line("l1", "0.00")], totals=[inv_total("vat", "0.00", "1/100")], net="0.00", payable="0.00")
+    ok("a note alone, with no leg", inv_fields(lone_note))
+    ok("a note alone on a purchase", inv_fields(lone_note, **{"as": "buyer"}))
+    neg_note = inv_assessment(lines=[inv_line("l1", "0.00")], totals=[inv_total("vat", "0.00", "-1/200")], net="0.00", payable="0.00")
+    ok("a negative residual alone", inv_fields(neg_note))
+    withheld = inv_assessment(lines=[inv_line("l1", "10.00")], totals=[inv_total("withholding", "-10.00")], net="10.00", payable="0.00")
+    ok("a negative levy leaves out a zero party leg", inv_fields(withheld, levies={"withholding": "liabilities:withholding"}))
+    no_net = inv_assessment(lines=[inv_line("l1", "0.00")], totals=[inv_total("vat", "20.00")], net="0.00", payable="20.00")
+    ok("zero net leaves the net out", inv_fields(no_net))
+    no_total_amount = inv_assessment(totals=[inv_total("vat", "0.00", "1/100")], net="100.00", payable="100.00")
+    ok("a zero levy amount with a residual has no tax leg but its note", inv_fields(no_total_amount))
+    ok("rates with nothing to post are left out", inv_fields(zero, conversions=[{"what": "threshold", "levy": "vat", "rate": EUR_USD_INV}], levies={}))
+
+    # Shared accounts and coinciding accounts
+    two_tax = inv_assessment(totals=[inv_total("vat", "20.00"), inv_total("duty", "5.00")], net="100.00", payable="125.00")
+    ok("two levies on one account keep their legs", inv_fields(two_tax, levies={"vat": "liabilities:tax", "duty": "liabilities:tax"}))
+    ok("party and net are one account", inv_fields(simple, party="income:sales"))
+    ok("rounding is party and net", inv_fields(cash, party="income:sales", net="income:sales", rounding="income:sales"))
+    ok("rounding is a levy account whose residual is zero", inv_fields(simple, rounding="liabilities:vat"))
+    ok("rounding is a levy account with adjustment beside it", inv_fields(inv_assessment(adjustment="0.05", payable="120.05"), rounding="liabilities:vat", levies={"vat": "liabilities:vat"}))
+    ok("all accounts may be one when no note is due", inv_fields(simple, party="books:one", net="books:one", levies={"vat": "books:one"}, rounding="books:one"))
+    refused("rounding is the levy account that gets a note", inv_fields(both, net="income:sales", levies={"vat": "liabilities:vat", "duty": "liabilities:duty"}, rounding="liabilities:vat"), "range")
+    shared_note = inv_assessment(lines=[inv_line("l1", "10.00")], totals=[inv_total("vat", "1.00", "1/100"), inv_total("duty", "2.00", "-1/200")], net="10.00", payable="13.00")
+    ok("two levies on one account may share their notes", inv_fields(shared_note, levies={"vat": "liabilities:tax", "duty": "liabilities:tax"}))
+
+    # Net accounts by line
+    lines = [inv_line("l1", "10.00"), inv_line("l2", "20.00"), inv_line("l3", "-5.00"), inv_line("l4", "0.00")]
+    many = inv_assessment(lines=lines, totals=[], net="25.00", payable="25.00")
+    ok("line accounts sum in the order they appear, extra entries ignored",
+       inv_fields(many, net={"l1": "income:sales", "l2": "income:sales", "l3": "income:refunds", "l4": "income:sales", "extra": 5}, levies={}))
+    ok("line accounts at different scales keep the larger",
+       inv_fields(inv_assessment(lines=[inv_line("a", "10.00"), inv_line("b", "2.500")], totals=[], net="12.500", payable="12.500"), net={"a": "income:sales", "b": "income:sales"}, levies={}))
+    refused("a line without a net account", inv_fields(many, net={"l1": "income:sales", "l2": "income:sales", "l4": "income:sales"}, levies={}), "range")
+    refused("a zero line without a net account", inv_fields(many, net={"l1": "income:sales", "l2": "income:sales", "l3": "income:refunds"}, levies={}), "range")
+    zero_line = inv_assessment(lines=[inv_line("z", "0.00")], totals=[], net="0.00", payable="0.00")
+    ok("a zero line still has its net account", inv_fields(zero_line, net={"z": "income:sales"}, levies={}))
+    refused("a zero line with no net account", inv_fields(zero_line, net={}, levies={}), "range")
+    refused("a levy total without an account, though zero", inv_fields(inv_assessment(lines=[], totals=[inv_total("vat", "0.00")], net="0.00", payable="0.00"), levies={}), "range")
+    refused("a levy in no total has no account, which is allowed", inv_fields(simple, levies={"vat": "liabilities:vat"} | {"unused": 5}), None) if False else None
+    ok("extra levy entries, even invalid ones, are not read", inv_fields(simple, levies={"vat": "liabilities:vat", "unused": 5}))
+    refused("a levy total without its account", inv_fields(simple, levies={}), "range")
+    weird = inv_assessment(lines=[inv_line("__proto__", "10.00"), inv_line("constructor", "20.00"), inv_line("toString", "-5.00")],
+                           totals=[inv_total("__proto__", "1.00", "1/100"), inv_total("constructor", "2.00", "-1/200")], net="25.00", payable="28.00")
+    ok("ids that are Object.prototype names are ordinary own properties",
+       inv_fields(weird, net={"__proto__": "income:sales", "constructor": "income:sales", "toString": "income:refunds"},
+                  levies={"__proto__": "liabilities:vat", "constructor": "liabilities:duty"}))
+    refused("a levy whose mapping is inherited, not own", inv_fields(inv_assessment(totals=[inv_total("toString", "1.00")], net="1.00", payable="2.00"), levies={}), "range")
+    refused("levies may not be one account", inv_fields(simple, levies="liabilities:vat"), "type")
+
+    # The assessment's shape, and fields not read
+    ignored = inv_assessment(rule=5, gross=None, extra={"x": 1})
+    ignored["lines"][0]["netResidual"] = "not exact"
+    ignored["lines"][0]["levies"] = 5
+    ignored["lines"][0]["gross"] = None
+    ignored["totals"][0]["base"] = 5
+    ignored["totals"][0]["rate"] = None
+    ignored["totals"][0]["exact"] = "no"
+    ok("fields of the assessment that invoice does not read", inv_fields(ignored))
+    refused("no assessment", inv_fields(), "type")
+    refused("the assessment is no object", inv_fields(5), "type")
+    refused("the assessment is an array", inv_fields([]), "type")
+    refused("no lines", inv_fields(without(ignored, "lines")), "type")
+    refused("lines that are no list", inv_fields(simple | {"lines": {}}), "type")
+    refused("a line that is no object", inv_fields(inv_assessment(lines=[5], totals=[], net="0.00", payable="0.00")), "type")
+    refused("a line without id", inv_fields(inv_assessment(lines=[{"net": of("EUR", "1.00")}], totals=[], net="1.00", payable="1.00")), "type")
+    refused("a line id that is no string", inv_fields(inv_assessment(lines=[inv_line(5, "1.00")], totals=[], net="1.00", payable="1.00")), "type")
+    refused("a line without net", inv_fields(inv_assessment(lines=[{"id": "l1"}], totals=[], net="1.00", payable="1.00")), "type")
+    refused("a line net that is no Money", inv_fields(inv_assessment(lines=[{"id": "l1", "net": "1.00"}], totals=[], net="1.00", payable="1.00")), "type")
+    refused("a line net of an unknown currency", inv_fields(inv_assessment(lines=[{"id": "l1", "net": of("XYZ", "1.00")}], totals=[], net="1.00", payable="1.00")), "range")
+    refused("no totals", inv_fields(without(ignored, "totals")), "type")
+    refused("totals that are no list", inv_fields(simple | {"totals": {}}), "type")
+    refused("a total that is no object", inv_fields(inv_assessment(totals=[5], net="100.00", payable="100.00")), "type")
+    refused("a total without id", inv_fields(inv_assessment(totals=[{"amount": of("EUR", "1.00"), "residual": {"amount": "0/1", "currency": "EUR"}}], net="100.00", payable="101.00")), "type")
+    refused("a total id that is no string", inv_fields(inv_assessment(totals=[inv_total(5, "1.00")], net="100.00", payable="101.00")), "type")
+    refused("a total without amount", inv_fields(inv_assessment(totals=[{"id": "vat", "residual": {"amount": "0/1", "currency": "EUR"}}], net="100.00", payable="101.00")), "type")
+    refused("a total amount that is no Money", inv_fields(inv_assessment(totals=[{"id": "vat", "amount": "1.00", "residual": {"amount": "0/1", "currency": "EUR"}}], net="100.00", payable="101.00")), "type")
+    refused("a total amount of an unknown currency", inv_fields(inv_assessment(totals=[{"id": "vat", "amount": of("XYZ", "1.00"), "residual": {"amount": "0/1", "currency": "EUR"}}], net="100.00", payable="101.00")), "range")
+    refused("a total without residual", inv_fields(inv_assessment(totals=[{"id": "vat", "amount": of("EUR", "1.00")}], net="100.00", payable="101.00")), "type")
+    refused("a total residual that is no ExactMoney", inv_fields(inv_assessment(totals=[{"id": "vat", "amount": of("EUR", "1.00"), "residual": "0/1"}], net="100.00", payable="101.00")), "type")
+    refused("a total residual with a bad fraction", inv_fields(inv_assessment(totals=[inv_total("vat", "1.00", "1/0")], net="100.00", payable="101.00")), "range")
+    refused("a total residual of an unknown currency", inv_fields(inv_assessment(totals=[inv_total("vat", "1.00", "0/1", residual_currency="XYZ")], net="100.00", payable="101.00")), "range")
+    refused("no conversions", inv_fields(without(ignored, "conversions")), "type")
+    refused("conversions that are no list", inv_fields(simple | {"conversions": {}}), "type")
+    refused("a conversion that is no object", inv_fields(simple | {"conversions": [5]}), "type")
+    refused("a conversion without a rate", inv_fields(simple | {"conversions": [{"what": "threshold"}]}), "type")
+    refused("a rate that is no object", inv_fields(simple | {"conversions": [{"rate": 5}]}), "type")
+    refused("a rate that is no Rate", inv_fields(simple | {"conversions": [{"rate": {"from": "EUR", "to": "USD"}}]}), "type")
+    refused("a rate with an empty from", inv_fields(simple | {"conversions": [{"rate": rate_json("", "USD", "1.1")}]}), "range")
+    refused("a rate with an empty to", inv_fields(simple | {"conversions": [{"rate": rate_json("EUR", "", "1.1")}]}), "range")
+    refused("a rate of zero", inv_fields(simple | {"conversions": [{"rate": rate_json("EUR", "USD", "0")}]}), "range")
+    refused("a rate from a currency to itself", inv_fields(simple | {"conversions": [{"rate": rate_json("EUR", "EUR", "1")}]}), "range")
+    refused("a rate with a bad date", inv_fields(simple | {"conversions": [{"rate": rate_json("EUR", "USD", "1.1", asOf="2026-02-30")}]}), "range")
+    refused("a rate with a derivedFrom that is no list", inv_fields(simple | {"conversions": [{"rate": rate_json("EUR", "USD", "1.1", derivedFrom={})}]}), "type")
+    refused("no net of the assessment", inv_fields(without(ignored, "net")), "type")
+    refused("the assessment's net is no Money", inv_fields(simple | {"net": "100.00"}), "type")
+    refused("no adjustment", inv_fields(without(ignored, "adjustment")), "type")
+    refused("the adjustment is no Money", inv_fields(simple | {"adjustment": 5}), "type")
+    refused("no payable", inv_fields(without(ignored, "payable")), "type")
+    refused("the payable is no Money", inv_fields(simple | {"payable": None}), "type")
+
+    # The fields of the call
+    refused("the fields are no object", 5, "type") if False else None
+    refused("an unknown field", inv_fields(simple, extra=1), "type")
+    refused("a follows", inv_fields(simple, follows={"kind": "reverses", "id": "x"}), "type")
+    refused("a pending hold", inv_fields(simple, pending={}), "type")
+    refused("residuals given directly", inv_fields(simple, residuals=[]), "type")
+    refused("rates given directly", inv_fields(simple, rates=[]), "type")
+    refused("no as", inv_fields(simple) | {"as": None}, "type")
+    refused("an as that is no string", inv_fields(simple, **{"as": 5}), "type")
+    refused("an as that is neither side", inv_fields(simple, **{"as": "other"}), "range")
+    refused("an as that is empty", inv_fields(simple, **{"as": ""}), "range")
+    refused("no party", inv_fields(simple) | {"party": None}, "type")
+    refused("a party that is no account", inv_fields(simple, party="assets:"), "range")
+    refused("no net", inv_fields(simple) | {"net": None}, "type")
+    refused("a net that is a number", inv_fields(simple, net=5), "type")
+    refused("a net that is an array", inv_fields(simple, net=[]), "type")
+    refused("a net account that is no account", inv_fields(simple, net="income:"), "range")
+    refused("a net account map value that is missing", inv_fields(simple, net={"other": "income:sales"}), "range")
+    refused("a net account map value that is no account", inv_fields(simple, net={"l1": "income:"}), "range")
+    refused("a net account map value that is no string", inv_fields(simple, net={"l1": 5}), "type")
+    refused("no levies", inv_fields(simple) | {"levies": None}, "type")
+    refused("a levies map value that is no account", inv_fields(simple, levies={"vat": "liabilities:"}), "range")
+    refused("a levies map value that is no string", inv_fields(simple, levies={"vat": 5}), "type")
+    refused("no rounding", inv_fields(simple) | {"rounding": None}, "type")
+    refused("a rounding that is no account", inv_fields(simple, rounding="income:"), "range")
+    refused("no id", inv_fields(simple) | {"id": None}, "type")
+    refused("an id that is not a string", inv_fields(simple, id=1), "type")
+    refused("an empty id", inv_fields(simple, id=""), "range")
+    refused("no effective", inv_fields(simple) | {"effective": None}, "type")
+    refused("an effective that is no day", inv_fields(simple, effective="2026-02-30"), "range")
+    refused("a recorded that is no instant", inv_fields(simple, recorded="2026-03-01"), "range")
+    refused("a description that is no string", inv_fields(simple, description=5), "type")
+    refused("metadata that are no object", inv_fields(simple, metadata=5), "type")
+    refused("a metadata value that is no string", inv_fields(simple, metadata={"a": 5}), "type")
+    refused("an empty key, with nothing to post", inv_fields(zero, levies={}, key=""), "range")
+    refused("a bad effective, with nothing to post", inv_fields(zero, levies={}, effective="today"), "range")
+    refused("a bad net account, with nothing to post", inv_fields(zero, levies={}, net="income:"), "range")
+    refused("a bad levies map, with nothing to post", inv_fields(zero, levies="x"), "type")
+    refused("a bad rate, with nothing to post", inv_fields(zero, conversions=[{"rate": 5}], levies={}), "type")
+
+    # Full header, empty strings and metadata
+    ok("every other field is taken", inv_fields(simple, recorded="2026-03-01T09:00:00.000Z", key="inv:1", description="sale", metadata={"by": "ann"}))
+    ok("an empty description and metadata are left out", inv_fields(simple, description="", metadata={}))
+    ok("metadata keys such as __proto__ are ordinary", inv_fields(simple, metadata={"__proto__": "x"}))
+
+    # Rates kept once, in first-use order
+    conversions = [
+        {"what": "threshold", "levy": "vat", "rate": EUR_USD_INV},
+        {"what": "amount", "line": "l1", "name": "price", "from": of("EUR", "100.00"), "rate": EUR_USD_INV, "amount": of("USD", "108.37"), "residual": {"amount": "0/1", "currency": "USD"}},
+        {"what": "threshold", "levy": "duty", "rate": rate_json("EUR", "JPY", "160", source="desk", asOf="2026-02-27", type="mid")},
+        {"what": "bound", "levy": "vat", "bound": "min", "from": of("USD", "1.00"), "rate": rate_json("EUR", "USD", "1.0837"), "amount": of("EUR", "0.92"), "residual": {"amount": "0/1", "currency": "EUR"}},
+    ]
+    ok("rates are kept once each, in the order first used", inv_fields(simple, conversions=conversions))
+    ok("a rate is written as its toJSON writes it",
+       inv_fields(simple, conversions=[{"what": "threshold", "levy": "vat", "rate": rate_json("EUR", "USD", "1.0837", quote={"rate": "10837", "per": 10000}, source="x")}]))
+    ok("a composite rate keeps its trail", inv_fields(simple, conversions=[{"what": "threshold", "levy": "vat", "rate": {
+        "from": "EUR", "to": "JPY", "rate": "162.5568", "asOf": "2026-02-27", "availableAt": "2026-02-27T15:00:00.000Z",
+        "validUntil": "2026-03-02", "type": "mid",
+        "derivedFrom": [
+            rate_json("EUR", "USD", "1.083712", source="desk", asOf="2026-02-27", type="mid", validUntil="2026-03-02"),
+            rate_json("USD", "JPY", "150", source="board", asOf="2026-02-27", availableAt="2026-02-27T15:00:00.000Z", type="mid", quote={"rate": "15000", "per": 100}),
+        ],
+    }}]))
+    ok("a rate's currencies are not checked against the assessment", inv_fields(simple, conversions=[{"what": "threshold", "levy": "vat", "rate": rate_json("AAA", "BBB", "2")}]))
+    ok("two rates with the same text are one, whatever the key order", inv_fields(simple, conversions=[
+        {"rate": {"from": "EUR", "to": "USD", "rate": "1.5"}},
+        {"rate": {"rate": "1.5", "to": "USD", "from": "EUR"}},
+    ]))
+
+    # Hand-made assessments are trusted for arithmetic
+    refused("an unbalanced assessment", inv_fields(simple | {"payable": of("EUR", "121.00")}), "range")
+    refused("a purchase that is unbalanced", inv_fields(simple | {"payable": of("EUR", "121.00")}, **{"as": "buyer"}), "range")
+    refused("lines in two currencies on one account", inv_fields(
+        inv_assessment(lines=[inv_line("l1", "10.00"), inv_line("l2", "5.00", "USD")], totals=[], net="15.00", payable="0.00"),
+        net={"l1": "income:sales", "l2": "income:sales"}, levies={}), "type")
+    ok("lines in two currencies on different accounts balance in each", inv_fields(
+        inv_assessment(lines=[inv_line("l1", "10.00"), inv_line("l2", "5.00", "USD")],
+                       totals=[inv_total("usd", "-5.00", currency="USD")], net="10.00", payable="10.00"),
+        net={"l1": "income:sales", "l2": "income:usd"}, levies={"usd": "income:usd-rounding"}, party="assets:receivable"))
+
+    return rows
+
+
+def build_invoice() -> str:
+    return file_text(
+        "ledger",
+        "invoice",
+        "Invoicing: posting an assessment as a transaction.",
+        provenance(),
+        [{"op": "ledger.invoice", "description": "One case per row.", "rows": invoice_rows()}],
+    )
 
 
 def build_reconcile() -> str:
@@ -5794,6 +6273,7 @@ if __name__ == "__main__":
             vector_path("ledger", "lots"): build_lots(),
             vector_path("ledger", "revalue"): build_revalue(),
             vector_path("ledger", "reconcile"): build_reconcile(),
+            vector_path("ledger", "invoice"): build_invoice(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

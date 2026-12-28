@@ -48,6 +48,7 @@ import {
 } from '../../src/utxo.js';
 import { revalue } from '../../src/revalue.js';
 import { reconcile, settlement } from '../../src/reconcile.js';
+import { invoice } from '../../src/invoice.js';
 import {
   assess,
   levyRule,
@@ -1641,6 +1642,107 @@ function checkSettlementRow(row: Row): string[] {
   return sameAsJSON(made, row);
 }
 
+// a vector's assessment: Money and ExactMoney built, Rate JSON as a Rate, anything else left as is
+function invoiceAssessment(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const row = value as Row;
+  const out: Record<string, unknown> = { ...row };
+  if (Array.isArray(row['lines'])) {
+    out['lines'] = row['lines'].map((item: unknown) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        return item;
+      }
+      const line = { ...(item as Row) };
+      if ('net' in item) {
+        line['net'] = ledgerMoney((item as Row)['net']);
+      }
+      return line;
+    });
+  }
+  if (Array.isArray(row['totals'])) {
+    out['totals'] = row['totals'].map((item: unknown) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        return item;
+      }
+      const total = { ...(item as Row) };
+      if ('amount' in item) {
+        total['amount'] = ledgerMoney((item as Row)['amount']);
+      }
+      if ('residual' in item) {
+        total['residual'] = invoiceExact((item as Row)['residual']);
+      }
+      return total;
+    });
+  }
+  if (Array.isArray(row['conversions'])) {
+    out['conversions'] = row['conversions'].map((item: unknown) => {
+      if (typeof item !== 'object' || item === null || Array.isArray(item)) {
+        return item;
+      }
+      const conversion = { ...(item as Row) };
+      if ('rate' in item) {
+        conversion['rate'] = invoiceRate((item as Row)['rate']);
+      }
+      return conversion;
+    });
+  }
+  for (const name of ['net', 'adjustment', 'payable']) {
+    if (name in row) {
+      out[name] = ledgerMoney(row[name]);
+    }
+  }
+  return out;
+}
+
+function invoiceExact(value: unknown): ExactMoney {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    throw new TypeError('a residual must be an object');
+  }
+  const row = value as Row;
+  if (Object.keys(row).some((name) => name !== 'amount' && name !== 'currency')) {
+    throw new TypeError('a residual has an unknown field');
+  }
+  const { amount, currency } = row;
+  if (typeof amount !== 'string' || typeof currency !== 'string') {
+    throw new TypeError('a residual needs amount and currency strings');
+  }
+  if (!/^-?(?:0|[1-9][0-9]*)\/(?:0|[1-9][0-9]*)$/.test(amount)) {
+    throw new RangeError('a residual is a fraction');
+  }
+  const [num, den] = amount.split('/') as [string, string];
+  return exact(fromMinor(BigInt(num), currency, 0)).divide(BigInt(den));
+}
+
+function invoiceRate(value: unknown): unknown {
+  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
+    return value;
+  }
+  const rate = value as Row;
+  return typeof rate['from'] === 'string' &&
+    typeof rate['to'] === 'string' &&
+    typeof rate['rate'] === 'string'
+    ? rateFromJSON(rate as unknown as RateJSON)
+    : value;
+}
+
+function checkInvoiceRow(row: Row): string[] {
+  const made = ledgerOutcome(() => {
+    const given = row['fields'];
+    let assessment: unknown;
+    let about: unknown = given;
+    if (typeof given === 'object' && given !== null && !Array.isArray(given)) {
+      const { assessment: a, ...rest } = given as Row;
+      assessment = 'assessment' in given ? invoiceAssessment(a) : undefined;
+      about = rest;
+    }
+    const transaction = invoice(assessment as never, about as never);
+    return { transaction: transaction === undefined ? null : transactionToJSON(transaction) };
+  });
+  return sameAsJSON(made, row);
+}
+
 const checkOrderRow =
   (order: typeof oldestFirst) =>
   (row: Row): string[] => {
@@ -1896,6 +1998,7 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.revalue': { expects: ['result'], checkRow: checkRevalueRow },
   'ledger.reconcile': { expects: ['result'], checkRow: checkReconcileRow },
   'ledger.settlement': { expects: ['result'], checkRow: checkSettlementRow },
+  'ledger.invoice': { expects: ['result'], checkRow: checkInvoiceRow },
   'ledger.oldestFirst': { expects: ['result'], checkRow: checkOrderRow(oldestFirst) },
   'ledger.newestFirst': { expects: ['result'], checkRow: checkOrderRow(newestFirst) },
   ...RATE_OPERATIONS,

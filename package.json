@@ -70,6 +70,9 @@
       "ledger/reconcile": [
         "./dist/entries/reconcile.d.ts"
       ],
+      "ledger/invoice": [
+        "./dist/entries/invoice.d.ts"
+      ],
       "levies": [
         "./dist/entries/levies.d.ts"
       ],
@@ -284,6 +287,10 @@
     "./ledger/reconcile": {
       "types": "./dist/entries/reconcile.d.ts",
       "default": "./dist/entries/reconcile.js"
+    },
+    "./ledger/invoice": {
+      "types": "./dist/entries/invoice.d.ts",
+      "default": "./dist/entries/invoice.js"
     },
     "./levies": {
       "types": "./dist/entries/levies.d.ts",

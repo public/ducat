@@ -95,6 +95,13 @@ const programs = [
     expect: 'no methods',
     code: `import '@ducatjs/money/iso'; import { money } from '@ducatjs/money/fn'; const m = money('1', 'KWD'); ${PROBE}`,
   },
+  {
+    // the entry imports only types from /levies: the tax engine is not in its bundle
+    name: '/ledger/invoice alone, without the levy engine',
+    expect: 'no levy engine',
+    absent: ['A percent has at most one "/"'],
+    code: `import { invoice } from '@ducatjs/money/ledger/invoice'; import { money } from '@ducatjs/money'; const zero = money('0', 'EUR'); const assessment = { lines: [], totals: [], conversions: [], net: zero, adjustment: zero, payable: zero }; const tx = invoice(assessment, { as: 'seller', party: 'assets:party', net: 'income:sales', levies: {}, rounding: 'income:rounding', id: 'inv-1', effective: '2026-03-01' }); console.log(tx === undefined ? 'no levy engine' : 'unexpected transaction');`,
+  },
 ];
 
 // Every other entry that builds or reads Money must work alone with codes as strings: each has the
@@ -182,12 +189,17 @@ try {
         console.log = original;
       }
       const got = lines.join('\n');
+      const text = readFileSync(file, 'utf8');
+      const present = (program.absent ?? []).filter((marker) => text.includes(marker));
       // a program expected to fail passes when the error message starts with `expect`
-      const ok = program.throws ? got.startsWith(program.expect) : got === program.expect;
+      const ok =
+        (program.throws ? got.startsWith(program.expect) : got === program.expect) &&
+        present.length === 0;
       if (!ok) {
         failures++;
       }
-      console.log(`${ok ? 'ok  ' : 'FAIL'} ${bundler.padEnd(8)} ${program.name}: ${got}`);
+      const found = present.length === 0 ? '' : ` (bundle contains ${present.join(', ')})`;
+      console.log(`${ok ? 'ok  ' : 'FAIL'} ${bundler.padEnd(8)} ${program.name}: ${got}${found}`);
     }
   }
 } finally {

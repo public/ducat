@@ -29,6 +29,7 @@
     "../../src/entries/historic.ts",
     "../../src/entries/history.ts",
     "../../src/entries/hmrc.ts",
+    "../../src/entries/invoice.ts",
     "../../src/entries/kysely.ts",
     "../../src/entries/ledger.ts",
     "../../src/entries/levies.ts",

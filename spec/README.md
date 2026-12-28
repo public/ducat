@@ -61,6 +61,7 @@ spec/
 | `ledger`     | `lots.json`             |   266 | Python `fractions` | buying and selling a lot, and lots in the order of acquisition: the transaction, or the refusal |
 | `ledger`     | `revalue.json`          |   213 | Python `fractions` | revaluing what foreign balances are carried at: the transaction, nothing, or the refusal        |
 | `ledger`     | `reconcile.json`        |   517 | Python `fractions` | matching two lists of entries, and the transaction that books one item, or the refusal          |
+| `ledger`     | `invoice.json`          |   127 | Python `fractions` | posting an assessment as a transaction, for seller or buyer, or the refusal                     |
 | `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
@@ -899,6 +900,8 @@ A row of `ledger.buy` or `ledger.sell` is one call of [`buy` or `sell`](../docs/
 A row of `ledger.revalue` is one call of [`revalue`](../docs/explanation/ledger-design.md#revaluation-bead-12): its `fields` (each balance's `quantity` and `book` as Money's JSON, each rate as `toJSON()` writes it) and the `result`: the `transaction` in its JSON form, `null` when nothing differs, or `{ "error": kind }`. In `ledger.journal` a query of `carryingQueries` may have `at`, the bounds of `carrying`.
 
 A row of `ledger.reconcile` is one call of [`reconcile`](../docs/explanation/ledger-design.md#reconciliation-bead-10): its two lists, `ours` and `theirs`, each entry with its amounts as Money's JSON and its `rate` as `toJSON()` writes it, and the `result`: `matched`, `differences`, `onlyOurs` and `onlyTheirs`, the entries as given with their amounts written at their scales, and `totals`, the amounts of each bag in its order; or `{ "error": kind }`. A row of `ledger.settlement` is one call of `settlement`: its `fields` and the `result`, as in `ledger.revalue`.
+
+A row of `ledger.invoice` is one call of [`invoice`](../docs/explanation/ledger-design.md#invoicing-bead-11): its `fields`, holding `assessment` (with Money and ExactMoney as their JSON forms, each conversion's `rate` as `toJSON()` writes it, and other fields as the call sees them) beside the call's fields, and the `result`: `{ "transaction" }` in the version 1 JSON form, `null` when nothing is posted, or `{ "error": kind }`.
 
 A row of `ledger.select` or `ledger.selectExact` is one call of [`select` or `selectExact`](../docs/explanation/ledger-design.md#utxo-beads-4-and-9): the `unspent` outputs (each with Money's JSON as its `amount`), the `target`, the `strategy` or the optional `limit`, and the `result`: the ids of `inputs` with `change`, or with `finished`; `null` where the outputs don't reach the target; or `{ "error": kind }`. In `ledger.journal` a row may also ask, after each post, what is unspent (`unspentQueries`, answered in `steps`), and at the end where outputs came from (`provenanceQueries`, `provenance`).
 

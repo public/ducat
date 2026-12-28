@@ -9,6 +9,7 @@
     "@ducatjs/money/ledger/utxo": 7.04,
     "@ducatjs/money/ledger/revalue": 5.15,
     "@ducatjs/money/ledger/reconcile": 7.25,
+    "@ducatjs/money/ledger/invoice": 5.43,
     "@ducatjs/money/levies": 9.73,
     "@ducatjs/money/math": 0.56,
     "@ducatjs/money/convert": 5.14,

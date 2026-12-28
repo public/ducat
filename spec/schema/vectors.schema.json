@@ -1221,6 +1221,7 @@
         "ledger.revalue",
         "ledger.reconcile",
         "ledger.settlement",
+        "ledger.invoice",
         "ledger.oldestFirst",
         "ledger.newestFirst",
         "ledger.averageCost",
@@ -4061,6 +4062,27 @@
                 "type": "array",
                 "items": {
                   "$ref": "#/$defs/rows/ledger.settlement"
+                }
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "type": "object",
+            "properties": {
+              "op": {
+                "const": "ledger.invoice"
+              }
+            }
+          },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": {
+                "type": "array",
+                "items": {
+                  "$ref": "#/$defs/rows/ledger.invoice"
                 }
               }
             }
@@ -9513,6 +9535,39 @@
         }
       },
       "ledger.settlement": {
+        "type": "object",
+        "required": ["description", "fields", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": {
+            "type": "string"
+          },
+          "fields": {
+            "type": "object"
+          },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["transaction"],
+                "additionalProperties": false,
+                "properties": {
+                  "transaction": {
+                    "oneOf": [{ "type": "null" }, { "$ref": "#/$defs/ledgerTransaction" }]
+                  }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": { "error": { "enum": ["type", "range"] } }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.invoice": {
         "type": "object",
         "required": ["description", "fields", "result"],
         "additionalProperties": false,
