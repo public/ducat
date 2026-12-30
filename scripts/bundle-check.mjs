@@ -98,8 +98,14 @@ const programs = [
   {
     name: '/ledger/statements alone, without the ledger',
     expect: 'no ledger',
-    absent: ['Unbalanced transaction'],
+    absent: ['Unbalanced transaction', 'No MT940 message'],
     code: `import { parseCamt053 } from '@ducatjs/money/ledger/statements'; try { parseCamt053(''); } catch { console.log('no ledger'); }`,
+  },
+  {
+    name: '/ledger/statements MT940 alone, without the camt reader',
+    expect: 'no camt',
+    absent: ['Unbalanced transaction', 'BkToCstmrStmt'],
+    code: `import { parseMt940 } from '@ducatjs/money/ledger/statements'; try { parseMt940(''); } catch { console.log('no camt'); }`,
   },
   {
     // the entry imports only types from /levies: the tax engine is not in its bundle

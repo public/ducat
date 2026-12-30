@@ -62,7 +62,7 @@ spec/
 | `ledger`     | `revalue.json`          |   213 | Python `fractions`       | revaluing what foreign balances are carried at: the transaction, nothing, or the refusal        |
 | `ledger`     | `reconcile.json`        |   517 | Python `fractions`       | matching two lists of entries, and the transaction that books one item, or the refusal          |
 | `ledger`     | `invoice.json`          |   127 | Python `fractions`       | posting an assessment as a transaction, for seller or buyer, or the refusal                     |
-| `ledger`     | `statements.json`       |   183 | Python `decimal` and XML | camt.053 statements, entries and refusals                                                       |
+| `ledger`     | `statements.json`       |   429 | Python `decimal` and XML | camt.053 and MT940 statements, entries and refusals                                             |
 | `levies`     | `rule.json`             |   269 | Python `fractions`       | what `levyRule` accepts and refuses                                                             |
 | `levies`     | `assess.json`           |  1512 | Python `fractions`       | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
@@ -902,7 +902,7 @@ A row of `ledger.revalue` is one call of [`revalue`](../docs/explanation/ledger-
 
 A row of `ledger.reconcile` is one call of [`reconcile`](../docs/explanation/ledger-design.md#reconciliation-bead-10): its two lists, `ours` and `theirs`, each entry with its amounts as Money's JSON and its `rate` as `toJSON()` writes it, and the `result`: `matched`, `differences`, `onlyOurs` and `onlyTheirs`, the entries as given with their amounts written at their scales, and `totals`, the amounts of each bag in its order; or `{ "error": kind }`. A row of `ledger.settlement` is one call of `settlement`: its `fields` and the `result`, as in `ledger.revalue`.
 
-A row of `ledger.parseCamt053` gives `xml` and the `result`: `{ "statements" }`, each Money in its JSON form, or `{ "error": "syntax" | "type" | "range" }`. The Python model reads the made-up XML independently of the TypeScript reader.
+A row of `ledger.parseCamt053` gives `xml` and the `result`: `{ "statements" }`, each Money in its JSON form, or `{ "error": "syntax" | "type" | "range" }`. The Python model reads the made-up XML independently of the TypeScript reader. A row of `ledger.parseMt940` gives `text` in place of `xml` and the same `result`; its Python model reads the made-up messages with `datetime` and `decimal`, apart from the TypeScript reader.
 
 A row of `ledger.invoice` is one call of [`invoice`](../docs/explanation/ledger-design.md#invoicing-bead-11): its `fields`, holding `assessment` (with Money and ExactMoney as their JSON forms, each conversion's `rate` as `toJSON()` writes it, and other fields as the call sees them) beside the call's fields, and the `result`: `{ "transaction" }` in the version 1 JSON form, `null` when nothing is posted, or `{ "error": kind }`.
 

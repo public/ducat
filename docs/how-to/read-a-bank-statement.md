@@ -1,6 +1,6 @@
 # Read a bank statement
 
-Read a camt.053 XML **string**, check that its account is the one you intend to book, and look only at booked entries before posting. Booked status alone does not identify the kind of movement or establish that it should be posted to these books. [`parseCamt053`](../reference/ledger-statements.md) returns every entry, including pending ones; it makes no transactions and does not check opening against closing balance. This example is invented, including the account identifier and the references.
+Read a camt.053 XML **string** (or [MT940 text](#read-an-mt940-file)), check that its account is the one you intend to book, and look only at booked entries before posting. Booked status alone does not identify the kind of movement or establish that it should be posted to these books. [`parseCamt053`](../reference/ledger-statements.md) returns every entry, including pending ones; it makes no transactions and does not check opening against closing balance. This example is invented, including the account identifier and the references.
 
 ## Read, check and reconcile
 
@@ -125,3 +125,48 @@ whyRefused(() => book(undated)); // → 'A booking date is required'
 The replay above uses the **same in-memory journal**. For retries after a restart, use a persistent store and stable keys; coordinate those keys with other posting workflows, which may otherwise record the same payout under a different key.
 
 For a batch, its detail amounts can be in another currency and need not sum to the entry. They are information about the entry, not additional bank movements. The reader also leaves out pages, batch counts, charges, parties and entry summaries; keep the source file if your workflow needs them.
+
+## Read an MT940 file
+
+[`parseMt940`](../reference/ledger-statements.md#parsemt940) takes decoded text and returns the same shape, for a bounded profile of the format. Decode the file with the encoding your bank states. Check the account and the currency yourself: the account is whatever `:25:` says, and the currency is only on the balances. The booking code above is for that camt.053 example and its payouts, not for these rows. This file is invented.
+
+```ts
+import '@ducatjs/money'; // the methods of Money, such as add and equals
+import { parseMt940 } from '@ducatjs/money/ledger/statements';
+
+const file = `:20:EXAMPLE-STATEMENT
+:25:EXAMPLE-ACCOUNT
+:28C:1/1
+:60F:C261230EUR100,00
+:61:2612310102C25,00NTRFrow-1//bank-1
+:86:Example payment in
+:61:261231D10,00NTRFrow-2
+:61:261231RC5,00NTRFrow-3
+:62F:C261231EUR110,00
+-
+`;
+
+const statement = parseMt940(file)[0]!;
+if (
+  statement.account.other !== 'EXAMPLE-ACCOUNT' ||
+  statement.balances.some((balance) => balance.amount.currency !== 'EUR')
+) {
+  throw new Error('Check the account and currency');
+}
+
+// Debits are negative, and so is RC, a credit taken back: add the amounts as they are.
+statement.entries.map((item) => String(item.amount)); // → ['25.00 EUR', '-10.00 EUR', '-5.00 EUR']
+statement.entries.map((item) => item.reversal); // → [false, false, true]
+
+// The entry date 0102 has no year; 2027 is the one closest to the value date.
+statement.entries.map((item) => item.valued); // → ['2026-12-31', '2026-12-31', '2026-12-31']
+statement.entries.map((item) => item.booked); // → ['2027-01-02', undefined, undefined]
+
+// Balances with subtype 'INTM' belong to one page, so this file's comparison would not apply.
+const opening = statement.balances.find((balance) => balance.code === 'OPBD' && !balance.subtype)!;
+const closing = statement.balances.find((balance) => balance.code === 'CLBD' && !balance.subtype)!;
+const total = statement.entries.reduce((sum, item) => sum.add(item.amount), opening.amount);
+total.equals(closing.amount); // → true
+```
+
+That the balances agree is a check of this file, not proof that its rows are complete or right to post. Two rows with the same references and amounts are returned twice, and a row without an entry date has no `booked` date: decide what date your books need rather than assuming the value date.

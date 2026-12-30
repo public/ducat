@@ -1223,6 +1223,7 @@
         "ledger.settlement",
         "ledger.invoice",
         "ledger.parseCamt053",
+        "ledger.parseMt940",
         "ledger.oldestFirst",
         "ledger.newestFirst",
         "ledger.averageCost",
@@ -4065,6 +4066,15 @@
                   "$ref": "#/$defs/rows/ledger.settlement"
                 }
               }
+            }
+          }
+        },
+        {
+          "if": { "type": "object", "properties": { "op": { "const": "ledger.parseMt940" } } },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": { "type": "array", "items": { "$ref": "#/$defs/rows/ledger.parseMt940" } }
             }
           }
         },
@@ -9572,6 +9582,33 @@
                 "required": ["error"],
                 "additionalProperties": false,
                 "properties": { "error": { "enum": ["type", "range"] } }
+              }
+            ]
+          }
+        }
+      },
+      "ledger.parseMt940": {
+        "type": "object",
+        "required": ["description", "text", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": { "type": "string" },
+          "text": { "type": ["string", "null"] },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["statements"],
+                "additionalProperties": false,
+                "properties": {
+                  "statements": { "type": "array", "items": { "$ref": "#/$defs/statement" } }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": { "error": { "enum": ["type", "range", "syntax"] } }
               }
             ]
           }

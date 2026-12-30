@@ -57,6 +57,7 @@ describe('export surface', () => {
   it('statement readers are not re-exported by the root, /fn or /all', () => {
     for (const entry of [root, fn, all]) {
       expect(Object.keys(entry)).not.toContain('parseCamt053');
+      expect(Object.keys(entry)).not.toContain('parseMt940');
     }
   });
 

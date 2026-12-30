@@ -1,8 +1,8 @@
 # `@ducatjs/money/ledger/statements`
 
-`parseCamt053` reads statement entries from a **string** containing camt.053 XML. It does not make transactions, match entries, write statements, fetch anything, or read camt.052, camt.054, MT940 or OFX. This entry registers the ISO currency table; it does not load `/ledger` and is not re-exported by `/fn` or `/all`.
+`parseCamt053` reads statement entries from a **string** containing camt.053 XML. It does not make transactions, match entries, write statements, fetch anything, or read camt.052, camt.054 or OFX. [`parseMt940`](#parsemt940) reads a bounded profile of MT940 text into the same [`Statement`](#parsecamt053) shape. This entry registers the ISO currency table; it does not load `/ledger` and is not re-exported by `/fn` or `/all`.
 
-For this reader the XSDs for camt.053.001.01 through .13, distributed in `camt-parser@2.1.0`, were compared with each other and with six npm parsers: `@stmtrecon/parser@1.1.0`, `dsh-bankrec@0.2.16`, `camt-parser@2.1.0`, `@financica/camt053@0.4.0`, `@fin.cx/camt@2.2.1` and `@ekwo-ai/bank-statement-formats@0.38.0`. The standard's text was not read. This page does not claim conformance or that a particular bank's files are read. The examples and fixtures are invented; their account identifiers are obvious examples, not real IBANs.
+For the camt.053 reader the XSDs for camt.053.001.01 through .13, distributed in `camt-parser@2.1.0`, were compared with each other and with six npm parsers: `@stmtrecon/parser@1.1.0`, `dsh-bankrec@0.2.16`, `camt-parser@2.1.0`, `@financica/camt053@0.4.0`, `@fin.cx/camt@2.2.1` and `@ekwo-ai/bank-statement-formats@0.38.0`. The standard's text was not read. This page does not claim conformance or that a particular bank's files are read. The examples and fixtures are invented; their account identifiers are obvious examples, not real IBANs.
 
 ## `parseCamt053`
 
@@ -53,7 +53,7 @@ Each `amount` is a signed `Money` on the account's side, as an asset account's l
 
 An amount is read as decimal text, without a number conversion. XML whitespace around it and a leading `+` are accepted. A minus sign (even on zero), an exponent, a missing or empty amount, or another non-decimal form is refused. The amount may have at most 18 significant digits and five fractional digits, counting as the XSD facets do: leading zeros and fractional trailing zeros do not count. Its scale is the larger of the currency's exponent and the fractional digits that count. `Ccy` is required and must be three capital letters. A well-formed code not known to ducat is a `RangeError` naming the code and the place; a malformed one is a `SyntaxError`.
 
-A balance has **exactly one** of `code` (the `Cd`) and `proprietary` (the `Prtry`), so a proprietary `OPBD` is not the opening balance code. `subtype` is `Bal/Tp/SubTp`'s `Cd` or `Prtry`: for example, `INTM` identifies an intermediate page balance rather than a statement balance. Codes and subtypes are trimmed of XML whitespace. These balance codes remain ISO's even if another statement format is later read.
+A balance has **exactly one** of `code` (the `Cd`) and `proprietary` (the `Prtry`), so a proprietary `OPBD` is not the opening balance code. `subtype` is `Bal/Tp/SubTp`'s `Cd` or `Prtry`: for example, `INTM` identifies an intermediate page balance rather than a statement balance. Codes and subtypes are trimmed of XML whitespace. `parseMt940` uses the same ISO codes for its opening and closing balances.
 
 ### Entries and batches
 
@@ -65,7 +65,7 @@ Every `Ntry` is returned, including pending and other entries. A batch remains *
 
 The output does not preserve pages, batch counts, charges, parties or entry summaries. A file may be one page of several: `parseCamt053` does **not** require opening balance plus booked entries to equal closing balance. [Read a bank statement](../how-to/read-a-bank-statement.md) shows that comparison as a caller's check, including a file with a missing entry.
 
-This shape is not limited to camt: an MT940 `:61:` line could fill an entry's amount, dates and reference, with `:60F:` represented by balance code `OPBD` and `:62F:` by `CLBD`. An OFX `STMTTRN` could fill the amount from `TRNAMT`, the booked date from `DTPOSTED` and a reference from `FITID`. These are mapping examples, not readers or promises about those formats.
+`parseMt940` returns the same shape. An OFX `STMTTRN` could fill the amount from `TRNAMT`, the booked date from `DTPOSTED` and a reference from `FITID`; that is a mapping example, not a reader or a promise about that format.
 
 ### Dates
 
@@ -82,3 +82,69 @@ The `xml` prefix is predefined and may be explicitly bound only to `http://www.w
 A non-string input throws `TypeError`. A malformed document, missing or invalid required value, invalid currency syntax, duplicate singleton or unsupported version throws `SyntaxError`. A syntactically valid but unknown currency throws `RangeError`. Extraction errors name the statement and, for an entry, its position; XML errors name a line and, where known, the cause. Error messages do not repeat an IBAN, a name, or long pieces of the input.
 
 The result and its statements, accounts, balances, entries, details, arrays and Money values are frozen. Work is linear in the length of the text; the reader parses the entire document before returning anything, so a truncated file cannot return its earlier entries.
+
+## `parseMt940`
+
+<!-- doctest: skip (declarations) -->
+
+```ts
+function parseMt940(text: string): readonly Statement[];
+```
+
+It reads MT940 **text** that you have already decoded into a string (ducat does not guess or check an encoding), and returns one `Statement`, the shape below, per finished message in file order. It does not merge pages, sort, remove repeated rows, match or post. What it accepts is a **bounded profile**, not general MT940: the implementations compared, `mt940js@1.3.5`, `mt940-js@1.0.0`, `@robinmalfait/mt940-parser@1.1.3`, `@stmtrecon/parser@1.1.0` and `dsh-bankrec@0.2.16`, disagree on reversal signs, dates, references and framing. The standard's text was not read. This page does not claim conformance, or that a particular bank's files are read. See [Read a bank statement](../how-to/read-a-bank-statement.md#read-an-mt940-file) for an example.
+
+### Framing
+
+Lines end in LF or CRLF; a carriage return without a line feed is refused. One initial byte order mark is allowed. Lines that hold only spaces and tabs may stand before, between and after messages, and each message starts on a new line. Anything else outside a message is refused, including `$` separators. A message is one of:
+
+- **bare**: its first line starts with `:20:` and it ends with a line that is exactly `-`;
+- **wrapped**, in the manner of SWIFT FIN: one line `{1:…}{2:I940…}` or `{1:…}{2:O940…}`, an optional `{3:…}`, then `{4:` and the end of the line; the body; a line `-}`, which may be followed on the same line by one `{5:…}` and nothing else, not even a space.
+
+A wrapper block is taken to end where its braces balance. Its contents are not read or checked, apart from the `I940` or `O940` that starts block 2, so this is not validation of a FIN message. A text with no message, a missing or wrong terminator, or a partial last message is refused whole: earlier messages are never returned alone. A file cut off after a complete `-}` and before its `{5:…}` trailer is a complete message, and cannot be told apart from one that had none.
+
+### Tags
+
+The tags stand in this order, and no others are read:
+
+| tag             | how often  | what is kept                                             |
+| --------------- | ---------- | -------------------------------------------------------- |
+| `:20:`          | once       | `id`, as written                                         |
+| `:21:`          | optionally | checked, not returned                                    |
+| `:25:`          | once       | `account.other`, as written                              |
+| `:28C:`         | once       | checked (1–5 digits, optionally `/` and 1–5), not kept   |
+| `:60F:`/`:60M:` | once       | a balance, `code: 'OPBD'`                                |
+| `:61:`          | any number | an entry, each optionally followed by one `:86:`, `text` |
+| `:62F:`/`:62M:` | once       | a balance, `code: 'CLBD'`                                |
+| `:64:`          | optionally | a balance, `proprietary: '64'`                           |
+| `:65:`          | any number | a balance each, `proprietary: '65'`                      |
+| `:86:`          | optionally | information about the statement: checked, not returned   |
+
+`60M` and `62M` balances also have `subtype: 'INTM'`: they belong to a page, not the whole statement. Missing, repeated or misplaced tags and any other tag, such as `:25P:`, `:28:` or an MT942 tag, are refused. `:20:`, `:21:` and `:25:` must hold something other than spaces and tabs. `:25:` is never taken to be an IBAN, there is no `account.currency`, and neither `id` nor anything else is a globally unique statement identifier. If your workflow needs page numbers or `:21:`, keep them from the source file.
+
+### Amounts and balances
+
+A balance is `C` or `D`, a date `YYMMDD`, three capital letters of currency and an amount, such as `C261230EUR100,00`. All balances of one message have the same currency, which is also the currency of its entries. An amount is digits, a comma that must be there, and any number of further digits, at most 15 characters with the comma: no dot, sign, exponent or space. It is read as decimal text, never through a number. Its scale is the larger of the currency's exponent and the decimals left after trailing zeros, so decimals beyond the currency's are kept: `1,23456` EUR stays `1.23456`. These limits are this profile's and are not a statement about SWIFT's limits for a currency. Balances of `C` are positive, `D` negative, and zero is never negative zero. Opening balance plus entries is **not** required to equal closing balance.
+
+### Entries
+
+A `:61:` line is, without spaces between the parts:
+
+1. the value date `YYMMDD`;
+2. optionally the entry date `MMDD`;
+3. `C`, `D`, `RC` or `RD`;
+4. optionally one capital letter, which must be the third letter of the currency;
+5. the amount;
+6. a type code: `S`, `N` or `F` and three capitals or digits;
+7. the customer reference, then optionally `//` and the bank reference.
+
+The amount is signed on the account's side: `C` and `RD` are positive, `D` and `RC` negative. `RC` takes a credit back and `RD` gives a debit back; `reversal` is true for both and the sign is applied once, so do not reverse it again. The references are split at the first `//`, must each hold something other than spaces and tabs, and are returned whole and unchanged, including `NONREF`. Neither need be unique. Every entry has `status: 'booked'` and empty `details`, and no `statusCode`: MT940 rows have no status, and this does not say that a row is safe to post. The funds letter and type code are checked and not returned. One more line, not starting `:` or `-` and not blank, may follow the `:61:` line; it is not returned.
+
+The `:86:` after a `:61:` is the entry's `text`: its lines, joined with line feeds, with spaces kept. It is left out if every line is empty. A line of narrative cannot start with `:` or `-`, and a line that has the form of a tag **is** read as that tag. Banks' own structures inside `:86:` are not interpreted.
+
+### Dates
+
+A six-digit date is `20YY-MM-DD`: only 2000 to 2099, with no pivot to 1900, no clock, locale or time zone. It must exist in the calendar. `valued` is the `:61:` value date. The entry date has no year, so `booked` is **inferred**: of that month and day in the years before, of and after the value date, the one closest to the value date and at most 183 days from it. If none is, or two are equally close, the input is refused. The result can fall in 1999 or 2100. The year is this rule's, not a fact stated by the file. Without an entry date `booked` is left out; `valued` is not copied into it.
+
+### Errors and limits
+
+A non-string throws `TypeError`. A syntactically valid but unknown currency throws `RangeError`. Everything else refused throws `SyntaxError`. Errors name the message, counted from 0, the line of the file, counted from 1, and a fixed reason (a bare carriage return and an empty file name no message); they repeat nothing read from the file. The result and everything in it are frozen. Work is linear in the length of the text.

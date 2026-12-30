@@ -17,6 +17,9 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- `parseMt940` in `@ducatjs/money/ledger/statements` reads a bounded profile of MT940 text, bare
+  or in a FIN-style wrapper, into the same frozen statements. It infers the year of an entry date
+  by a stated rule and refuses what is outside the profile; it claims no conformance.
 - `@ducatjs/money/ledger/statements`: `parseCamt053` reads camt.053.001.02–.13 text into
   frozen statements, signed balances and entries, keeping pending entries and batch details without
   making or posting transactions. The reference lists the compared sources and the reader's limits;
