@@ -58,6 +58,7 @@ describe('export surface', () => {
     for (const entry of [root, fn, all]) {
       expect(Object.keys(entry)).not.toContain('parseCamt053');
       expect(Object.keys(entry)).not.toContain('parseMt940');
+      expect(Object.keys(entry)).not.toContain('parseOfx');
     }
   });
 

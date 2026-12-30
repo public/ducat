@@ -51,6 +51,7 @@ import { reconcile, settlement } from '../../src/reconcile.js';
 import { invoice } from '../../src/invoice.js';
 import { parseCamt053 } from '../../src/statements.js';
 import { parseMt940 } from '../../src/mt940.js';
+import { parseOfx } from '../../src/ofx.js';
 import {
   assess,
   levyRule,
@@ -2028,6 +2029,7 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.invoice': { expects: ['result'], checkRow: checkInvoiceRow },
   'ledger.parseCamt053': { expects: ['result'], checkRow: checkStatementRow(parseCamt053, 'xml') },
   'ledger.parseMt940': { expects: ['result'], checkRow: checkStatementRow(parseMt940, 'text') },
+  'ledger.parseOfx': { expects: ['result'], checkRow: checkStatementRow(parseOfx, 'text') },
   'ledger.oldestFirst': { expects: ['result'], checkRow: checkOrderRow(oldestFirst) },
   'ledger.newestFirst': { expects: ['result'], checkRow: checkOrderRow(newestFirst) },
   ...RATE_OPERATIONS,

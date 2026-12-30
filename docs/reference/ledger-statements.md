@@ -1,6 +1,6 @@
 # `@ducatjs/money/ledger/statements`
 
-`parseCamt053` reads statement entries from a **string** containing camt.053 XML. It does not make transactions, match entries, write statements, fetch anything, or read camt.052, camt.054 or OFX. [`parseMt940`](#parsemt940) reads a bounded profile of MT940 text into the same [`Statement`](#parsecamt053) shape. This entry registers the ISO currency table; it does not load `/ledger` and is not re-exported by `/fn` or `/all`.
+`parseCamt053` reads statement entries from a **string** containing camt.053 XML. It does not make transactions, match entries, write statements, fetch anything, or read camt.052 or camt.054. [`parseMt940`](#parsemt940) reads a bounded profile of MT940 text, and [`parseOfx`](#parseofx) one of OFX bank and card statements, into the same [`Statement`](#parsecamt053) shape. This entry registers the ISO currency table; it does not load `/ledger` and is not re-exported by `/fn` or `/all`.
 
 For the camt.053 reader the XSDs for camt.053.001.01 through .13, distributed in `camt-parser@2.1.0`, were compared with each other and with six npm parsers: `@stmtrecon/parser@1.1.0`, `dsh-bankrec@0.2.16`, `camt-parser@2.1.0`, `@financica/camt053@0.4.0`, `@fin.cx/camt@2.2.1` and `@ekwo-ai/bank-statement-formats@0.38.0`. The standard's text was not read. This page does not claim conformance or that a particular bank's files are read. The examples and fixtures are invented; their account identifiers are obvious examples, not real IBANs.
 
@@ -65,7 +65,7 @@ Every `Ntry` is returned, including pending and other entries. A batch remains *
 
 The output does not preserve pages, batch counts, charges, parties or entry summaries. A file may be one page of several: `parseCamt053` does **not** require opening balance plus booked entries to equal closing balance. [Read a bank statement](../how-to/read-a-bank-statement.md) shows that comparison as a caller's check, including a file with a missing entry.
 
-`parseMt940` returns the same shape. An OFX `STMTTRN` could fill the amount from `TRNAMT`, the booked date from `DTPOSTED` and a reference from `FITID`; that is a mapping example, not a reader or a promise about that format.
+[`parseMt940`](#parsemt940) and [`parseOfx`](#parseofx) return the same shape.
 
 ### Dates
 
@@ -148,3 +148,79 @@ A six-digit date is `20YY-MM-DD`: only 2000 to 2099, with no pivot to 1900, no c
 ### Errors and limits
 
 A non-string throws `TypeError`. A syntactically valid but unknown currency throws `RangeError`. Everything else refused throws `SyntaxError`. Errors name the message, counted from 0, the line of the file, counted from 1, and a fixed reason (a bare carriage return and an empty file name no message); they repeat nothing read from the file. The result and everything in it are frozen. Work is linear in the length of the text.
+
+## `parseOfx`
+
+<!-- doctest: skip (declarations) -->
+
+```ts
+function parseOfx(text: string): readonly Statement[];
+```
+
+It reads one **decoded** OFX document, 1.x SGML or 2.x XML, and returns a [`Statement`](#parsecamt053) for every bank and card statement response, in file order. It reads all of them or throws: it never returns the good part of a bad file. It does not merge accounts or responses, sort, remove repeated rows, apply corrections, match, post, write or fetch. What it accepts is a **bounded profile**, not general OFX. The implementations compared, `ofx4js@2.1.0` (for the data model), `ofx-js@1.1.2`, `ofx-typed@0.1.0`, `ofx-qbo-parser@0.1.0` and `open-statements@0.2.1`, disagree on truncated files, statuses, dates and default currencies. No OFX specification text was read. This page does not claim conformance, or that a particular bank's files are read. See [Read a bank statement](../how-to/read-a-bank-statement.md#read-an-ofx-file) for an example.
+
+### The two dialects
+
+A text that starts, after an optional byte order mark, with `OFXHEADER:` is SGML. Anything else is read as XML, and is never retried as SGML.
+
+**SGML** starts with `KEY:VALUE` lines in printable ASCII, ending LF or CRLF, then a blank line:
+
+```text
+OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+COMPRESSION:NONE
+CHARSET:1252
+
+<OFX>
+<SIGNONMSGSRSV1>…
+```
+
+The first five must each be there once, in any order after the first, with those values (`VERSION` any `1nn`). Other keys may each stand once and are not used: `CHARSET` and `ENCODING` do not decode anything, you do. The body has one root element. Tag names are capitals, digits, `.` and `_`, without attributes; there are no comments, CDATA sections or processing instructions. A value that is not blank may leave out its end tag. An empty value needs it, and so does every element that holds elements. Spaces, tabs and line ends around a value are trimmed, CRLF inside it becomes LF, and `&amp;`, `&lt;` and `&gt;` are decoded once; any other `&` stays as written.
+
+**XML** is read by the same XML reader as [camt.053](#xml-and-errors): well-formed, no DOCTYPE, no user-defined entities. That includes a document with no XML declaration and no OFX instruction. The declaration is optional, and so is `<?OFX …?>` before the root, which if present stands once and has quoted attributes: `OFXHEADER="200"`, `VERSION="2nn"`, and `SECURITY` and `COMPRESSION` only as `NONE` if given. Other attributes of it are not used. Attributes of elements without a namespace are ignored. **Any namespace is refused**: a prefix on an element or attribute, `xml:lang` included, or an `xmlns` declaration.
+
+### What is read
+
+```text
+OFX
+  SIGNONMSGSRSV1 / SONRS / STATUS
+  BANKMSGSRSV1 / STMTTRNRS / TRNUID, STATUS, STMTRS
+    STMTRS: CURDEF, BANKACCTFROM / ACCTID, BANKTRANLIST, LEDGERBAL?, AVAILBAL?
+      BANKTRANLIST: DTSTART, DTEND, STMTTRN…
+  CREDITCARDMSGSRSV1 / CCSTMTTRNRS / TRNUID, STATUS, CCSTMTRS
+    CCSTMTRS: as STMTRS, with CCACCTFROM
+```
+
+There is one sign-on response and at least one statement response; each message set stands at most once, may hold several responses, and no other message set is accepted. Every `STATUS` has `CODE` `0`, written exactly so, and `SEVERITY` if present is `INFO` or `WARN`. One failed response refuses the file.
+
+| field                            | becomes                                                            |
+| -------------------------------- | ------------------------------------------------------------------ |
+| `TRNUID`                         | `id`, which need not be unique                                     |
+| `CURDEF`                         | `account.currency`, and the currency of every amount               |
+| `ACCTID`                         | `account.other`; never taken to be an IBAN                         |
+| `LEDGERBAL`, `AVAILBAL`          | balances `proprietary: 'LEDGERBAL'` or `'AVAILBAL'`, in file order |
+| `BALAMT`, `DTASOF`               | a balance's `amount` and `date`                                    |
+| `TRNAMT`                         | an entry's `amount`, **signed as written**                         |
+| `DTPOSTED`                       | `booked`                                                           |
+| `FITID`                          | `reference`, which is not promised to be unique                    |
+| `NAME` or `PAYEE`/`NAME`, `MEMO` | `text`, the nonempty ones joined with a line feed                  |
+
+Neither balance is an opening or a closing balance, and no balance is checked against the entries. Each row has `status: 'booked'`, `reversal: false`, empty `details`, no `valued` date and no `statusCode`. **`booked` is not permission to post**, and does not say that the list is complete or that its rows are unique: rows that are equal in every field are all returned.
+
+The sign of `TRNAMT` is not changed, for bank and for card statements alike, and `TRNTYPE` never changes it. In the invented examples here money leaving the account is negative, but nothing checks that a file means it so, and ducat makes no claim about the sign convention of card statements: check it against your own account.
+
+`TRNTYPE` must be capital letters and not `HOLD`; it is not returned. Not returned either: `BANKID`, `BRANCHID`, the account type, times of day and time zones, the list's `DTSTART` and `DTEND` (which are checked), other references and any other element.
+
+### Values
+
+An amount is an optional sign, digits, and optionally a dot followed by digits. No comma, grouping, exponent or space. It is read as decimal text, within the limits of the camt.053 reader: at most 18 significant digits and 5 fraction digits, not counting leading zeros and trailing fraction zeros. Its scale is the larger of the currency's exponent and the decimals counted, and zero is never negative zero. `CURDEF` is three capital letters.
+
+A date is `YYYYMMDD`, optionally with `HHMMSS` and then optionally `.` and 1 to 3 digits, then optionally a zone `[offset]` or `[offset:name]`: an offset of at most 14 hours either way with up to 2 decimals, and a name of ASCII letters, digits, `_`, `+` and `-`. The calendar and clock are checked (year 0001 to 9999, no hour 24, no leap second). The result is the day **as written**: no time zone shifts it, and no clock or locale is used.
+
+### Refusals
+
+So that data is not booked wrongly or lost, these are refused **wherever they stand**, even empty and even beside the data that is read: `BANKTRANLISTP` and `STMTTRNP` (pending rows), `CORRECTFITID` and `CORRECTACTION` (corrections), `CURRENCY` and `ORIGCURRENCY` (amounts in another currency). Also refused, anywhere but its place above, is each of `STMTTRNRS`, `CCSTMTTRNRS`, `STMTRS`, `CCSTMTRS`, `CURDEF`, `BANKACCTFROM`, `CCACCTFROM`, `BANKTRANLIST`, `STMTTRN`, `TRNAMT`, `LEDGERBAL`, `AVAILBAL`, `BALAMT` and `STATUS` (the sign-on's and each response's). Other elements outside their place, known ones such as `FITID`, `DTPOSTED` or `TRNUID` among them, are skipped in the supported aggregates. This is stricter than a reader needs for files where such an element is harmless. A field that is read and stands twice, both `NAME` and `PAYEE`, elements inside a value and text between elements are refused too.
+
+A non-string throws `TypeError`. A valid-looking but unknown currency throws `RangeError`. Everything else refused throws `SyntaxError`. Messages name a line or the statement and entry, counted from 0, a known element and a fixed reason; they repeat no identifier, value or message of the file. When a file has several faults, which one is reported is not specified. The result and everything in it are frozen. Work is linear in the length of the text, and nesting does not use the JavaScript stack.

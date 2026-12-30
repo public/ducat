@@ -68,7 +68,7 @@ lots, "Book values" but not revaluation), independently of ducat's TypeScript:
     spec/vectors/ledger/book.json
     spec/vectors/ledger/invoice.json
     spec/vectors/ledger/statements.json (XML and Decimal model in statement_vectors.py,
-                                        MT940 in mt940_vectors.py)
+                                        MT940 in mt940_vectors.py, OFX in ofx_vectors.py)
 
 checked by test/spec.test.ts.
 
@@ -88,6 +88,7 @@ sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 from spec_vectors import ISO4217_PUBLISHED, file_text, vector_path, write_or_check  # noqa: E402
 from statement_vectors import statement_rows  # noqa: E402
 from mt940_vectors import mt940_rows  # noqa: E402
+from ofx_vectors import ofx_rows  # noqa: E402
 
 SEED = 20261226
 GENERATOR_VERSION = "4"
@@ -6153,16 +6154,17 @@ def build_statements() -> str:
     return file_text(
         "ledger",
         "statements",
-        "Bank statement entries from camt.053 XML and MT940 text.",
+        "Bank statement entries from camt.053 XML, MT940 text and OFX documents.",
         {
             "source": "python-decimal",
             "generator": {"name": "scripts/gen-ledger-vectors.py", "version": GENERATOR_VERSION},
-            "method": "Independent XML, MT940, calendar and Decimal models from the statement design.",
+            "method": "Independent XML, MT940, OFX, calendar and Decimal models from the statement design.",
             "data": {"iso4217": ISO4217_PUBLISHED},
         },
         [
             {"op": "ledger.parseCamt053", "description": "One case per row.", "rows": statement_rows()},
             {"op": "ledger.parseMt940", "description": "One case per row.", "rows": mt940_rows()},
+            {"op": "ledger.parseOfx", "description": "One case per row.", "rows": ofx_rows()},
         ],
     )
 

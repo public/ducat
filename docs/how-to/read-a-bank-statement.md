@@ -1,6 +1,6 @@
 # Read a bank statement
 
-Read a camt.053 XML **string** (or [MT940 text](#read-an-mt940-file)), check that its account is the one you intend to book, and look only at booked entries before posting. Booked status alone does not identify the kind of movement or establish that it should be posted to these books. [`parseCamt053`](../reference/ledger-statements.md) returns every entry, including pending ones; it makes no transactions and does not check opening against closing balance. This example is invented, including the account identifier and the references.
+Read a camt.053 XML **string** (or [MT940 text](#read-an-mt940-file), or [an OFX document](#read-an-ofx-file)), check that its account is the one you intend to book, and look only at booked entries before posting. Booked status alone does not identify the kind of movement or establish that it should be posted to these books. [`parseCamt053`](../reference/ledger-statements.md) returns every entry, including pending ones; it makes no transactions and does not check opening against closing balance. This example is invented, including the account identifier and the references.
 
 ## Read, check and reconcile
 
@@ -170,3 +170,55 @@ total.equals(closing.amount); // → true
 ```
 
 That the balances agree is a check of this file, not proof that its rows are complete or right to post. Two rows with the same references and amounts are returned twice, and a row without an entry date has no `booked` date: decide what date your books need rather than assuming the value date.
+
+## Read an OFX file
+
+[`parseOfx`](../reference/ledger-statements.md#parseofx) takes a decoded OFX 1.x or 2.x document and returns one statement per response, for a bounded profile of the format. Decode the file with the encoding its header states. The account is whatever `ACCTID` says, and the signs are the file's. This file is invented.
+
+```ts
+import '@ducatjs/money'; // the methods of Money, such as add
+import { parseOfx } from '@ducatjs/money/ledger/statements';
+
+const file = `OFXHEADER:100
+DATA:OFXSGML
+VERSION:102
+SECURITY:NONE
+COMPRESSION:NONE
+
+<OFX>
+<SIGNONMSGSRSV1><SONRS><STATUS><CODE>0<SEVERITY>INFO</STATUS></SONRS></SIGNONMSGSRSV1>
+<BANKMSGSRSV1>
+<STMTTRNRS>
+<TRNUID>example-1
+<STATUS><CODE>0<SEVERITY>INFO</STATUS>
+<STMTRS>
+<CURDEF>EUR
+<BANKACCTFROM><ACCTID>EXAMPLE-ACCOUNT</BANKACCTFROM>
+<BANKTRANLIST>
+<DTSTART>20261201
+<DTEND>20261231
+<STMTTRN><TRNTYPE>CREDIT<DTPOSTED>20261230235959[-5:EST]<TRNAMT>25.00<FITID>row-1<NAME>Example payer</STMTTRN>
+<STMTTRN><TRNTYPE>DEBIT<DTPOSTED>20261231<TRNAMT>-10.00<FITID>row-2<MEMO>Example fee</STMTTRN>
+</BANKTRANLIST>
+<LEDGERBAL><BALAMT>115.00<DTASOF>20261231</LEDGERBAL>
+</STMTRS>
+</STMTTRNRS>
+</BANKMSGSRSV1>
+</OFX>
+`;
+
+const statement = parseOfx(file)[0]!;
+if (statement.account.other !== 'EXAMPLE-ACCOUNT' || statement.account.currency !== 'EUR') {
+  throw new Error('Check the account and currency');
+}
+
+statement.entries.map((item) => String(item.amount)); // → ['25.00 EUR', '-10.00 EUR']
+// The day as written: 23:59 at -5 is not moved to the next day.
+statement.entries.map((item) => item.booked); // → ['2026-12-30', '2026-12-31']
+statement.entries.map((item) => item.text); // → ['Example payer', 'Example fee']
+
+// A ledger balance on a date, not an opening or a closing balance: there is nothing to add up to.
+statement.balances.map((item) => [item.proprietary, String(item.amount)]); // → [['LEDGERBAL', '115.00 EUR']]
+```
+
+`FITID` is returned as `reference` and need not be unique, and equal rows are returned as often as they stand. Before posting, give each row an identifier of your own that stays the same across retries and overlapping downloads, and check that the signs mean what your books expect, above all for a card.

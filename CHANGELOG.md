@@ -17,6 +17,10 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- `parseOfx` in `@ducatjs/money/ledger/statements` reads a bounded profile of OFX 1.x SGML and 2.x
+  XML bank and card statements into the same frozen statements. It returns amounts signed as written,
+  reads the whole file or refuses it, and refuses pending, corrected and foreign-currency rows. It
+  claims no conformance.
 - `parseMt940` in `@ducatjs/money/ledger/statements` reads a bounded profile of MT940 text, bare
   or in a FIN-style wrapper, into the same frozen statements. It infers the year of an entry date
   by a stated rule and refuses what is outside the profile; it claims no conformance.

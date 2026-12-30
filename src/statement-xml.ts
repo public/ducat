@@ -350,6 +350,7 @@ export function readStatementXml(input: string): XmlElement {
       const expanded = new Map<Namespace, Set<string>>();
       for (const [key, value] of rawAttrs) {
         if (key === 'xmlns' || key.startsWith('xmlns:')) {
+          node.attrs[key] = value;
           continue;
         }
         const [attrPrefix, attrName] = split(key);
@@ -360,9 +361,8 @@ export function readStatementXml(input: string): XmlElement {
         }
         names.add(attrName);
         expanded.set(attrNs, names);
-        if (attrNs === noNamespace) {
-          node.attrs[attrName] = value;
-        }
+        // A qualified name is kept whole, so it can't be taken for an unqualified one.
+        node.attrs[attrNs === noNamespace ? attrName : key] = value;
       }
       if (stack.length) {
         stack[stack.length - 1]!.node.children.push(node);
