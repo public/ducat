@@ -828,6 +828,28 @@ milestone 1).
   on a missing or extra section, an unknown input, or a licence that doesn't follow. A new data input means a new
   entry in its `INPUTS` and a section in the NOTICE of each crate that embeds it.
 
+## Levy rules
+
+`ducat::levies` (feature `levies`, on by default; only `alloc` and the core are needed) checks the
+rules of ducat's [`levyRule`](../../docs/reference/levies.md). It doesn't assess them: `assess` and
+everything it returns are still to be ported.
+
+- **Built, not read.** A rule is made with typed values and a builder, so most wrong types can't be
+  written. It is opaque: nothing can be changed or read back, and there is no JSON or serde form.
+  Getters can be added when assessment or a caller needs them. The conformance runner has its own
+  reader of the vectors' JSON, which is not an API.
+- **`==` is not by value.** A rate keeps its decimals' text, so `"5"` differs from `"5.00"`; a
+  threshold or bound keeps the places written, so it does too; and a default that is given (a
+  scale, a mode, a base) differs from one left out.
+- **Levy modes are `ducat::Rounding`**, and `build` refuses `Ceil`, `Floor`, `HalfCeil` and
+  `HalfFloor`, which don't mirror a credit note.
+- **Errors** are `Error::LevyRule`, with a `RuleFault` and the position of the levy at fault. They
+  never quote the rule, so it has no names or figures in them.
+- **One exponent per code.** A `CurrencyCode` carries its exponent and `custom` accepts any, so a
+  rule that uses one code with two exponents is refused. TypeScript's registry can't express it.
+- **Untrusted rules** need a size bound first: rates nest at most 10 deep, but neither the digits of
+  a decimal nor the number of levies is limited.
+
 ## Working rules
 - Conventional Commits, and no AI attribution in commits or PRs (ducat's rule).
 - Pull requests to ducat's repository, titled as Conventional Commits with the `rust` scope.

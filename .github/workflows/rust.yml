@@ -169,6 +169,7 @@ jobs:
       - run: cargo build -p ducat-words --lib --locked --no-default-features --features en,de,fr,es,it,nl,pt,cldr-names --target thumbv7em-none-eabihf
       - run: cargo build -p ducat-format --lib --locked --no-default-features --features en --target thumbv7em-none-eabihf
       - run: cargo build -p ducat --lib --locked --no-default-features --features cash,policy,currencies,historic,territories,crypto,stripe,adyen,checkout,paypal,braintree,klarna --target thumbv7em-none-eabihf
+      - run: cargo build -p ducat --lib --locked --no-default-features --features levies --target thumbv7em-none-eabihf
 
   lint:
     name: fmt, clippy and docs
@@ -206,6 +207,7 @@ jobs:
       - run: cargo clippy -p ducat --lib --no-default-features --features policy --locked -- -D warnings
       - run: cargo clippy -p ducat --lib --no-default-features --features pricing --locked -- -D warnings
       - run: cargo clippy -p ducat --lib --no-default-features --features math --locked -- -D warnings
+      - run: cargo clippy -p ducat --lib --no-default-features --features levies --locked -- -D warnings
       - run: cargo clippy -p ducat --lib --no-default-features --features cash --locked -- -D warnings
       - run: cargo clippy -p ducat --lib --no-default-features --features currencies --locked -- -D warnings
       - run: cargo clippy -p ducat --lib --no-default-features --features historic --locked -- -D warnings

@@ -90,6 +90,8 @@ mod int;
 #[cfg(feature = "iso")]
 pub mod iso;
 mod kind;
+#[cfg(feature = "levies")]
+pub mod levies;
 #[cfg(feature = "math")]
 pub mod math;
 #[cfg(feature = "policy")]

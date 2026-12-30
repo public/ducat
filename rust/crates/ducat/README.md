@@ -27,7 +27,8 @@ assert_eq!(Money::<Eur>::try_from(any)?, "12.34".parse::<Money<Eur>>()?);
 ```
 
 Beyond the core (parsing, rounding, arithmetic, conversion at a rate, comparison, serde), Cargo
-features add allocation and splits, cash rounding, tax, `Fixed` decimals, `ExactMoney`, exchange
+features add allocation and splits, cash rounding, tax,
+rules for levies (checked, not yet assessed), `Fixed` decimals, `ExactMoney`, exchange
 rates and the rate-source parsers (ECB, Bank of Canada, Federal Reserve, Bank of England, HMRC,
 Stripe, Adyen), finance and Excel's functions, rounding policies, pricing, wire formats, currency
 data and payment processors' amounts. Most are on by default; the core needs only `alloc`

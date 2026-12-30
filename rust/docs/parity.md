@@ -348,23 +348,24 @@ Not ported yet: with the ledger. It also re-exports `Output` from `./ledger`, wh
 
 ### `./levies`
 
-Not ported yet: Rust follows once the format has settled (ducat-eg3.2 to .5), over the same vectors.
+[`ducat::levies`](../crates/ducat/src/levies.rs) (feature `levies`) checks rules only. Assessment
+isn't ported: Rust follows once the format has settled (ducat-eg3.2 to .5), over the same vectors.
 
 | TS | Rust | status | note |
 |---|---|---|---|
 | `Assessment` | | missing | |
-| `Bound` | | missing | |
-| `Condition` | | missing | |
+| `Bound` | `ducat::levies::Bound` | divergent: [built, not read](design.md#levy-rules) | `Bound::new(per, amount, currency)`; `per` is a `Scope` |
+| `Condition` | `ducat::levies::Condition` | divergent: [built, not read](design.md#levy-rules) | `Condition::new`; `is` is a `Comparison`, `on` a `Scope` |
 | `Conversion` | | missing | |
 | `LevyCell` | | missing | |
 | `LevyDocument` | | missing | |
-| `LevyRate` | | missing | |
-| `LevyRule` | | missing | |
+| `LevyRate` | `ducat::levies::LevyRate` | divergent: [built, not read](design.md#levy-rules) | `percent`, `per_unit`, `sum`, `greatest`, `least` |
+| `LevyRule` | `ducat::levies::LevyRule` | divergent: [built, not read](design.md#levy-rules) | checked and opaque; no JSON form |
 | `LevyTotal` | | missing | |
-| `Mode` | | missing | |
-| `Rounding` | | missing | |
+| `Mode` | `ducat::Rounding` | divergent: [built, not read](design.md#levy-rules) | four modes are refused by `build` |
+| `Rounding` | `ducat::levies::LevyRounding`, `PayableRounding` | divergent: [built, not read](design.md#levy-rules) | |
 | `assess` | | missing | |
-| `levyRule` | | missing | |
+| `levyRule` | `LevyRule::builder`, `LevyRuleBuilder::build` | divergent: [built, not read](design.md#levy-rules) | also `Levy`, `Level`, `Prices`, `RuleFault` |
 
 ### `./math`
 
@@ -1482,7 +1483,7 @@ Every `missing` row, grouped into pull requests in the order users would hit the
 proposals.
 
 1. The ledger, once the TypeScript API is used (`./ledger`, design: [A ledger](../../docs/explanation/ledger-design.md)): `./ledger` `AccountType`, `./ledger` `Carried`, `./ledger` `Carrying`, `./ledger` `ChartEntry`, `./ledger` `ExchangeFields`, `./ledger` `Expectations`, `./ledger` `Journal`, `./ledger` `Journal#available`, `./ledger` `Journal#balance`, `./ledger` `Journal#byId`, `./ledger` `Journal#carried`, `./ledger` `Journal#carrying`, `./ledger` `Journal#get`, `./ledger` `Journal#holds`, `./ledger` `Journal#lastRecorded`, `./ledger` `Journal#post`, `./ledger` `Journal#transactions`, `./ledger` `Journal#unspent`, `./ledger` `Journal#trialBalance`, `./ledger` `LedgerConflictError`, `./ledger` `LedgerConflictError#name`, `./ledger` `LedgerConflictError#reason`, `./ledger` `LedgerStore`, `./ledger` `LedgerStore#commit`, `./ledger` `Leg`, `./ledger` `Output`, `./ledger` `Residual`, `./ledger` `SettlementFields`, `./ledger` `Transaction`, `./ledger` `TransactionFields`, `./ledger` `TransactionJSON`, `./ledger` `TrialBalance`, `./ledger` `UnbalancedTransactionError`, `./ledger` `UnbalancedTransactionError#imbalances`, `./ledger` `UnbalancedTransactionError#name`, `./ledger` `averageCost`, `./ledger` `checkCommit`, `./ledger` `credit`, `./ledger` `debit`, `./ledger` `exchange`, `./ledger` `journal`, `./ledger` `reversal`, `./ledger` `settle`, `./ledger` `transaction`, `./ledger` `transactionFromJSON`, `./ledger` `transactionToJSON`, `./ledger/revalue` `RevaluationFields`, `./ledger/revalue` `revalue`, `./ledger/reconcile` `Difference`, `./ledger/reconcile` `Entry`, `./ledger/reconcile` `ItemFields`, `./ledger/reconcile` `Pair`, `./ledger/reconcile` `reconcile`, `./ledger/reconcile` `Reconciliation`, `./ledger/reconcile` `settlement`, `./ledger/invoice` `InvoiceFields`, `./ledger/invoice` `invoice`, `./ledger/statements` `Statement`, `./ledger/statements` `StatementBalance`, `./ledger/statements` `StatementDetail`, `./ledger/statements` `StatementEntry`, `./ledger/statements` `parseCamt053`, `./ledger/statements` `parseMt940`, `./ledger/statements` `parseOfx`, `./ledger/utxo` `BuyFields`, `./ledger/utxo` `ExactSelection`, `./ledger/utxo` `Provenance`, `./ledger/utxo` `Sale`, `./ledger/utxo` `Selection`, `./ledger/utxo` `SellFields`, `./ledger/utxo` `Strategy`, `./ledger/utxo` `buy`, `./ledger/utxo` `newestFirst`, `./ledger/utxo` `oldestFirst`, `./ledger/utxo` `output`, `./ledger/utxo` `outputsOf`, `./ledger/utxo` `provenance`, `./ledger/utxo` `select`, `./ledger/utxo` `selectExact`, `./ledger/utxo` `sell`, `./ledger/utxo` `spend`.
-2. Taxes and duties, once their format has settled (`./levies`, design: [Taxes and duties](../../docs/explanation/tax-design.md)): `./levies` `Assessment`, `./levies` `Bound`, `./levies` `Condition`, `./levies` `Conversion`, `./levies` `LevyCell`, `./levies` `LevyDocument`, `./levies` `LevyRate`, `./levies` `LevyRule`, `./levies` `LevyTotal`, `./levies` `Mode`, `./levies` `Rounding`, `./levies` `assess`, `./levies` `levyRule`.
+2. Assessing levies, once their format has settled (`./levies`, design: [Taxes and duties](../../docs/explanation/tax-design.md)): `./levies` `Assessment`, `./levies` `Conversion`, `./levies` `LevyCell`, `./levies` `LevyDocument`, `./levies` `LevyTotal`, `./levies` `assess`.
 
 ### Follow-ups, not parity
 

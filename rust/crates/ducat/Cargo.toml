@@ -16,7 +16,7 @@ categories = ["finance", "mathematics", "no-std", "data-structures"]
 include = ["/src/**", "/Cargo.toml", "/README.md", "/LICENSE", "/LICENSE-UNICODE", "/NOTICE"]
 
 [features]
-default = ["std", "iso", "serde", "allocate", "cash", "tax", "fixed", "exact", "convert", "finance", "excel", "policy", "pricing", "math", "currencies", "historic", "territories", "crypto", "stripe", "adyen", "checkout", "paypal", "braintree", "klarna", "ecb", "boc", "fed", "boe", "hmrc", "history", "stripe-fx", "adyen-fx", "wire"]
+default = ["std", "iso", "serde", "allocate", "cash", "tax", "fixed", "exact", "convert", "finance", "excel", "policy", "pricing", "math", "levies", "currencies", "historic", "territories", "crypto", "stripe", "adyen", "checkout", "paypal", "braintree", "klarna", "ecb", "boc", "fed", "boe", "hmrc", "history", "stripe-fx", "adyen-fx", "wire"]
 ## The standard library. The core needs only `alloc`; `Error` implements `core::error::Error` either way.
 std = ["serde?/std", "num-bigint/std", "num-integer/std", "num-traits/std"]
 ## A zero-sized marker type for every ISO 4217 currency (`ducat::iso::Eur`).
@@ -76,6 +76,8 @@ exact = []
 convert = ["exact"]
 ## Percentages, discounts, and adding and extracting tax (`ducat::tax`).
 tax = []
+## Checked rules for taxes, duties and fees (`ducat::levies`); assessing them isn't ported yet.
+levies = []
 ## `Fixed`, an exact decimal without a currency (`ducat::fixed`).
 fixed = []
 ## Day counts, interest, loan and savings schedules, discounted sums, Excel's NPV and IRR, and

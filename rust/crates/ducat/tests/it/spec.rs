@@ -29,6 +29,7 @@ use serde_json::Value;
 
 mod currency;
 mod excel;
+mod levies;
 mod policy_math;
 mod processors;
 mod rates;
@@ -84,7 +85,6 @@ const NOT_YET: &[(&str, &str)] = &[
     ("ledger.sell", "the ledger is not ported yet"),
     ("ledger.oldestFirst", "the ledger is not ported yet"),
     ("ledger.newestFirst", "the ledger is not ported yet"),
-    ("levies.levyRule", "levies are not ported yet"),
     ("levies.assess", "levies are not ported yet"),
 ];
 
@@ -792,6 +792,7 @@ fn row_op(op: &str) -> Option<RowOp> {
         .or_else(|| rates::row_op(op))
         .or_else(|| sources::row_op(op))
         .or_else(|| wire::row_op(op))
+        .or_else(|| levies::row_op(op))
     {
         return Some(run);
     }
