@@ -1,0 +1,4 @@
+// The statement entry registers ISO currencies without importing the ledger.
+import '../plugins/iso.js';
+
+export * from '../statements.js';

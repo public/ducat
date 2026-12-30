@@ -49,6 +49,7 @@ import {
 import { revalue } from '../../src/revalue.js';
 import { reconcile, settlement } from '../../src/reconcile.js';
 import { invoice } from '../../src/invoice.js';
+import { parseCamt053 } from '../../src/statements.js';
 import {
   assess,
   levyRule,
@@ -1727,6 +1728,24 @@ function invoiceRate(value: unknown): unknown {
     : value;
 }
 
+function checkStatementRow(row: Row): string[] {
+  let made: unknown;
+  try {
+    made = { statements: parseCamt053(row['xml'] as string) };
+  } catch (error) {
+    if (error instanceof SyntaxError) {
+      made = { error: 'syntax' };
+    } else if (error instanceof TypeError) {
+      made = { error: 'type' };
+    } else if (error instanceof RangeError) {
+      made = { error: 'range' };
+    } else {
+      throw error;
+    }
+  }
+  return sameAsJSON(made, row);
+}
+
 function checkInvoiceRow(row: Row): string[] {
   const made = ledgerOutcome(() => {
     const given = row['fields'];
@@ -1999,6 +2018,7 @@ export const TABLE_OPERATIONS: Record<string, TableOperation> = {
   'ledger.reconcile': { expects: ['result'], checkRow: checkReconcileRow },
   'ledger.settlement': { expects: ['result'], checkRow: checkSettlementRow },
   'ledger.invoice': { expects: ['result'], checkRow: checkInvoiceRow },
+  'ledger.parseCamt053': { expects: ['result'], checkRow: checkStatementRow },
   'ledger.oldestFirst': { expects: ['result'], checkRow: checkOrderRow(oldestFirst) },
   'ledger.newestFirst': { expects: ['result'], checkRow: checkOrderRow(newestFirst) },
   ...RATE_OPERATIONS,

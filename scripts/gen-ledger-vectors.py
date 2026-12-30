@@ -67,6 +67,7 @@ lots, "Book values" but not revaluation), independently of ducat's TypeScript:
     spec/vectors/ledger/select.json
     spec/vectors/ledger/book.json
     spec/vectors/ledger/invoice.json
+    spec/vectors/ledger/statements.json (XML and Decimal model in statement_vectors.py)
 
 checked by test/spec.test.ts.
 
@@ -84,6 +85,7 @@ from fractions import Fraction
 
 sys.dont_write_bytecode = True  # no __pycache__ in scripts/
 from spec_vectors import ISO4217_PUBLISHED, file_text, vector_path, write_or_check  # noqa: E402
+from statement_vectors import statement_rows  # noqa: E402
 
 SEED = 20261226
 GENERATOR_VERSION = "4"
@@ -6145,6 +6147,21 @@ def invoice_rows() -> list:
     return rows
 
 
+def build_statements() -> str:
+    return file_text(
+        "ledger",
+        "statements",
+        "Bank statement entries from camt.053 XML.",
+        {
+            "source": "python-decimal",
+            "generator": {"name": "scripts/gen-ledger-vectors.py", "version": GENERATOR_VERSION},
+            "method": "An independent XML and Decimal model from the statement design.",
+            "data": {"iso4217": ISO4217_PUBLISHED},
+        },
+        [{"op": "ledger.parseCamt053", "description": "One case per row.", "rows": statement_rows()}],
+    )
+
+
 def build_invoice() -> str:
     return file_text(
         "ledger",
@@ -6274,6 +6291,7 @@ if __name__ == "__main__":
             vector_path("ledger", "revalue"): build_revalue(),
             vector_path("ledger", "reconcile"): build_reconcile(),
             vector_path("ledger", "invoice"): build_invoice(),
+            vector_path("ledger", "statements"): build_statements(),
         },
         "python3 scripts/gen-ledger-vectors.py",
     )

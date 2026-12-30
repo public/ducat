@@ -54,6 +54,12 @@ const ROOT_FUNCTIONS = [
 ];
 
 describe('export surface', () => {
+  it('statement readers are not re-exported by the root, /fn or /all', () => {
+    for (const entry of [root, fn, all]) {
+      expect(Object.keys(entry)).not.toContain('parseCamt053');
+    }
+  });
+
   it('the root entry has the constructors and list functions, not the method forms', () => {
     const names = Object.keys(root);
     expect(METHOD_FORMS.filter((name) => names.includes(name))).toEqual([]);

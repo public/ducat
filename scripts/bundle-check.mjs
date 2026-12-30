@@ -96,6 +96,12 @@ const programs = [
     code: `import '@ducatjs/money/iso'; import { money } from '@ducatjs/money/fn'; const m = money('1', 'KWD'); ${PROBE}`,
   },
   {
+    name: '/ledger/statements alone, without the ledger',
+    expect: 'no ledger',
+    absent: ['Unbalanced transaction'],
+    code: `import { parseCamt053 } from '@ducatjs/money/ledger/statements'; try { parseCamt053(''); } catch { console.log('no ledger'); }`,
+  },
+  {
     // the entry imports only types from /levies: the tax engine is not in its bundle
     name: '/ledger/invoice alone, without the levy engine',
     expect: 'no levy engine',

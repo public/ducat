@@ -1222,6 +1222,7 @@
         "ledger.reconcile",
         "ledger.settlement",
         "ledger.invoice",
+        "ledger.parseCamt053",
         "ledger.oldestFirst",
         "ledger.newestFirst",
         "ledger.averageCost",
@@ -4064,6 +4065,15 @@
                   "$ref": "#/$defs/rows/ledger.settlement"
                 }
               }
+            }
+          }
+        },
+        {
+          "if": { "type": "object", "properties": { "op": { "const": "ledger.parseCamt053" } } },
+          "then": {
+            "type": "object",
+            "properties": {
+              "rows": { "type": "array", "items": { "$ref": "#/$defs/rows/ledger.parseCamt053" } }
             }
           }
         },
@@ -9567,6 +9577,33 @@
           }
         }
       },
+      "ledger.parseCamt053": {
+        "type": "object",
+        "required": ["description", "xml", "result"],
+        "additionalProperties": false,
+        "properties": {
+          "description": { "type": "string" },
+          "xml": { "type": ["string", "null"] },
+          "result": {
+            "oneOf": [
+              {
+                "type": "object",
+                "required": ["statements"],
+                "additionalProperties": false,
+                "properties": {
+                  "statements": { "type": "array", "items": { "$ref": "#/$defs/statement" } }
+                }
+              },
+              {
+                "type": "object",
+                "required": ["error"],
+                "additionalProperties": false,
+                "properties": { "error": { "enum": ["type", "range", "syntax"] } }
+              }
+            ]
+          }
+        }
+      },
       "ledger.invoice": {
         "type": "object",
         "required": ["description", "fields", "result"],
@@ -10198,6 +10235,81 @@
         }
       },
       "additionalProperties": false
+    },
+    "statementMoney": {
+      "type": "object",
+      "required": ["amount", "currency"],
+      "additionalProperties": false,
+      "properties": {
+        "amount": { "$ref": "#/$defs/decimal" },
+        "currency": { "$ref": "#/$defs/currency" }
+      }
+    },
+    "statementDetail": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "amount": { "$ref": "#/$defs/statementMoney" },
+        "endToEndId": { "type": "string" },
+        "transactionId": { "type": "string" },
+        "text": { "type": "string" }
+      }
+    },
+    "statement": {
+      "type": "object",
+      "required": ["id", "account", "balances", "entries"],
+      "additionalProperties": false,
+      "properties": {
+        "id": { "type": "string" },
+        "account": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "iban": { "type": "string" },
+            "other": { "type": "string" },
+            "currency": { "type": "string" }
+          }
+        },
+        "balances": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["amount", "date"],
+            "additionalProperties": false,
+            "oneOf": [
+              { "properties": { "code": true }, "required": ["code"] },
+              { "properties": { "proprietary": true }, "required": ["proprietary"] }
+            ],
+            "properties": {
+              "code": { "type": "string" },
+              "proprietary": { "type": "string" },
+              "subtype": { "type": "string" },
+              "amount": { "$ref": "#/$defs/statementMoney" },
+              "date": { "$ref": "#/$defs/date" }
+            }
+          }
+        },
+        "entries": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "required": ["amount", "status", "reversal", "details"],
+            "additionalProperties": false,
+            "properties": {
+              "amount": { "$ref": "#/$defs/statementMoney" },
+              "booked": { "$ref": "#/$defs/date" },
+              "valued": { "$ref": "#/$defs/date" },
+              "status": { "enum": ["booked", "pending", "other"] },
+              "statusCode": { "type": "string" },
+              "reversal": { "type": "boolean" },
+              "reference": { "type": "string" },
+              "bankReference": { "type": "string" },
+              "text": { "type": "string" },
+              "details": { "type": "array", "items": { "$ref": "#/$defs/statementDetail" } }
+            }
+          }
+        }
+      }
     },
     "ledgerTransaction": {
       "type": "object",

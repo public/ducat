@@ -170,7 +170,7 @@ books.balance('assets:bank').get('EUR'); // → 120.00 EUR
 
 ## Credit a whole invoice
 
-Negating every amount and every quantity of the document, with the same rates, makes every figure of the assessment negated. `invoice` posts it as the exact negation of the sale, leg for leg and note for note, so the two cancel. If a quantity is left positive, a `perUnit` levy is not negated: on a zero-price line it posts the same legs again, booking the levy twice, while with a nonzero price `assess` throws a `RangeError` for opposite signs.
+Negating every amount and every quantity of the document, with the same rates, makes every figure of the assessment negated. `invoice` posts it as the exact negation of the sale, leg for leg and note for note, so the two cancel. If a quantity is left positive, a `perUnit` levy is not negated: when the sum of the line's amounts, converted, is zero it posts the same legs again, booking the levy twice, while when that sum is not zero `assess` throws a `RangeError` for opposite signs.
 
 ```ts
 import { money } from '@ducatjs/money';
@@ -286,7 +286,7 @@ sale.residuals?.map(({ on, account, amount }) => `${on} ${account} ${amount}`); 
 
 ## Imports
 
-An import is not covered by `invoice`: `party` is one counterparty, which owes the whole payable for a sale and is owed it for a purchase. For an import, duty and import VAT are owed to customs, not to `party`, and import VAT that is reclaimed is booked to an asset account while the price is owed to the supplier. Post the legs by hand from `net`, `totals` and `adjustment`:
+An import is not covered by `invoice`: `party` is one counterparty, which owes the whole payable for a sale and is owed it for a purchase. In the example below, duty and import VAT are owed to customs, not to `party`, and import VAT that is reclaimed is booked to an asset account while the price is owed to the supplier. Post the legs by hand from `net`, `totals` and `adjustment`:
 
 ```ts
 import { money } from '@ducatjs/money';

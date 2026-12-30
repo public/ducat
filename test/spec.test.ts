@@ -58,7 +58,7 @@ const CASES_PER_AREA: Record<string, number> = {
   wire: 790,
   format: 8390,
   parse: 3525,
-  ledger: 3228,
+  ledger: 3411,
   levies: 1781,
 };
 

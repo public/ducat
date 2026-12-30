@@ -1,0 +1,84 @@
+# `@ducatjs/money/ledger/statements`
+
+`parseCamt053` reads statement entries from a **string** containing camt.053 XML. It does not make transactions, match entries, write statements, fetch anything, or read camt.052, camt.054, MT940 or OFX. This entry registers the ISO currency table; it does not load `/ledger` and is not re-exported by `/fn` or `/all`.
+
+For this reader the XSDs for camt.053.001.01 through .13, distributed in `camt-parser@2.1.0`, were compared with each other and with six npm parsers: `@stmtrecon/parser@1.1.0`, `dsh-bankrec@0.2.16`, `camt-parser@2.1.0`, `@financica/camt053@0.4.0`, `@fin.cx/camt@2.2.1` and `@ekwo-ai/bank-statement-formats@0.38.0`. The standard's text was not read. This page does not claim conformance or that a particular bank's files are read. The examples and fixtures are invented; their account identifiers are obvious examples, not real IBANs.
+
+## `parseCamt053`
+
+<!-- doctest: skip (declarations) -->
+
+```ts
+import type { Money } from '@ducatjs/money';
+
+interface StatementBalance {
+  readonly code?: string;
+  readonly proprietary?: string;
+  readonly subtype?: string;
+  readonly amount: Money;
+  readonly date: string;
+}
+interface StatementDetail {
+  readonly amount?: Money;
+  readonly endToEndId?: string;
+  readonly transactionId?: string;
+  readonly text?: string;
+}
+interface StatementEntry {
+  readonly amount: Money;
+  readonly booked?: string;
+  readonly valued?: string;
+  readonly status: 'booked' | 'pending' | 'other';
+  readonly statusCode?: string;
+  readonly reversal: boolean;
+  readonly reference?: string;
+  readonly bankReference?: string;
+  readonly text?: string;
+  readonly details: readonly StatementDetail[];
+}
+interface Statement {
+  readonly id: string;
+  readonly account: { readonly iban?: string; readonly other?: string; readonly currency?: string };
+  readonly balances: readonly StatementBalance[];
+  readonly entries: readonly StatementEntry[];
+}
+function parseCamt053(xml: string): readonly Statement[];
+```
+
+A `Statement` holds `StatementBalance` and `StatementEntry` values; each entry holds `StatementDetail` values. There is one `Statement` per `Stmt`, in file order. `id` is `Stmt/Id`. `Acct` is required, but an account without either an IBAN or another id is accepted in every supported version: `Acct/Id` is optional from .09, and neither property is then returned. `account.currency` is `Acct/Ccy` as written, not checked as a currency. Empty or absent optional text is left out; otherwise free text and references are returned as written, including their surrounding whitespace. Empty means only XML whitespace (space, tab, carriage return and line feed), not a non-breaking space.
+
+### Amounts and balances
+
+Each `amount` is a signed `Money` on the account's side, as an asset account's leg is: `CRDT` is positive, `DBIT` negative. The sign comes **only** from `CdtDbtInd`; `reversal` records `RvslInd` and never flips it a second time. `RvslInd` accepts `true`, `false`, `1` or `0`; when absent, `reversal` is false. Balances use the same sign rule. Zero is zero under either indicator, never negative zero. Missing, empty or other indicators are refused.
+
+An amount is read as decimal text, without a number conversion. XML whitespace around it and a leading `+` are accepted. A minus sign (even on zero), an exponent, a missing or empty amount, or another non-decimal form is refused. The amount may have at most 18 significant digits and five fractional digits, counting as the XSD facets do: leading zeros and fractional trailing zeros do not count. Its scale is the larger of the currency's exponent and the fractional digits that count. `Ccy` is required and must be three capital letters. A well-formed code not known to ducat is a `RangeError` naming the code and the place; a malformed one is a `SyntaxError`.
+
+A balance has **exactly one** of `code` (the `Cd`) and `proprietary` (the `Prtry`), so a proprietary `OPBD` is not the opening balance code. `subtype` is `Bal/Tp/SubTp`'s `Cd` or `Prtry`: for example, `INTM` identifies an intermediate page balance rather than a statement balance. Codes and subtypes are trimmed of XML whitespace. These balance codes remain ISO's even if another statement format is later read.
+
+### Entries and batches
+
+Both the plain `Sts` used through .06 and `Sts/Cd` used from .07 are read. XML whitespace around status codes is trimmed; `statusCode` contains the resulting text. `BOOK` is `booked`, `PDNG` is `pending`, and all other codes, including `INFO`, `FUTR` and unknown codes, are `other`. A `Sts/Prtry` is always `other`, even if its value is `BOOK`. Missing or empty status is refused rather than assumed booked. Return of an entry does not say it is safe to post: post only entries whose status is `booked`.
+
+Every `Ntry` is returned, including pending and other entries. A batch remains **one** entry. Its `details` are the `TxDtls` of **all** its `NtryDtls`, in file order. Do not post both the batch entry and its details: that counts the same money twice. Detail amounts are not added or checked against the entry. A detail takes `TxDtls/Amt` if present, otherwise `AmtDtls/TxAmt/Amt`, in that amount's own currency; it may have no amount. Its sign is its own `CdtDbtInd`, or the entry's if absent. In .02 the detail has no indicator, so the entry's is used. `endToEndId` and `transactionId` come from `Refs`; detail `text` is its `RmtInf/Ustrd` texts followed by `AddtlTxInf`, joined with line feeds. Entry `text` is `AddtlNtryInf`.
+
+`reference` is `NtryRef`, and `bankReference` is `AcctSvcrRef`. Values such as `NOTPROVIDED` and `NONREF` are returned unchanged, not treated as missing. They are not unique identifiers: using either as an id or idempotency key would make unrelated payments one. If there is no reliable reference, retain a stable, unique identifier of your own for each row across retries; do not invent one from the amount and date alone.
+
+The output does not preserve pages, batch counts, charges, parties or entry summaries. A file may be one page of several: `parseCamt053` does **not** require opening balance plus booked entries to equal closing balance. [Read a bank statement](../how-to/read-a-bank-statement.md) shows that comparison as a caller's check, including a file with a missing entry.
+
+This shape is not limited to camt: an MT940 `:61:` line could fill an entry's amount, dates and reference, with `:60F:` represented by balance code `OPBD` and `:62F:` by `CLBD`. An OFX `STMTTRN` could fill the amount from `TRNAMT`, the booked date from `DTPOSTED` and a reference from `FITID`. These are mapping examples, not readers or promises about those formats.
+
+### Dates
+
+`booked` and `valued`, and a balance's `date`, are `YYYY-MM-DD`. For `DtTm` the date part is taken **as written**, without shifting a time zone; for `Dt`, an optional `Z` or numeric zone is left off. The reader accepts a time with hours 00–23 and valid minutes and seconds, optionally with fractional seconds and a zone no larger than ±14:00; it refuses `24:00:00`. A year not written with four digits, year zero, an impossible day, an invalid time or zone, an empty date, or both `Dt` and `DtTm` at one place is refused.
+
+### XML and errors
+
+The root must be `Document` in the camt.053.001.02 through .13 namespace. Version .01 has another structure and is refused; .14 and later are refused because no XSD for them was compared. The error names a recognisable unsupported version. A document without `BkToCstmrStmt` or without a `Stmt` is refused, not returned as an empty list. Prefixes are accepted and elements are read by their **place and namespace**. Unknown elements and other namespaces beside the read fields are skipped. A singleton read field that stands twice is refused. A child element of any namespace inside a text value is refused, as is non-XML-whitespace text beside children in a container the reader uses; this prevents separate pieces from being joined into a different amount or code. Text length limits from the XSDs are not enforced.
+
+The five predefined entities and numeric character references are read, as are comments, processing instructions, CDATA and an initial byte order mark. CRLF and CR are normalised to LF. Tags inside comments or CDATA are not elements. An optional XML declaration must be at the start, after any byte order mark, and must declare version `1.0`; it may also give an encoding name, `standalone="yes"` or `"no"`, or both, with the encoding first. Each value must be quoted. The caller decodes bytes into a string: the encoding declaration is metadata and does not decode or verify those bytes. Other XML versions and malformed declarations are refused.
+
+The `xml` prefix is predefined and may be explicitly bound only to `http://www.w3.org/XML/1998/namespace`; that URI cannot be bound to another prefix or as the default. The `http://www.w3.org/2000/xmlns/` URI cannot be bound, including as the default. Duplicate attributes with the same expanded name are refused, even when their prefixes differ. Comment bodies containing `--` or ending in `-` are refused. A DOCTYPE is refused: user-defined entities are never expanded. Bare `&`, unknown or unclosed entity references, forbidden XML characters, `]]>` in ordinary text, mismatched or unclosed tags, a second root and non-whitespace text outside the root are refused. The reader checks XML names as non-empty delimiter-separated names with at most one non-edge colon, not against every XML Unicode name range, so some nonstandard names in skipped elements can pass; it is not a general XML validator.
+
+A non-string input throws `TypeError`. A malformed document, missing or invalid required value, invalid currency syntax, duplicate singleton or unsupported version throws `SyntaxError`. A syntactically valid but unknown currency throws `RangeError`. Extraction errors name the statement and, for an entry, its position; XML errors name a line and, where known, the cause. Error messages do not repeat an IBAN, a name, or long pieces of the input.
+
+The result and its statements, accounts, balances, entries, details, arrays and Money values are frozen. Work is linear in the length of the text; the reader parses the entire document before returning anything, so a truncated file cannot return its earlier entries.

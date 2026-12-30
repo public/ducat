@@ -73,6 +73,9 @@
       "ledger/invoice": [
         "./dist/entries/invoice.d.ts"
       ],
+      "ledger/statements": [
+        "./dist/entries/statements.d.ts"
+      ],
       "levies": [
         "./dist/entries/levies.d.ts"
       ],
@@ -291,6 +294,10 @@
     "./ledger/invoice": {
       "types": "./dist/entries/invoice.d.ts",
       "default": "./dist/entries/invoice.js"
+    },
+    "./ledger/statements": {
+      "types": "./dist/entries/statements.d.ts",
+      "default": "./dist/entries/statements.js"
     },
     "./levies": {
       "types": "./dist/entries/levies.d.ts",

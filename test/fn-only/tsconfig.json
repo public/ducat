@@ -39,6 +39,7 @@
     "../../src/entries/pricing.ts",
     "../../src/entries/reconcile.ts",
     "../../src/entries/revalue.ts",
+    "../../src/entries/statements.ts",
     "../../src/entries/stripe-fx.ts",
     "../../src/entries/testing-arbitraries.ts",
     "../../src/entries/testing-index.ts",

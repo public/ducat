@@ -27,6 +27,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [How to split and allocate amounts](how-to/split-and-allocate.md)
 - [How to keep books](how-to/keep-books.md): a sale, a payment, a retry and a reversal
 - [How to reconcile a payout](how-to/reconcile-a-payout.md): a processor's items against your books, and the transaction for each
+- [How to read a bank statement](how-to/read-a-bank-statement.md): check an account, reconcile a payout and book its entries
 - [How to post an invoice](how-to/post-an-invoice.md): a sale, purchase, credit note, cash rounding, payment and an import
 - [How to track shares, crypto and points](how-to/track-shares-crypto-and-points.md): buy, sell, hold, and value on a day
 - [How to set prices](how-to/set-prices.md): price endings, tiered and volume pricing
@@ -67,7 +68,7 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 [The entries](reference/README.md) lists every package entry: what it installs on `Money` and what it exports.
 
 - The core: [`@ducatjs/money`](reference/money.md), [`/fn` and `/iso`](reference/fn.md), [`/all`](reference/all.md), [`/dev`](reference/dev.md)
-- Arithmetic and rounding: [`/allocate`](reference/allocate.md), [`/tax`](reference/tax.md), [`/ledger`](reference/ledger.md), [`/ledger/utxo`](reference/ledger-utxo.md), [`/ledger/invoice`](reference/ledger-invoice.md), [`/levies`](reference/levies.md), [`/math`](reference/math.md), [`/exact`](reference/exact.md), [`/policy`](reference/policy.md), [`/cash`](reference/cash.md), [`/pricing`](reference/pricing.md), [`/context`](reference/context.md), [`/finance`](reference/finance.md)
+- Arithmetic and rounding: [`/allocate`](reference/allocate.md), [`/tax`](reference/tax.md), [`/ledger`](reference/ledger.md), [`/ledger/utxo`](reference/ledger-utxo.md), [`/ledger/invoice`](reference/ledger-invoice.md), [`/ledger/statements`](reference/ledger-statements.md), [`/levies`](reference/levies.md), [`/math`](reference/math.md), [`/exact`](reference/exact.md), [`/policy`](reference/policy.md), [`/cash`](reference/cash.md), [`/pricing`](reference/pricing.md), [`/context`](reference/context.md), [`/finance`](reference/finance.md)
 - Decimals: [`/fixed` and `/fixed/money`](reference/fixed.md)
 - Conversion: [`/convert`](reference/convert.md), [rate sources](reference/rate-sources.md) (`/convert/ecb`, `/history`, `/boc`, `/fed`, `/boe`, `/hmrc`, `/fetch`, `/stripe-fx`, `/adyen-fx`)
 - Text: [`/format`](reference/format.md), [`/parse`](reference/parse.md), [`/words`](reference/words.md)
@@ -91,4 +92,4 @@ New to ducat? Start with [Your first program with ducat](tutorials/first-steps.m
 - [Where money arithmetic goes wrong](explanation/footguns.md): floats, double rounding, lost cents, overflow and lenient parsing in other libraries, with code
 - [The finance module's design](explanation/finance-design.md)
 - [The design for taxes and duties](explanation/tax-design.md): every rate kind, level of rounding, conditions, bounds and other currencies are built ([`/levies`](reference/levies.md)); the rest is not yet
-- [The design for a ledger](explanation/ledger-design.md): transactions, the journal, keys, reversals, residuals, `exchange`, holds, outputs and book values are built
+- [The design for a ledger](explanation/ledger-design.md): transactions, the journal, keys, reversals, residuals, `exchange`, holds, outputs, book values and camt.053 statements are built

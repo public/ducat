@@ -263,8 +263,18 @@ describe('what it posts', () => {
     const credit = invoice(assess(rule, document('-3')), fields)!;
     expect(legsOf(sale)).toEqual(['assets:receivable 6.00 EUR', 'liabilities:duty -6.00 EUR']);
     expect(legsOf(credit)).toEqual(['assets:receivable -6.00 EUR', 'liabilities:duty 6.00 EUR']);
-    // Leaving the quantity positive books the same legs again, not a cancellation.
-    expect(legsOf(invoice(assess(rule, document('3')), fields)!)).toEqual(legsOf(sale));
+    // Negating only the price, a zero, and leaving the quantity positive books the sale again.
+    const priceOnly = {
+      lines: [
+        {
+          id: 'l1',
+          amounts: { price: eur('0.00').negate() },
+          levies: ['duty'],
+          quantity: { kg: '3' },
+        },
+      ],
+    };
+    expect(legsOf(invoice(assess(rule, priceOnly), fields)!)).toEqual(legsOf(sale));
   });
 
   it('does not note a line’s netResidual', () => {

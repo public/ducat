@@ -15,55 +15,56 @@ spec/
   vectors/<area>/<name>.json   the vectors, one area per directory
 ```
 
-| area         | file                    | cases | source             | what it covers                                                                                  |
-| ------------ | ----------------------- | ----: | ------------------ | ----------------------------------------------------------------------------------------------- |
-| `core`       | `battery.json`          |    41 | hand               | the cross-library battery: exponents, allocation, tax, ties, 2^53, mismatches                   |
-| `fixed`      | `battery.json`          |    28 | hand               | the same checks for plain decimals, without currencies                                          |
-| `allocate`   | `allocate-lean.json`    | 1,500 | Lean               | allocation by weights, every remainder strategy                                                 |
-| `allocate`   | `instalments-lean.json` | 1,200 | Lean               | instalments with a unit, every remainder strategy                                               |
-| `allocate`   | `chunk-lean.json`       | 1,200 | Lean               | tranches of at most a maximum                                                                   |
-| `allocate`   | `schedule-lean.json`    | 1,500 | Lean               | fixed, percentage and rest tranches, and the ones that fail                                     |
-| `cash`       | `increment-lean.json`   | 1,500 | Lean               | rounding to an increment, every rounding mode                                                   |
-| `cash`       | `rules.json`            |   514 | reference data     | the cash-rounding rules by currency and country, and amounts rounded through them               |
-| `processors` | `rules.json`            | 2,372 | reference data     | each payment processor's exponents and multiples, and amounts to and from its API               |
-| `wire`       | `formats.json`          |   610 | Python `fractions` | google.type.Money, ISO 20022 amounts, ISO minor units and dinero.js objects, both ways          |
-| `wire`       | `money-json.json`       |   180 | Python `fractions` | money JSON in a JSON, JSONB or TEXT column (`moneyJson`): the text written and read back        |
-| `currency`   | `data.json`             | 1,367 | reference data     | ISO exponents and numeric codes, historic codes, CLDR cash fractions, territories, crypto units |
-| `excel`      | `xnpv-lean.json`        |   120 | Lean               | XNPV's exact bounds and its rounded value in every mode                                         |
-| `excel`      | `xirr-lean.json`        |    35 | Lean               | XIRR floored to a number of digits, or no root                                                  |
-| `rounding`   | `pydecimal.json`        |   750 | Python `decimal`   | multiply, divide and rescale, every rounding mode                                               |
-| `convert`    | `pydecimal.json`        |   250 | Python `decimal`   | conversion at a rate, every rounding mode                                                       |
-| `convert`    | `rates-fractions.json`  |   600 | Python `fractions` | rate inverses and chains, and converting through a chain with the residual                      |
-| `convert`    | `sources.json`          |   393 | reference data     | the rate-source parsers on spec/fixtures/, quoted rates, dated lookups, Stripe and Adyen rates  |
-| `convert`    | `providers.json`        | 1,442 | Python `fractions` | rate metadata and its JSON, validity at UTC day boundaries, rate providers, multi-currency bags |
-| `exact`      | `fractions.json`        | 1,000 | Python `fractions` | exact amounts: divide and round with the residual, exact decimals, tax, multiply                |
-| `tax`        | `pydecimal.json`        | 1,000 | Python `decimal`   | percentages, discounts, adding and extracting tax                                               |
-| `finance`    | `fractions.json`        | 2,420 | Python `fractions` | day counts, interest, amortisation, proration, NPV and IRR                                      |
-| `finance`    | `exact-fractions.json`  |   300 | Python `fractions` | exact simple interest and exact discounted sums                                                 |
-| `rounding`   | `policy-fractions.json` | 1,050 | Python `fractions` | rounding policies in multiply, divide, round, convert, tax and exact amounts                    |
-| `pricing`    | `fractions.json`        |   300 | Python `fractions` | retail price endings, and graduated and volume tiered pricing                                   |
-| `math`       | `fractions.json`        |   750 | Python `fractions` | averages, shares, integral division, trimming the scale, exact ratio arithmetic                 |
-| `excel`      | `fractions.json`        |   757 | Python `fractions` | FV, PV, PMT, NPER, RATE, XNPV and XIRR, with Calc's edge cases                                  |
-| `excel`      | `libreoffice-calc.json` | 1,943 | LibreOffice Calc   | the same functions in doubles, and RRI and EFFECT, with the shared edge cases                   |
-| `excel`      | `microsoft.json`        |    23 | Microsoft's pages  | the worked examples on Excel's function pages                                                   |
-| `words`      | `rbnf.json`             | 2,808 | ICU 79.1           | numbers spelled out by ICU on its own CLDR 49 data, each language's main rule sets              |
-| `words`      | `rbnf-data.json`        | 4,096 | ICU 74.2           | the same on the CLDR 49 rule text ducat ships, for the other public rule sets                   |
-| `format`     | `cldr.json`             | 8,327 | CLDR 48 (TR35)     | money as currency text and parts: every display and sign, digits and rounding, Intl's options   |
-| `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
-| `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)     | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
-| `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3 | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
-| `ledger`     | `journal.json`          |  1024 | Python `fractions` | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
-| `ledger`     | `commit.json`           |   288 | Python `fractions` | the check a store makes before it writes: what it found, and what it decides                    |
-| `ledger`     | `settle.json`           |    20 | Python `fractions` | settling a carried amount: the transaction and the expectation, or nothing                      |
-| `ledger`     | `exchange.json`         |   235 | Python `fractions` | converting an amount through a trading account: the transaction, or the refusal                 |
-| `ledger`     | `select.json`           |   313 | Python `fractions` | choosing outputs to spend: the two strategies and the search for an exact set                   |
-| `ledger`     | `book.json`             |   225 | Python `fractions` | the average cost of part of what an account carries, in every rounding mode and for both signs  |
-| `ledger`     | `lots.json`             |   266 | Python `fractions` | buying and selling a lot, and lots in the order of acquisition: the transaction, or the refusal |
-| `ledger`     | `revalue.json`          |   213 | Python `fractions` | revaluing what foreign balances are carried at: the transaction, nothing, or the refusal        |
-| `ledger`     | `reconcile.json`        |   517 | Python `fractions` | matching two lists of entries, and the transaction that books one item, or the refusal          |
-| `ledger`     | `invoice.json`          |   127 | Python `fractions` | posting an assessment as a transaction, for seller or buyer, or the refusal                     |
-| `levies`     | `rule.json`             |   269 | Python `fractions` | what `levyRule` accepts and refuses                                                             |
-| `levies`     | `assess.json`           |  1512 | Python `fractions` | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
+| area         | file                    | cases | source                   | what it covers                                                                                  |
+| ------------ | ----------------------- | ----: | ------------------------ | ----------------------------------------------------------------------------------------------- |
+| `core`       | `battery.json`          |    41 | hand                     | the cross-library battery: exponents, allocation, tax, ties, 2^53, mismatches                   |
+| `fixed`      | `battery.json`          |    28 | hand                     | the same checks for plain decimals, without currencies                                          |
+| `allocate`   | `allocate-lean.json`    | 1,500 | Lean                     | allocation by weights, every remainder strategy                                                 |
+| `allocate`   | `instalments-lean.json` | 1,200 | Lean                     | instalments with a unit, every remainder strategy                                               |
+| `allocate`   | `chunk-lean.json`       | 1,200 | Lean                     | tranches of at most a maximum                                                                   |
+| `allocate`   | `schedule-lean.json`    | 1,500 | Lean                     | fixed, percentage and rest tranches, and the ones that fail                                     |
+| `cash`       | `increment-lean.json`   | 1,500 | Lean                     | rounding to an increment, every rounding mode                                                   |
+| `cash`       | `rules.json`            |   514 | reference data           | the cash-rounding rules by currency and country, and amounts rounded through them               |
+| `processors` | `rules.json`            | 2,372 | reference data           | each payment processor's exponents and multiples, and amounts to and from its API               |
+| `wire`       | `formats.json`          |   610 | Python `fractions`       | google.type.Money, ISO 20022 amounts, ISO minor units and dinero.js objects, both ways          |
+| `wire`       | `money-json.json`       |   180 | Python `fractions`       | money JSON in a JSON, JSONB or TEXT column (`moneyJson`): the text written and read back        |
+| `currency`   | `data.json`             | 1,367 | reference data           | ISO exponents and numeric codes, historic codes, CLDR cash fractions, territories, crypto units |
+| `excel`      | `xnpv-lean.json`        |   120 | Lean                     | XNPV's exact bounds and its rounded value in every mode                                         |
+| `excel`      | `xirr-lean.json`        |    35 | Lean                     | XIRR floored to a number of digits, or no root                                                  |
+| `rounding`   | `pydecimal.json`        |   750 | Python `decimal`         | multiply, divide and rescale, every rounding mode                                               |
+| `convert`    | `pydecimal.json`        |   250 | Python `decimal`         | conversion at a rate, every rounding mode                                                       |
+| `convert`    | `rates-fractions.json`  |   600 | Python `fractions`       | rate inverses and chains, and converting through a chain with the residual                      |
+| `convert`    | `sources.json`          |   393 | reference data           | the rate-source parsers on spec/fixtures/, quoted rates, dated lookups, Stripe and Adyen rates  |
+| `convert`    | `providers.json`        | 1,442 | Python `fractions`       | rate metadata and its JSON, validity at UTC day boundaries, rate providers, multi-currency bags |
+| `exact`      | `fractions.json`        | 1,000 | Python `fractions`       | exact amounts: divide and round with the residual, exact decimals, tax, multiply                |
+| `tax`        | `pydecimal.json`        | 1,000 | Python `decimal`         | percentages, discounts, adding and extracting tax                                               |
+| `finance`    | `fractions.json`        | 2,420 | Python `fractions`       | day counts, interest, amortisation, proration, NPV and IRR                                      |
+| `finance`    | `exact-fractions.json`  |   300 | Python `fractions`       | exact simple interest and exact discounted sums                                                 |
+| `rounding`   | `policy-fractions.json` | 1,050 | Python `fractions`       | rounding policies in multiply, divide, round, convert, tax and exact amounts                    |
+| `pricing`    | `fractions.json`        |   300 | Python `fractions`       | retail price endings, and graduated and volume tiered pricing                                   |
+| `math`       | `fractions.json`        |   750 | Python `fractions`       | averages, shares, integral division, trimming the scale, exact ratio arithmetic                 |
+| `excel`      | `fractions.json`        |   757 | Python `fractions`       | FV, PV, PMT, NPER, RATE, XNPV and XIRR, with Calc's edge cases                                  |
+| `excel`      | `libreoffice-calc.json` | 1,943 | LibreOffice Calc         | the same functions in doubles, and RRI and EFFECT, with the shared edge cases                   |
+| `excel`      | `microsoft.json`        |    23 | Microsoft's pages        | the worked examples on Excel's function pages                                                   |
+| `words`      | `rbnf.json`             | 2,808 | ICU 79.1                 | numbers spelled out by ICU on its own CLDR 49 data, each language's main rule sets              |
+| `words`      | `rbnf-data.json`        | 4,096 | ICU 74.2                 | the same on the CLDR 49 rule text ducat ships, for the other public rule sets                   |
+| `format`     | `cldr.json`             | 8,327 | CLDR 48 (TR35)           | money as currency text and parts: every display and sign, digits and rounding, Intl's options   |
+| `format`     | `icu-overrides.json`    |    63 | CLDR 48 + ICU 78.3       | the same where ICU's shipped data overrides CLDR's (fr-CH's group separator)                    |
+| `parse`      | `cldr.json`             | 3,413 | CLDR 48 (TR35)           | parse and parseMoney: format's text read back, separators, leniency, signs, detection, errors   |
+| `parse`      | `icu-overrides.json`    |   112 | CLDR 48 + ICU 78.3       | the same where ICU's shipped data overrides CLDR's (fr-CH)                                      |
+| `ledger`     | `journal.json`          |  1024 | Python `fractions`       | a journal: what it stores and refuses, keys, reversals, residuals, holds, floors and balances   |
+| `ledger`     | `commit.json`           |   288 | Python `fractions`       | the check a store makes before it writes: what it found, and what it decides                    |
+| `ledger`     | `settle.json`           |    20 | Python `fractions`       | settling a carried amount: the transaction and the expectation, or nothing                      |
+| `ledger`     | `exchange.json`         |   235 | Python `fractions`       | converting an amount through a trading account: the transaction, or the refusal                 |
+| `ledger`     | `select.json`           |   313 | Python `fractions`       | choosing outputs to spend: the two strategies and the search for an exact set                   |
+| `ledger`     | `book.json`             |   225 | Python `fractions`       | the average cost of part of what an account carries, in every rounding mode and for both signs  |
+| `ledger`     | `lots.json`             |   266 | Python `fractions`       | buying and selling a lot, and lots in the order of acquisition: the transaction, or the refusal |
+| `ledger`     | `revalue.json`          |   213 | Python `fractions`       | revaluing what foreign balances are carried at: the transaction, nothing, or the refusal        |
+| `ledger`     | `reconcile.json`        |   517 | Python `fractions`       | matching two lists of entries, and the transaction that books one item, or the refusal          |
+| `ledger`     | `invoice.json`          |   127 | Python `fractions`       | posting an assessment as a transaction, for seller or buyer, or the refusal                     |
+| `ledger`     | `statements.json`       |   183 | Python `decimal` and XML | camt.053 statements, entries and refusals                                                       |
+| `levies`     | `rule.json`             |   269 | Python `fractions`       | what `levyRule` accepts and refuses                                                             |
+| `levies`     | `assess.json`           |  1512 | Python `fractions`       | levies on documents: every rate kind, both price kinds, every level of rounding, cash           |
 
 The General Decimal Arithmetic test cases (decTest), which `test/dectest.test.ts` runs, aren't in
 the suite: they are IBM's copyright, so `scripts/fetch-dectest.mjs` downloads them at test time
@@ -857,7 +858,7 @@ What the strategies mean:
 
 ### Ledger operations
 
-Six table operations, defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
+The table operations are defined by [the ledger design](../docs/explanation/ledger-design.md#accounts-balances-and-the-journal-bead-3). A row of `ledger.journal` is one journal from empty:
 
 | field                              | holds                                                                                                                                            |
 | ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
@@ -900,6 +901,8 @@ A row of `ledger.buy` or `ledger.sell` is one call of [`buy` or `sell`](../docs/
 A row of `ledger.revalue` is one call of [`revalue`](../docs/explanation/ledger-design.md#revaluation-bead-12): its `fields` (each balance's `quantity` and `book` as Money's JSON, each rate as `toJSON()` writes it) and the `result`: the `transaction` in its JSON form, `null` when nothing differs, or `{ "error": kind }`. In `ledger.journal` a query of `carryingQueries` may have `at`, the bounds of `carrying`.
 
 A row of `ledger.reconcile` is one call of [`reconcile`](../docs/explanation/ledger-design.md#reconciliation-bead-10): its two lists, `ours` and `theirs`, each entry with its amounts as Money's JSON and its `rate` as `toJSON()` writes it, and the `result`: `matched`, `differences`, `onlyOurs` and `onlyTheirs`, the entries as given with their amounts written at their scales, and `totals`, the amounts of each bag in its order; or `{ "error": kind }`. A row of `ledger.settlement` is one call of `settlement`: its `fields` and the `result`, as in `ledger.revalue`.
+
+A row of `ledger.parseCamt053` gives `xml` and the `result`: `{ "statements" }`, each Money in its JSON form, or `{ "error": "syntax" | "type" | "range" }`. The Python model reads the made-up XML independently of the TypeScript reader.
 
 A row of `ledger.invoice` is one call of [`invoice`](../docs/explanation/ledger-design.md#invoicing-bead-11): its `fields`, holding `assessment` (with Money and ExactMoney as their JSON forms, each conversion's `rate` as `toJSON()` writes it, and other fields as the call sees them) beside the call's fields, and the `result`: `{ "transaction" }` in the version 1 JSON form, `null` when nothing is posted, or `{ "error": kind }`.
 

@@ -17,6 +17,10 @@ contain breaking changes; they are always listed under **Changed** or **Removed*
 
 ### Added
 
+- `@ducatjs/money/ledger/statements`: `parseCamt053` reads camt.053.001.02–.13 text into
+  frozen statements, signed balances and entries, keeping pending entries and batch details without
+  making or posting transactions. The reference lists the compared sources and the reader's limits;
+  a how-to checks an account, reconciles a payout and books its entries.
 - Holds in `@ducatjs/money/ledger`: a transaction with `pending: { expires? }` is stored and not
   posted, and one that `follows` it `captures` it (all or part), `voids` or `expires` it.
   `journal.available(account)` is the balance less what open holds lower, and `journal.holds()` lists
