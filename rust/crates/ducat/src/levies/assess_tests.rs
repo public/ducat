@@ -11,7 +11,7 @@ use std::path::Path;
 use num_bigint::BigInt;
 use serde_json::{Value, json};
 
-use super::assess::{AssessError, DocumentFault, Unsupported};
+use super::assess::{AssessError, AssessedLine, DocumentFault, Unsupported};
 use super::assess_json::{NoDocument, read_document, written};
 use super::rule_json::levy_rule;
 use super::*;
@@ -33,12 +33,12 @@ fn covered(rule: &Value, document: &Value) -> bool {
             && ["min", "max"].iter().all(|key| levy.get(key).is_none())
             && levy["when"].as_array().is_none_or(Vec::is_empty)
     };
-    rule["prices"] == "exclusive"
-        && rule["levies"]
-            .as_array()
-            .expect("levies")
-            .iter()
-            .all(plain_levy)
+    // either kind of prices: a rule that builds has one of the two
+    rule["levies"]
+        .as_array()
+        .expect("levies")
+        .iter()
+        .all(plain_levy)
         && document.get("rates").is_none()
         && !foreign(&document["lines"], currency)
 }
@@ -135,16 +135,16 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
     assert_eq!(
         matched,
         of(&[
-            ("assess", "ok", 209),
-            ("assess", "range", 10),
-            ("assess", "rounding", 8),
+            ("assess", "ok", 392),
+            ("assess", "range", 13),
+            ("assess", "rounding", 9),
             ("reader", "range", 1),
             ("reader", "type", 10),
             ("build", "range", 1),
         ])
     );
-    assert_eq!(matched.values().sum::<u32>(), 239);
-    assert_eq!(left.values().sum::<u32>(), 1273);
+    assert_eq!(matched.values().sum::<u32>(), 426);
+    assert_eq!(left.values().sum::<u32>(), 1086);
     // Every row left out, by why:
     // - "unsupported": the gate of the typed assessment refused it
     // - "reader": a quantity of the wrong JSON type, which no typed line can hold, so it is
@@ -153,14 +153,13 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
     assert_eq!(
         left,
         of(&[
-            ("unsupported", "Inclusive", 258),
-            ("unsupported", "RateKind", 208),
+            ("unsupported", "RateKind", 279),
             ("unsupported", "Conditions", 250),
             ("unsupported", "Bounds", 139),
             ("unsupported", "Conversion", 2),
             ("reader", "type", 3),
-            ("unread", "unsupported rule", 370),
-            ("unread", "rates listed", 38),
+            ("unread", "unsupported rule", 357),
+            ("unread", "rates listed", 51),
             ("unread", "rates, not a list", 2),
             ("unread", "empty rates, foreign amount", 1),
             ("unread", "empty rates only", 2),
@@ -489,10 +488,12 @@ fn what_is_not_ported_is_refused_before_the_document_is_read() {
     };
     let rounding = |level| LevyRounding::new(level);
     let one = || percent("a", "5").rounding(rounding(Level::Document));
-    let inclusive = LevyRule::builder(eur(), Prices::Inclusive, rounding(Level::Line));
-    gated(inclusive.levy(percent("a", "5")), Unsupported::Inclusive);
     let pc = || LevyRate::percent("5").unwrap();
     let per_unit = LevyRate::per_unit("1", "kg", None).unwrap();
+    for rate in [per_unit.clone(), LevyRate::sum(vec![pc()]).unwrap()] {
+        let inclusive = LevyRule::builder(eur(), Prices::Inclusive, rounding(Level::Line));
+        gated(inclusive.levy(Levy::new("a", rate)), Unsupported::RateKind);
+    }
     for rate in [
         per_unit,
         LevyRate::sum(vec![pc()]).unwrap(),
@@ -1039,23 +1040,29 @@ fn spread(
     mode: Rounding,
     seen: &mut Spreads,
 ) -> Option<Vec<BigInt>> {
-    let zero = BigInt::from(0);
     let whole = step * PART;
     let sum: BigInt = exact.iter().sum();
     let goal = round(&Frac(sum, whole.clone()), mode)?;
+    let steps = spread_to(exact, &whole, goal, seen);
+    Some(steps.into_iter().map(|steps| steps * step).collect())
+}
+
+/// The spread of exact values, each over `whole`, one step, to a number of steps.
+fn spread_to(exact: &[BigInt], whole: &BigInt, goal: BigInt, seen: &mut Spreads) -> Vec<BigInt> {
+    let zero = BigInt::from(0);
     let mut steps: Vec<BigInt> = exact
         .iter()
         .map(|value| round(&Frac(value.clone(), whole.clone()), Rounding::HalfExpand).unwrap())
         .collect();
     let mut missing = goal - steps.iter().sum::<BigInt>();
     if missing == zero {
-        return Some(steps.into_iter().map(|steps| steps * step).collect());
+        return steps;
     }
     let sign = if missing > zero { 1 } else { -1 };
     let errors: Vec<BigInt> = exact
         .iter()
         .zip(&steps)
-        .map(|(value, steps)| (value - steps * &whole) * sign)
+        .map(|(value, steps)| (value - steps * whole) * sign)
         .collect();
     *(if sign > 0 {
         &mut seen.up
@@ -1089,7 +1096,7 @@ fn spread(
             &mut seen.tied_down
         }) += 1;
     }
-    Some(steps.into_iter().map(|steps| steps * step).collect())
+    steps
 }
 
 fn oracle(case: &Case, seen: &mut Spreads) -> Result<Figures, Refused> {
@@ -1446,6 +1453,724 @@ fn drawn_cases_with_every_level_and_own_roundings_agree() {
             tied_up: 278,
             tied_down: 274,
             mixed: 1231,
+        }
+    );
+}
+
+// --- inclusive prices --------------------------------------------------------------------------
+
+fn inclusive(level: Level, mode: Rounding, levies: Vec<Levy>) -> LevyRule {
+    levies
+        .into_iter()
+        .fold(
+            LevyRule::builder(eur(), Prices::Inclusive, rounded(level).mode(mode)),
+            LevyRuleBuilder::levy,
+        )
+        .build()
+        .unwrap()
+}
+
+/// A line's net, its levies and its gross, as decimals.
+fn parts(line: &AssessedLine) -> (String, Vec<String>, String) {
+    (
+        line.net().to_decimal(),
+        line.levies()
+            .iter()
+            .map(|cell| cell.amount().to_decimal())
+            .collect(),
+        line.gross().to_decimal(),
+    )
+}
+
+fn ratio(text: &str) -> Ratio {
+    text.parse().unwrap()
+}
+
+fn no_net(rule: &LevyRule, lines: Vec<LevyLine>, at: usize) {
+    assert_eq!(
+        rule.assess(&LevyDocument::new(lines)).unwrap_err(),
+        AssessError::Document {
+            fault: DocumentFault::NoNet,
+            line: at,
+            levy: None,
+        }
+    );
+}
+
+#[test]
+fn inclusive_percentages_compose_over_the_levies_a_line_names() {
+    let rule = inclusive(
+        Level::Line,
+        Rounding::Unnecessary,
+        vec![
+            percent("a", "10"),
+            percent("b", "10").base(["price", "a"]),
+            percent("c", "5").base(["price", "a", "b"]),
+        ],
+    );
+    let lines = vec![
+        line("1", "127.05", &["c", "a", "b"]),
+        line("2", "115.50", &["c", "b"]),
+    ];
+    let result = assess(&rule, lines);
+    assert_eq!(
+        parts(&result.lines()[0]),
+        (
+            "100.00".into(),
+            vec!["10.00".into(), "11.00".into(), "6.05".into()],
+            "127.05".into()
+        )
+    );
+    // `a` is skipped, and is zero in the bases that name it
+    assert_eq!(
+        parts(&result.lines()[1]),
+        (
+            "100.00".into(),
+            vec!["10.00".into(), "5.50".into()],
+            "115.50".into()
+        )
+    );
+    let bases: Vec<String> = result.lines()[1]
+        .levies()
+        .iter()
+        .map(|cell| cell.base().to_decimal())
+        .collect();
+    assert_eq!(bases, ["100.00", "110.00"]);
+    assert_eq!(result.net().to_decimal(), "200.00");
+    assert_eq!(result.gross().to_decimal(), "242.55");
+    assert_eq!(result.payable().to_decimal(), "242.55");
+}
+
+#[test]
+fn a_reported_base_is_of_the_rounded_net_and_levies() {
+    let rule = inclusive(
+        Level::Line,
+        Rounding::HalfExpand,
+        vec![percent("a", "10"), percent("b", "10").base(["price", "a"])],
+    );
+    let result = assess(&rule, vec![line("1", "100.00", &["a", "b"])]);
+    // exactly: net 82.6446…, a 8.2645…, b 9.0909…
+    assert_eq!(
+        parts(&result.lines()[0]),
+        (
+            "82.64".into(),
+            vec!["8.27".into(), "9.09".into()],
+            "100.00".into()
+        )
+    );
+    let [a, b] = result.lines()[0].levies() else {
+        panic!("two levies")
+    };
+    assert_eq!(a.base().to_decimal(), "82.64");
+    assert_eq!(b.base().to_decimal(), "90.91");
+    assert_eq!(*a.exact().value(), ratio("1000/121"));
+    assert_eq!(*b.exact().value(), ratio("100/11"));
+    assert_eq!(
+        *result.lines()[0].net_residual().value(),
+        ratio("10000/121").sub(&ratio("82.64"))
+    );
+}
+
+#[test]
+fn a_mode_rounds_the_net_and_unnecessary_asks_it_of_the_net_alone() {
+    let ten = |mode| inclusive(Level::Line, mode, vec![percent("a", "10")]);
+    // the net is 10/11: rounding it up leaves less tax
+    for (mode, net, tax) in [
+        (Rounding::Trunc, "0.90", "0.10"),
+        (Rounding::Expand, "0.91", "0.09"),
+    ] {
+        for sign in ["", "-"] {
+            let price = format!("{sign}1.00");
+            let result = assess(&ten(mode), vec![line("1", &price, &["a"])]);
+            let cell = &result.lines()[0].levies()[0];
+            assert_eq!(result.lines()[0].net().to_decimal(), format!("{sign}{net}"));
+            assert_eq!(cell.amount().to_decimal(), format!("{sign}{tax}"));
+            let signed = |text: &str| ratio(&format!("{sign}1")).mul(&ratio(text));
+            assert_eq!(*cell.exact().value(), signed("1/11"));
+            assert_eq!(
+                *cell.residual().value(),
+                signed("1/11").sub(&signed(tax)),
+                "{mode:?}"
+            );
+            assert_eq!(
+                *result.lines()[0].net_residual().value(),
+                signed("10/11").sub(&signed(net)),
+                "{mode:?}"
+            );
+        }
+    }
+    // a whole net of 0.10, of which neither levy is a whole number of cents
+    let halves = inclusive(
+        Level::Line,
+        Rounding::Unnecessary,
+        vec![
+            percent("a", "5").base(["price"]),
+            percent("b", "5").base(["price"]),
+        ],
+    );
+    let result = assess(&halves, vec![line("1", "0.11", &["a", "b"])]);
+    assert_eq!(cents(&result), [[0, 1]]);
+    assert_eq!(result.lines()[0].net().to_decimal(), "0.10");
+    // 0.10 at 10% has no whole net, per line or over the lines that name it
+    for (level, line_at) in [
+        (Level::Line, Some(0)),
+        (Level::Rate, None),
+        (Level::Document, None),
+    ] {
+        let rule = inclusive(level, Rounding::Unnecessary, vec![percent("a", "10")]);
+        assert_eq!(
+            rule.assess(&LevyDocument::new(each(&["0.10"], &["a"])))
+                .unwrap_err(),
+            AssessError::Calculation {
+                error: crate::Error::Rounding,
+                line: line_at,
+                levy: None,
+            }
+        );
+    }
+    // neither line has a whole net, and the two together have
+    let rule = inclusive(Level::Rate, Rounding::Unnecessary, vec![percent("a", "10")]);
+    let result = assess(&rule, each(&["0.05", "0.06"], &["a"]));
+    assert_eq!(result.net().to_decimal(), "0.10");
+    assert_eq!(cents(&result), [[0], [1]]);
+}
+
+#[test]
+fn lines_that_name_the_same_levies_share_a_net_however_they_are_placed() {
+    let levies = || {
+        vec![
+            percent("a", "10").base(["price"]),
+            percent("b", "10").base(["price"]),
+        ]
+    };
+    let lines = || {
+        vec![
+            line("1", "0.05", &["a", "b"]),
+            line("2", "0.05", &["a"]),
+            line("3", "0.05", &["b", "a"]),
+        ]
+    };
+    for level in [Level::Rate, Level::Document] {
+        let rule = inclusive(level, Rounding::HalfExpand, levies());
+        // lines 1 and 3: 0.10 / 1.2 is 0.08, and four equal cells take the two steps of tax in
+        // the order of the lines, then the rule's
+        let result = assess(&rule, lines());
+        assert_eq!(
+            cents(&result),
+            [vec![1, 1], vec![0], vec![0, 0]],
+            "{level:?}"
+        );
+        assert_eq!(result.net().to_decimal(), "0.13");
+        // the same percentage under another id is another set: `b` pooled with `a` would give
+        // the step to the first line
+        let apart = vec![
+            line("1", "0.05", &["b"]),
+            line("2", "0.05", &["a"]),
+            line("3", "0.05", &["a"]),
+        ];
+        assert_eq!(cents(&assess(&rule, apart)), [[0], [1], [0]], "{level:?}");
+    }
+    let rule = inclusive(Level::Line, Rounding::HalfExpand, levies());
+    assert_eq!(
+        cents(&assess(&rule, lines())),
+        [vec![1, 0], vec![0], vec![1, 0]]
+    );
+}
+
+#[test]
+fn a_price_that_is_no_positive_multiple_of_a_net_is_refused_before_any_rounding() {
+    let rule = inclusive(
+        Level::Line,
+        Rounding::Unnecessary,
+        vec![
+            percent("all", "-100").base(["price"]),
+            percent("more", "-150").base(["price"]),
+            percent("most", "-99.99").base(["price"]),
+            percent("x", "-60").base(["price"]),
+            percent("y", "-60").base(["price"]),
+            percent("half", "-50").base(["price"]),
+            percent("much", "250").base(["price"]),
+        ],
+    );
+    for price in ["0", "1.00", "-1.00"] {
+        for levies in [&["all"][..], &["more"], &["x", "y"]] {
+            no_net(&rule, vec![line("1", price, levies)], 0);
+        }
+    }
+    // the first line's net isn't whole, and the second has none
+    let lines = vec![line("1", "0.01", &["much"]), line("2", "1", &["more"])];
+    no_net(&rule, lines, 1);
+    // a levy no line names refuses nothing, and a positive divisor however small is taken
+    let lines = vec![
+        line("1", "0.01", &["most"]),
+        line("2", "5.00", &["half"]),
+        line("3", "-5.00", &["half"]),
+        line("4", "35.00", &["much"]),
+        line("5", "1.23", &[]),
+        line("6", "0", &["x"]),
+    ];
+    let result = assess(&rule, lines);
+    let found: Vec<_> = result.lines().iter().map(parts).collect();
+    let of = |net: &str, levies: &[&str], gross: &str| {
+        let levies: Vec<String> = levies.iter().map(|&levy| levy.into()).collect();
+        (String::from(net), levies, String::from(gross))
+    };
+    assert_eq!(
+        found,
+        [
+            of("100.00", &["-99.99"], "0.01"),
+            of("10.00", &["-5.00"], "5.00"),
+            of("-10.00", &["5.00"], "-5.00"),
+            of("10.00", &["25.00"], "35.00"),
+            of("1.23", &[], "1.23"),
+            of("0.00", &["0.00"], "0.00"),
+        ]
+    );
+    assert!(result.lines()[4].net_residual().value().is_zero());
+}
+
+#[test]
+fn large_inclusive_amounts_stay_exact() {
+    let rule = inclusive(
+        Level::Document,
+        Rounding::HalfExpand,
+        vec![percent("a", "1/3")],
+    );
+    let big = "1000000000000000000000000000000000000000.01";
+    let result = assess(&rule, each(&[big, big, big], &["a"]));
+    let exact = ratio("3000000000000000000000000000000000000000.03").div(&ratio("301/300"));
+    let net = result.net().to_decimal();
+    let residual = exact.unwrap().sub(&ratio(&net));
+    assert!(residual > ratio("-0.005") && residual < ratio("0.005"));
+    let sum = result.lines().iter().fold(Ratio::ZERO, |sum, line| {
+        sum.add(line.net_residual().value())
+    });
+    assert_eq!(sum, residual);
+    assert_eq!(
+        ratio(&net).add(&ratio(&result.totals()[0].amount().to_decimal())),
+        ratio("3000000000000000000000000000000000000000.03")
+    );
+}
+
+// --- an exact calculation of inclusive prices --------------------------------------------------
+
+const SHARES: &[(&str, i64, i64)] = &[
+    ("0", 0, 1),
+    ("5", 5, 1),
+    ("7.7", 77, 10),
+    ("-15", -15, 1),
+    ("1/3", 1, 3),
+    ("-2.5/0.75", -10, 3),
+    ("12.5", 25, 2),
+    ("100", 100, 1),
+    ("1.9e1", 19, 1),
+    ("250", 250, 1),
+    ("-60", -60, 1),
+    ("-100", -100, 1),
+];
+
+struct Priced {
+    level: Level,
+    scale: u16,
+    step: u64,
+    mode: Rounding,
+    payable: Option<(u16, u64, Rounding)>,
+    /// Percent, and the base as positions among `price` and then the levies.
+    levies: Vec<(usize, Option<Vec<usize>>)>,
+    /// Price in units, the decimals it is written with beyond the scale, and the levies named.
+    lines: Vec<(BigInt, u16, Vec<usize>)>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Stop {
+    NoNet(usize),
+    /// The line of the net that isn't whole, when each line is rounded by itself; else a
+    /// group's or the payable.
+    Rounding(Option<usize>),
+}
+
+fn priced(draw: &mut Draw) -> Priced {
+    let level = draw.of(LEVELS);
+    let mode = draw.of(MODES);
+    let scale = draw.of(&[0, 2, 2, 4]);
+    let step = draw.of(&[1, 1, 5, 25]);
+    let levies: Vec<_> = (0..draw.below(5) as usize)
+        .map(|at| {
+            let base: Vec<usize> = (0..1 + at)
+                // over the document no base may name a levy
+                .filter(|&part| part == 0 || (level != Level::Document && draw.flip()))
+                .collect();
+            let percent = draw.below(SHARES.len() as u64) as usize;
+            (percent, draw.flip().then_some(base))
+        })
+        .collect();
+    let payable = draw
+        .flip()
+        .then(|| (draw.of(&[0, 1, 2, 4]), draw.of(&[1, 5]), draw.of(MODES)));
+    // a few sets of levies, so that lines share them
+    let sets: Vec<Vec<usize>> = (0..3)
+        .map(|_| (0..levies.len()).filter(|_| draw.below(3) > 0).collect())
+        .collect();
+    let lines = (0..draw.below(9))
+        .map(|_| {
+            let price = match draw.below(8) {
+                0 => (BigInt::from(draw.below(200_001)) - 100_000) * ten(30),
+                1..=3 => BigInt::from(draw.below(200_001)) - 100_000,
+                _ => BigInt::from(draw.below(61)) - 30,
+            };
+            let mut named = sets[draw.below(3) as usize].clone();
+            if draw.flip() {
+                named.reverse();
+            }
+            (price * step, draw.of(&[0, 0, 3]), named)
+        })
+        .collect();
+    Priced {
+        level,
+        scale,
+        step,
+        mode,
+        payable,
+        levies,
+        lines,
+    }
+}
+
+fn expected(case: &Priced, seen: &mut Spreads) -> Result<Figures, Stop> {
+    let zero = || BigInt::from(0);
+    let count = case.levies.len();
+    let step = BigInt::from(case.step);
+    // every multiple of the net is a whole number of these parts
+    let one = BigInt::from(PART).pow(u32::try_from(count).unwrap());
+    // for each line, what each levy is of the net, and the net and levies together
+    let mut solved: Vec<(Vec<BigInt>, BigInt)> = Vec::new();
+    for (at, (_, _, named)) in case.lines.iter().enumerate() {
+        let mut multiples = vec![zero(); count];
+        let mut whole = one.clone();
+        for levy in (0..count).filter(|levy| named.contains(levy)) {
+            let (percent, base) = &case.levies[levy];
+            let of: BigInt = base
+                .clone()
+                .unwrap_or_else(|| vec![0])
+                .iter()
+                .map(|&part| match part {
+                    0 => one.clone(),
+                    _ => multiples[part - 1].clone(),
+                })
+                .sum();
+            let (_, top, bottom) = SHARES[*percent];
+            multiples[levy] = of * top * (PART / (bottom * 100)) / PART;
+            whole += &multiples[levy];
+        }
+        if whole <= zero() {
+            return Err(Stop::NoNet(at));
+        }
+        solved.push((multiples, whole));
+    }
+
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for at in 0..case.lines.len() {
+        let of = |line: usize| {
+            let mut named = case.lines[line].2.clone();
+            named.sort_unstable();
+            named
+        };
+        match groups.iter_mut().find(|group| of(group[0]) == of(at)) {
+            Some(group) if case.level != Level::Line => group.push(at),
+            _ => groups.push(vec![at]),
+        }
+    }
+    let mut values: Vec<Vec<BigInt>> = vec![vec![zero(); 1 + count]; case.lines.len()];
+    for group in &groups {
+        let whole = &solved[group[0]].1;
+        let price: BigInt = group.iter().map(|&line| &case.lines[line].0).sum();
+        let net = round(&Frac(&price * &one, whole * &step), case.mode)
+            .ok_or_else(|| Stop::Rounding((case.level == Level::Line).then(|| group[0])))?;
+        let mut cells = Vec::new();
+        for &line in group {
+            for levy in 0..count {
+                if case.lines[line].2.contains(&levy) {
+                    cells.push((line, levy));
+                }
+            }
+        }
+        let exact: Vec<BigInt> = cells
+            .iter()
+            .map(|&(line, levy)| &case.lines[line].0 * &solved[line].0[levy])
+            .collect();
+        let goal = &price / &step - net;
+        let steps = spread_to(&exact, &(whole * &step), goal, seen);
+        for ((line, levy), steps) in cells.into_iter().zip(steps) {
+            values[line][1 + levy] = steps * &step;
+        }
+    }
+
+    let major = |value: &BigInt| units(value, case.scale);
+    let exact = |top: BigInt, whole: &BigInt| Frac(top, whole * ten(case.scale));
+    let mut figures = Figures::new();
+    let mut push = |name: String, value| figures.push((name, value));
+    let mut totals: Vec<Option<(BigInt, Frac, BigInt)>> = vec![None; count];
+    let (mut net_all, mut gross_all) = (zero(), zero());
+    for (at, (price, _, named)) in case.lines.iter().enumerate() {
+        let (multiples, whole) = &solved[at];
+        let cells = (0..count).filter(|levy| named.contains(levy));
+        let net = price
+            - cells
+                .clone()
+                .map(|levy| &values[at][1 + levy])
+                .sum::<BigInt>();
+        values[at][0] = net.clone();
+        push(format!("net {at}"), major(&net));
+        push(
+            format!("net residual {at}"),
+            exact(price * &one - &net * whole, whole),
+        );
+        for levy in cells {
+            let base: BigInt = case.levies[levy]
+                .1
+                .clone()
+                .unwrap_or_else(|| vec![0])
+                .iter()
+                .map(|&part| &values[at][part])
+                .sum();
+            let amount = values[at][1 + levy].clone();
+            let value = exact(price * &multiples[levy], whole);
+            push(format!("base {at} l{levy}"), major(&base));
+            push(format!("exact {at} l{levy}"), value.clone());
+            push(format!("amount {at} l{levy}"), major(&amount));
+            push(
+                format!("residual {at} l{levy}"),
+                value.add(&major(&amount).neg()),
+            );
+            let total =
+                totals[levy].get_or_insert_with(|| (zero(), Frac(zero(), 1.into()), zero()));
+            total.0 += base;
+            total.1 = total.1.add(&value);
+            total.2 += amount;
+        }
+        push(format!("gross {at}"), major(price));
+        net_all += net;
+        gross_all += price;
+    }
+    for (levy, total) in totals.into_iter().enumerate() {
+        let Some((base, value, amount)) = total else {
+            continue;
+        };
+        push(format!("total base l{levy}"), major(&base));
+        push(format!("total exact l{levy}"), value.clone());
+        push(format!("total amount l{levy}"), major(&amount));
+        push(
+            format!("total residual l{levy}"),
+            value.add(&major(&amount).neg()),
+        );
+    }
+    let payable = match case.payable {
+        None => major(&gross_all),
+        Some((places, increment, mode)) => {
+            let steps = Frac(&gross_all * ten(places), ten(case.scale) * increment);
+            let steps = round(&steps, mode).ok_or(Stop::Rounding(None))?;
+            units(&(steps * increment), places)
+        }
+    };
+    push("net".into(), major(&net_all));
+    push("gross".into(), major(&gross_all));
+    push("adjustment".into(), payable.add(&major(&gross_all).neg()));
+    push("payable".into(), payable);
+    Ok(figures)
+}
+
+fn assessed(case: &Priced) -> Result<Figures, Stop> {
+    let name = |at: usize| match at {
+        0 => "price".into(),
+        _ => format!("l{}", at - 1),
+    };
+    let rounding = LevyRounding::new(case.level)
+        .scale(case.scale)
+        .increment(case.step)
+        .mode(case.mode);
+    let mut rule = LevyRule::builder(eur(), Prices::Inclusive, rounding);
+    for (at, (percent_at, base)) in case.levies.iter().enumerate() {
+        let mut levy = percent(&name(at + 1), SHARES[*percent_at].0);
+        if let Some(of) = base {
+            levy = levy.base(of.iter().map(|&part| name(part)));
+        }
+        rule = rule.levy(levy);
+    }
+    if let Some((places, increment, mode)) = case.payable {
+        rule = rule.payable(
+            PayableRounding::default()
+                .scale(places)
+                .increment(increment)
+                .mode(mode),
+        );
+    }
+    let lines = case
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(at, (price, extra, named))| {
+            let value = Int::from_big(price * ten(*extra));
+            let amount = AnyMoney::from_units(value, case.scale + extra, eur()).unwrap();
+            let line = LevyLine::new(at.to_string()).amount("price", amount);
+            named
+                .iter()
+                .fold(line, |line, &levy| line.levy(name(levy + 1)))
+        })
+        .collect();
+    let rule = rule.build().expect("a valid rule");
+    let result = match rule.assess(&LevyDocument::new(lines)) {
+        Ok(result) => result,
+        Err(AssessError::Calculation { error, line, levy }) => {
+            assert_eq!((error, levy), (crate::Error::Rounding, None));
+            return Err(Stop::Rounding(line));
+        }
+        Err(AssessError::Document {
+            fault: DocumentFault::NoNet,
+            line,
+            levy: None,
+        }) => return Err(Stop::NoNet(line)),
+        Err(other) => panic!("{other:?}"),
+    };
+
+    let money = |value: &AnyMoney| units(&value.units().to_big(), value.scale());
+    let exact = |value: &crate::exact::AnyExactMoney| {
+        let value = value.value();
+        Frac(value.numer().to_big(), value.denom().to_big())
+    };
+    let index = |id: &str| id.strip_prefix('l').unwrap().parse::<usize>().unwrap();
+    let mut figures = Figures::new();
+    let mut push = |name: String, value| figures.push((name, value));
+    for (at, line) in result.lines().iter().enumerate() {
+        push(format!("net {at}"), money(line.net()));
+        push(format!("net residual {at}"), exact(line.net_residual()));
+        for cell in line.levies() {
+            let l = index(cell.id());
+            push(format!("base {at} l{l}"), money(cell.base()));
+            push(format!("exact {at} l{l}"), exact(cell.exact()));
+            push(format!("amount {at} l{l}"), money(cell.amount()));
+            push(format!("residual {at} l{l}"), exact(cell.residual()));
+        }
+        push(format!("gross {at}"), money(line.gross()));
+    }
+    for total in result.totals() {
+        let l = index(total.id());
+        push(format!("total base l{l}"), money(total.base()));
+        push(format!("total exact l{l}"), exact(total.exact()));
+        push(format!("total amount l{l}"), money(total.amount()));
+        push(format!("total residual l{l}"), exact(total.residual()));
+    }
+    push("net".into(), money(result.net()));
+    push("gross".into(), money(result.gross()));
+    push("adjustment".into(), money(result.adjustment()));
+    push("payable".into(), money(result.payable()));
+    Ok(figures)
+}
+
+/// Net and tax make the price on every line, in every group and over the document. A group's
+/// net is the sum of its exact nets rounded once, and its tax what that leaves of its prices.
+fn conserved(case: &Priced, figures: &Figures, at: usize) {
+    let value = |name: String| {
+        let found = figures.iter().find(|(found, _)| *found == name);
+        found.unwrap_or_else(|| panic!("no {name}")).1.clone()
+    };
+    let none = || Frac(0.into(), 1.into());
+    // each group's prices, exact nets, nets and tax
+    let mut groups: BTreeMap<Vec<usize>, [Frac; 4]> = BTreeMap::new();
+    let mut all = none();
+    for (line, (price, _, named)) in case.lines.iter().enumerate() {
+        let price = units(price, case.scale);
+        let sum = |what: &str| {
+            named.iter().fold(none(), |sum, levy| {
+                sum.add(&value(format!("{what} {line} l{levy}")))
+            })
+        };
+        let tax = sum("amount");
+        let net = value(format!("net {line}"));
+        assert!(net.add(&tax).same(&price), "case {at}: line {line}");
+        assert!(value(format!("gross {line}")).same(&price), "case {at}");
+        all = all.add(&price);
+        let mut key = named.clone();
+        key.sort_unstable();
+        if case.level == Level::Line {
+            key = vec![line];
+        }
+        let group = groups
+            .entry(key)
+            .or_insert_with(|| [(); 4].map(|()| none()));
+        let exact = price.add(&sum("exact").neg());
+        for (total, part) in group.iter_mut().zip([price, exact, net, tax]) {
+            *total = total.add(&part);
+        }
+    }
+    for [price, exact, net, tax] in groups.values() {
+        let steps = Frac(&exact.0 * ten(case.scale), &exact.1 * case.step);
+        let rounded = round(&steps, case.mode).expect("an accepted case");
+        let rounded = units(&(rounded * case.step), case.scale);
+        assert!(net.same(&rounded), "case {at}: {net:?} {rounded:?}");
+        assert!(tax.add(&rounded).same(price), "case {at}: {tax:?}");
+    }
+    assert!(value("gross".into()).same(&all), "case {at}");
+    let taxes = figures
+        .iter()
+        .filter(|(name, _)| name.starts_with("total amount "))
+        .fold(none(), |sum, (_, value)| sum.add(value));
+    assert!(value("net".into()).add(&taxes).same(&all), "case {at}");
+}
+
+#[test]
+fn drawn_inclusive_cases_agree_with_the_exact_calculation_and_mirror() {
+    let mut draw = Draw(0x696e_636c);
+    let mut seen = Spreads::default();
+    // accepted, without a net, refused at a line, at a group or the payable, and with something
+    // left over
+    let mut tally = [0; 5];
+    for at in 0..6000 {
+        let mut case = priced(&mut draw);
+        let wanted = expected(&case, &mut seen);
+        let found = assessed(&case);
+        let against =
+            |found: &Result<Figures, Stop>, wanted: &Result<Figures, Stop>| match (found, wanted) {
+                (Ok(found), Ok(wanted)) => agree(&Ok(found.clone()), &Ok(wanted.clone()), at),
+                _ => assert_eq!(
+                    found.as_ref().err(),
+                    wanted.as_ref().err(),
+                    "case {at}: one refused"
+                ),
+            };
+        against(&found, &wanted);
+        match &found {
+            Ok(figures) => {
+                tally[0] += 1;
+                conserved(&case, figures, at);
+                let residual = figures
+                    .iter()
+                    .any(|(name, value)| name.contains("residual") && value.0 != 0.into());
+                tally[4] += u32::from(residual);
+            }
+            Err(Stop::NoNet(_)) => tally[1] += 1,
+            Err(Stop::Rounding(Some(_))) => tally[2] += 1,
+            Err(Stop::Rounding(None)) => tally[3] += 1,
+        }
+        for (price, ..) in &mut case.lines {
+            *price = -core::mem::take(price);
+        }
+        let mirrored = found.map(|figures| {
+            figures
+                .into_iter()
+                .map(|(name, value)| (name, value.neg()))
+                .collect()
+        });
+        against(&assessed(&case), &mirrored);
+    }
+    assert_eq!(tally, [4774, 510, 194, 522, 2739]);
+    assert_eq!(
+        seen,
+        Spreads {
+            up: 1167,
+            down: 1202,
+            tied_up: 161,
+            tied_down: 159,
+            mixed: 1311,
         }
     );
 }

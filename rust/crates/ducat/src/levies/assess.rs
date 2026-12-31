@@ -1,6 +1,8 @@
-//! Assessing a rule on a document: exclusive prices and percentage rates, rounded per line, per
-//! levy or over the document as each levy says, with the payable rounding. Private: compiled for tests only, with the `convert` feature that the
-//! rates of a document and the exact figures come from.
+//! Assessing a rule on a document: percentage rates, with the payable rounding. With exclusive
+//! prices a levy is rounded per line, per levy or over the document as it says. With inclusive
+//! prices the net is solved exactly and rounded per line, or once for the lines that name the same
+//! levies, and the tax that leaves is spread over them. Private: compiled for tests only, with the
+//! `convert` feature that the rates of a document and the exact figures come from.
 //!
 //! Anything else a rule or a document can ask for is [`AssessError::Unsupported`], found before
 //! the document is judged.
@@ -87,7 +89,6 @@ impl LevyDocument {
 /// What this assessment doesn't do yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unsupported {
-    Inclusive,
     RateKind,
     Conditions,
     Bounds,
@@ -113,6 +114,9 @@ pub enum DocumentFault {
     Quantity,
     UnknownLevy,
     DuplicateLevy,
+    /// Inclusive prices, and the line's levies add up to -100% of its net or less, so no net has
+    /// its price.
+    NoNet,
 }
 
 /// Why nothing was assessed. It holds positions, and nothing the document said.
@@ -126,9 +130,11 @@ pub enum AssessError {
         levy: Option<usize>,
     },
     /// Rounding, with the line and the rule's levy being rounded: no line for a levy rounded over
-    /// its lines, and neither for the levies rounded over the document or for the payable.
+    /// its lines, and neither for the levies rounded over the document or for the payable. With
+    /// inclusive prices it is a net that is rounded: no levy, and a line only when each line is
+    /// rounded by itself.
     ///
-    /// Those last two therefore look the same: a caller can't tell which of them failed. Nothing
+    /// With neither a line nor a levy, a caller can't tell which of these failed. Nothing
     /// publishes these errors. With several faults, the one reported is the first met, and levies
     /// are rounded in the order TypeScript rounds them.
     Calculation {
@@ -248,6 +254,9 @@ struct Compiled<'a> {
     scale: u16,
     /// The rule's rounding step, in units of `scale`.
     step: Int,
+    /// The rule's level and mode: what inclusive prices round a net by.
+    level: Level,
+    mode: Rounding,
     amounts: Vec<&'a str>,
     levies: Vec<CompiledLevy<'a>>,
 }
@@ -283,18 +292,30 @@ struct Figure {
     amount: Int,
 }
 
+/// What inclusive prices make of one set of levies, whatever the price.
+struct Solved {
+    /// The exact net, as a share of the price.
+    net: Ratio,
+    /// Each levy's exact amount, as a share of the price, in the rule's order.
+    levies: Vec<Ratio>,
+}
+
+/// A line's net as it is reported, and what rounding left out of it.
+struct Net {
+    units: Int,
+    residual: Ratio,
+}
+
 /// What a levy adds up to over the lines.
 struct Sum {
     base: Int,
-    exact: Ratio,
+    /// The numerators of the exact amounts, added up under each denominator.
+    exact: BTreeMap<Int, Int>,
     amount: Int,
 }
 
 /// What the rule asks for that isn't done here, the rule's parts first.
 fn gate(rule: &LevyRuleBuilder, document: &LevyDocument) -> Option<Unsupported> {
-    if rule.prices != Prices::Exclusive {
-        return Some(Unsupported::Inclusive);
-    }
     for levy in &rule.levies {
         if !matches!(levy.rate.kind, RateKind::Percent(_)) {
             return Some(Unsupported::RateKind);
@@ -369,6 +390,8 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
         currency: rule.currency,
         scale,
         step: Int::from(increment),
+        level: rule.rounding.level,
+        mode,
         amounts,
         levies,
     })
@@ -566,18 +589,144 @@ impl Compiled<'_> {
         Ok(())
     }
 
+    /// The exact multiples of the net that the levies `named` are, and from them the shares of
+    /// the price. `None` when the price is no positive multiple of the net.
+    fn solve(&self, named: &BTreeSet<usize>) -> Result<Option<Solved>, Error> {
+        let one = Ratio::from(1);
+        let mut multiples: Vec<(usize, Ratio)> = Vec::with_capacity(named.len());
+        let mut whole = one.clone();
+        for &levy in named {
+            let CompiledLevy { base, share, .. } = &self.levies[levy];
+            let mut of = Ratio::ZERO;
+            for &part in base {
+                if part < self.amounts.len() {
+                    of = of.add(&one);
+                // a levy the line doesn't name is zero
+                } else if let Ok(found) =
+                    multiples.binary_search_by_key(&(part - self.amounts.len()), |&(levy, _)| levy)
+                {
+                    of = of.add(&multiples[found].1);
+                }
+            }
+            let multiple = of.mul(share);
+            whole = whole.add(&multiple);
+            multiples.push((levy, multiple));
+        }
+        if whole <= Ratio::ZERO {
+            return Ok(None);
+        }
+        let net = whole.recip()?;
+        let levies = multiples
+            .iter()
+            .map(|(_, multiple)| multiple.mul(&net))
+            .collect();
+        Ok(Some(Solved { net, levies }))
+    }
+
+    /// Inclusive prices: every figure in the order of the lines, then the rule's, and each
+    /// line's net. Every line has a net before anything is rounded.
+    fn inclusive(&self, lines: &[Read<'_>]) -> Result<(Vec<Figure>, Vec<Net>), AssessError> {
+        // the lines that name the same levies, in the order of each set's first line; the sets
+        // are by the levies' positions, so neither the ids nor the order they were named in count
+        let mut sets: BTreeMap<&BTreeSet<usize>, usize> = BTreeMap::new();
+        let mut solved: Vec<Solved> = Vec::new();
+        let mut members: Vec<Vec<usize>> = Vec::new();
+        let mut set_of = Vec::with_capacity(lines.len());
+        let mut figures = Vec::new();
+        let mut starts = Vec::with_capacity(lines.len() + 1);
+        for (at, line) in lines.iter().enumerate() {
+            let set = match sets.get(&line.named) {
+                Some(&set) => set,
+                None => {
+                    let found = self.solve(&line.named)?.ok_or(AssessError::Document {
+                        fault: DocumentFault::NoNet,
+                        line: at,
+                        levy: None,
+                    })?;
+                    sets.insert(&line.named, solved.len());
+                    solved.push(found);
+                    members.push(Vec::new());
+                    solved.len() - 1
+                }
+            };
+            members[set].push(at);
+            set_of.push(set);
+            starts.push(figures.len());
+            let price = Ratio::new(line.price(), 1)?;
+            for (&levy, share) in line.named.iter().zip(&solved[set].levies) {
+                figures.push(Figure {
+                    line: at,
+                    levy,
+                    base: Int::ZERO,
+                    exact: price.mul(share),
+                    amount: Int::ZERO,
+                });
+            }
+        }
+        starts.push(figures.len());
+
+        let groups = if self.level == Level::Line {
+            (0..lines.len()).map(|at| Vec::from([at])).collect()
+        } else {
+            members
+        };
+        for group in groups {
+            // every group has a line
+            let set = set_of[group[0]];
+            let price = group
+                .iter()
+                .fold(Int::ZERO, |sum, &at| &sum + &lines[at].price());
+            let exact = Ratio::new(price.clone(), 1)?.mul(&solved[set].net);
+            let net = to_step(&exact, &self.step, self.mode).map_err(|error| {
+                AssessError::Calculation {
+                    error,
+                    line: (self.level == Level::Line).then(|| group[0]),
+                    levy: None,
+                }
+            })?;
+            let together: Vec<usize> = group
+                .iter()
+                .flat_map(|&at| starts[at]..starts[at + 1])
+                .collect();
+            spread(&mut figures, &together, &self.step, &price - &net)?;
+        }
+
+        let mut nets = Vec::with_capacity(lines.len());
+        for (at, line) in lines.iter().enumerate() {
+            let own = starts[at]..starts[at + 1];
+            let units = figures[own.clone()]
+                .iter()
+                .fold(line.price(), |net, figure| &net - &figure.amount);
+            // the bases that are reported: of the rounded net and the rounded levies
+            for figure in own.clone() {
+                let mut base = Int::ZERO;
+                for &part in &self.levies[figures[figure].levy].base {
+                    if part < self.amounts.len() {
+                        base = &base + &units;
+                    } else if let Ok(found) = figures[own.clone()]
+                        .binary_search_by_key(&(part - self.amounts.len()), |figure| figure.levy)
+                    {
+                        base = &base + &figures[own.start + found].amount;
+                    }
+                }
+                figures[figure].base = base;
+            }
+            let exact = Ratio::new(line.price(), 1)?.mul(&solved[set_of[at]].net);
+            let residual = exact.sub(&Ratio::new(units.clone(), 1)?);
+            nets.push(Net { units, residual });
+        }
+        Ok((figures, nets))
+    }
+
     /// A line's figures, adding its levies to `sums`.
     fn line(
         &self,
         line: &Read<'_>,
+        net: &Net,
         figures: &[Figure],
         sums: &mut [Option<Sum>],
-    ) -> Result<(AssessedLine, Int, Int), AssessError> {
-        let net = line
-            .amounts
-            .iter()
-            .fold(Int::ZERO, |sum, units| &sum + units);
-        let mut gross = net.clone();
+    ) -> Result<(AssessedLine, Int), AssessError> {
+        let mut gross = net.units.clone();
         let mut cells = Vec::with_capacity(figures.len());
         for figure in figures {
             let levy = &self.levies[figure.levy];
@@ -592,45 +741,82 @@ impl Compiled<'_> {
             });
             let sum = sums[figure.levy].get_or_insert(Sum {
                 base: Int::ZERO,
-                exact: Ratio::ZERO,
+                exact: BTreeMap::new(),
                 amount: Int::ZERO,
             });
             sum.base = &sum.base + &figure.base;
-            sum.exact = sum.exact.add(&figure.exact);
+            let same = sum.exact.entry(figure.exact.denom().clone());
+            let same = same.or_insert(Int::ZERO);
+            *same = &*same + figure.exact.numer();
             sum.amount = &sum.amount + &figure.amount;
             gross = &gross + &figure.amount;
         }
         let assessed = AssessedLine {
             id: line.id.into(),
-            net: self.money(net.clone())?,
-            net_residual: self.major(&Ratio::ZERO)?,
+            net: self.money(net.units.clone())?,
+            net_residual: self.major(&net.residual)?,
             levies: cells,
             gross: self.money(gross.clone())?,
         };
-        Ok((assessed, net, gross))
+        Ok((assessed, gross))
     }
 }
 
-/// The spread. The exact sum of the figures of `group` is rounded once, with `mode`, to `step`.
-/// Each figure is rounded half away from zero, and the steps then missing go one each to those
-/// with the largest error in their direction, ties in the order of `group`.
+impl Read<'_> {
+    /// The amounts together: the price, when prices are inclusive and there is one.
+    fn price(&self) -> Int {
+        self.amounts
+            .iter()
+            .fold(Int::ZERO, |sum, units| &sum + units)
+    }
+}
+
+/// The sum of the fractions, each a denominator and a numerator. The sets of inclusive prices
+/// give many denominators, and a running total would carry their common multiple through every
+/// addition, so neighbours are added in pairs until one is left.
+fn add_in_pairs(fractions: BTreeMap<Int, Int>) -> Result<Ratio, Error> {
+    let mut parts = fractions
+        .into_iter()
+        .map(|(denominator, numerator)| Ratio::new(numerator, denominator))
+        .collect::<Result<Vec<_>, _>>()?;
+    while parts.len() > 1 {
+        parts = parts
+            .chunks(2)
+            .map(|pair| pair.iter().fold(Ratio::ZERO, |sum, part| sum.add(part)))
+            .collect();
+    }
+    Ok(parts.pop().unwrap_or(Ratio::ZERO))
+}
+
+/// `value` rounded with `mode` to a multiple of `step`.
+fn to_step(value: &Ratio, step: &Int, mode: Rounding) -> Result<Int, Error> {
+    let unit = Ratio::new(step.clone(), 1)?;
+    Ok(&value.div(&unit)?.round_to_units(0, mode)? * step)
+}
+
+/// The exact sum of the figures of `group` is rounded once, with `mode`, to `step`, and the
+/// figures are spread to it.
 fn round_together(
     figures: &mut [Figure],
     group: &[usize],
     step: &Int,
     mode: Rounding,
 ) -> Result<(), Error> {
-    let unit = Ratio::new(step.clone(), 1)?;
-    let to_step = |value: &Ratio, mode| -> Result<Int, Error> {
-        Ok(&value.div(&unit)?.round_to_units(0, mode)? * step)
-    };
     let sum = group
         .iter()
         .fold(Ratio::ZERO, |sum, &at| sum.add(&figures[at].exact));
-    let mut missing = to_step(&sum, mode)?;
+    let goal = to_step(&sum, step, mode)?;
+    spread(figures, group, step, goal)
+}
+
+/// The spread. Each figure of `group` is rounded half away from zero, and the steps then missing
+/// from `goal` go one each to those with the largest error in their direction, ties in the order
+/// of `group`.
+fn spread(figures: &mut [Figure], group: &[usize], step: &Int, goal: Int) -> Result<(), Error> {
+    let mut missing = goal;
     for &at in group {
         // to the nearest step: `unnecessary` is about the sum, not these
-        figures[at].amount = to_step(&figures[at].exact, Rounding::HalfExpand)?;
+        figures[at].amount = to_step(&figures[at].exact, step, Rounding::HalfExpand)?;
         missing = &missing - &figures[at].amount;
     }
     if missing.is_zero() {
@@ -668,17 +854,30 @@ impl LevyRule {
         let rule = compile(builder)?;
         let read = rule.read(&document.lines)?;
 
-        let figures = rule.figures(&read)?;
+        let (figures, nets) = match builder.prices {
+            Prices::Exclusive => {
+                let figures = rule.figures(&read)?;
+                let nets = read
+                    .iter()
+                    .map(|line| Net {
+                        units: line.price(),
+                        residual: Ratio::ZERO,
+                    })
+                    .collect();
+                (figures, nets)
+            }
+            Prices::Inclusive => rule.inclusive(&read)?,
+        };
 
         let mut sums: Vec<Option<Sum>> = rule.levies.iter().map(|_| None).collect();
         let mut lines = Vec::with_capacity(read.len());
         let (mut net, mut gross) = (Int::ZERO, Int::ZERO);
         let mut rest = figures.as_slice();
-        for line in &read {
+        for (line, line_net) in read.iter().zip(&nets) {
             let (own, after) = rest.split_at(line.named.len());
             rest = after;
-            let (assessed, line_net, line_gross) = rule.line(line, own, &mut sums)?;
-            net = &net + &line_net;
+            let (assessed, line_gross) = rule.line(line, line_net, own, &mut sums)?;
+            net = &net + &line_net.units;
             gross = &gross + &line_gross;
             lines.push(assessed);
         }
@@ -686,12 +885,13 @@ impl LevyRule {
         let mut totals = Vec::new();
         for (levy, sum) in rule.levies.iter().zip(sums) {
             let Some(sum) = sum else { continue };
-            let residual = sum.exact.sub(&Ratio::new(sum.amount.clone(), 1)?);
+            let exact = add_in_pairs(sum.exact)?;
+            let residual = exact.sub(&Ratio::new(sum.amount.clone(), 1)?);
             totals.push(LevyTotal {
                 id: levy.id.into(),
                 rate: levy.rate.clone(),
                 base: rule.money(sum.base)?,
-                exact: rule.major(&sum.exact)?,
+                exact: rule.major(&exact)?,
                 amount: rule.money(sum.amount)?,
                 residual: rule.major(&residual)?,
             });
