@@ -28,8 +28,7 @@ fn covered(rule: &Value, document: &Value) -> bool {
     }
     let currency = rule["currency"].as_str().expect("a built rule's currency");
     let plain_levy = |levy: &Value| {
-        let rate = levy["rate"].as_object().expect("a built rule's rate");
-        rate.keys().all(|kind| kind == "percent")
+        !converts(&levy["rate"], currency)
             && ["min", "max"].iter().all(|key| levy.get(key).is_none())
             && levy["when"].as_array().is_none_or(Vec::is_empty)
     };
@@ -41,6 +40,17 @@ fn covered(rule: &Value, document: &Value) -> bool {
         .all(plain_levy)
         && document.get("rates").is_none()
         && !foreign(&document["lines"], currency)
+}
+
+/// Whether a rate holds an amount per unit in another currency than the rule's.
+fn converts(rate: &Value, currency: &str) -> bool {
+    let per_unit = &rate["perUnit"];
+    per_unit.get("currency").is_some_and(|own| own != currency)
+        || ["sum", "greatest", "least"]
+            .iter()
+            .filter_map(|kind| rate[*kind].as_array())
+            .flatten()
+            .any(|part| converts(part, currency))
 }
 
 /// What stands between this assessment and a row whose rates the reader didn't decode. A
@@ -135,31 +145,27 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
     assert_eq!(
         matched,
         of(&[
-            ("assess", "ok", 392),
-            ("assess", "range", 13),
-            ("assess", "rounding", 9),
+            ("assess", "ok", 523),
+            ("assess", "range", 36),
+            ("assess", "rounding", 10),
             ("reader", "range", 1),
-            ("reader", "type", 10),
+            ("reader", "type", 13),
             ("build", "range", 1),
         ])
     );
-    assert_eq!(matched.values().sum::<u32>(), 426);
-    assert_eq!(left.values().sum::<u32>(), 1086);
+    assert_eq!(matched.values().sum::<u32>(), 584);
+    assert_eq!(left.values().sum::<u32>(), 928);
     // Every row left out, by why:
     // - "unsupported": the gate of the typed assessment refused it
-    // - "reader": a quantity of the wrong JSON type, which no typed line can hold, so it is
-    //   refused before there is a document for the gate to see
     // - "unread": it has `rates`, which this slice doesn't decode. See `unread_rates`.
     assert_eq!(
         left,
         of(&[
-            ("unsupported", "RateKind", 279),
-            ("unsupported", "Conditions", 250),
-            ("unsupported", "Bounds", 139),
-            ("unsupported", "Conversion", 2),
-            ("reader", "type", 3),
-            ("unread", "unsupported rule", 357),
-            ("unread", "rates listed", 51),
+            ("unsupported", "Conditions", 321),
+            ("unsupported", "Bounds", 189),
+            ("unsupported", "Conversion", 5),
+            ("unread", "unsupported rule", 333),
+            ("unread", "rates listed", 75),
             ("unread", "rates, not a list", 2),
             ("unread", "empty rates, foreign amount", 1),
             ("unread", "empty rates only", 2),
@@ -489,18 +495,17 @@ fn what_is_not_ported_is_refused_before_the_document_is_read() {
     let rounding = |level| LevyRounding::new(level);
     let one = || percent("a", "5").rounding(rounding(Level::Document));
     let pc = || LevyRate::percent("5").unwrap();
-    let per_unit = LevyRate::per_unit("1", "kg", None).unwrap();
-    for rate in [per_unit.clone(), LevyRate::sum(vec![pc()]).unwrap()] {
+    // an amount per unit in another currency, however deep, and whether a line names it or not
+    let foreign = LevyRate::per_unit("1", "kg", Some(usd())).unwrap();
+    let nested = LevyRate::sum(vec![pc(), foreign.clone()]).unwrap();
+    for rate in [foreign, nested] {
         let inclusive = LevyRule::builder(eur(), Prices::Inclusive, rounding(Level::Line));
-        gated(inclusive.levy(Levy::new("a", rate)), Unsupported::RateKind);
-    }
-    for rate in [
-        per_unit,
-        LevyRate::sum(vec![pc()]).unwrap(),
-        LevyRate::greatest(vec![pc()]).unwrap(),
-        LevyRate::least(vec![pc()]).unwrap(),
-    ] {
-        gated(builder().levy(Levy::new("a", rate)), Unsupported::RateKind);
+        for builder in [inclusive, builder()] {
+            gated(
+                builder.levy(Levy::new("a", rate.clone())),
+                Unsupported::Conversion,
+            );
+        }
     }
     let condition = Condition::new(Scope::Line, ["price"], Comparison::Over, "1", eur()).unwrap();
     gated(
@@ -2174,3 +2179,7 @@ fn drawn_inclusive_cases_agree_with_the_exact_calculation_and_mirror() {
         }
     );
 }
+
+// --- rates of amounts per unit, sums, greatest and least ----------------------------------------
+
+mod rates;

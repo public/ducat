@@ -1,4 +1,6 @@
-//! Assessing a rule on a document: percentage rates, with the payable rounding. With exclusive
+//! Assessing a rule on a document: every rate kind, with the payable rounding. A percentage is
+//! of a levy's base, an amount per unit is of a line's quantity, and sums, greatest and least are
+//! of those, all exact until the levy is rounded. With exclusive
 //! prices a levy is rounded per line, per levy or over the document as it says. With inclusive
 //! prices the net is solved exactly and rounded per line, or once for the lines that name the same
 //! levies, and the tax that leaves is spread over them. Private: compiled for tests only, with the
@@ -13,7 +15,7 @@ use alloc::vec::Vec;
 
 use super::{Level, LevyRate, LevyRule, LevyRuleBuilder, Prices, RateKind};
 use crate::convert::AnyRate;
-use crate::decimal::parse_decimal;
+use crate::decimal::{Decimal, parse_decimal, write_scaled};
 use crate::exact::AnyExactMoney;
 use crate::{AnyMoney, CurrencyCode, Error, Int, Ratio, Rounding};
 
@@ -89,7 +91,6 @@ impl LevyDocument {
 /// What this assessment doesn't do yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unsupported {
-    RateKind,
     Conditions,
     Bounds,
     Rates,
@@ -117,6 +118,13 @@ pub enum DocumentFault {
     /// Inclusive prices, and the line's levies add up to -100% of its net or less, so no net has
     /// its price.
     NoNet,
+    /// A levy of the line asks for a quantity in a unit the line doesn't give.
+    MissingQuantity,
+    /// The line's amounts together and a quantity that one of its levies asks for have opposite
+    /// signs.
+    OppositeSigns,
+    /// A greatest or least of amounts of both signs.
+    MixedSigns,
 }
 
 /// Why nothing was assessed. It holds positions, and nothing the document said.
@@ -163,6 +171,8 @@ pub struct LevyCell {
     exact: AnyExactMoney,
     amount: AnyMoney,
     residual: AnyExactMoney,
+    quantities: Vec<(String, String)>,
+    picks: Vec<usize>,
 }
 
 /// One levy over the lines that name it.
@@ -210,6 +220,10 @@ macro_rules! getters {
 
 getters!(LevyCell {
     id: str,
+    // the line's quantity in each unit the rate names, as a plain decimal
+    quantities: [(String, String)],
+    // the chosen part of each greatest and least, outer ones first
+    picks: [usize],
     base: AnyMoney,
     rate: LevyRate,
     exact: AnyExactMoney,
@@ -264,7 +278,10 @@ struct Compiled<'a> {
 struct CompiledLevy<'a> {
     id: &'a str,
     rate: &'a LevyRate,
-    /// The share of the base that the levy is.
+    tree: Tree,
+    /// The units the rate names, each once, in the order written.
+    units: Vec<&'a str>,
+    /// The percentages of the rate added: what inclusive prices solve with, where a rate is a sum.
     share: Ratio,
     /// Positions among the amounts and then the levies.
     base: Vec<usize>,
@@ -274,12 +291,36 @@ struct CompiledLevy<'a> {
     mode: Rounding,
 }
 
+/// A rate ready to evaluate, in units of the rule's scale.
+enum Tree {
+    /// The share of the base.
+    Percent(Ratio),
+    /// So much for each of the levy's unit at this position.
+    PerUnit {
+        unit: usize,
+        each: Ratio,
+    },
+    Sum(Vec<Tree>),
+    Greatest(Vec<Tree>),
+    Least(Vec<Tree>),
+}
+
+/// A line's quantity: the decimal without trailing zeros, and its value.
+struct Quantity {
+    digits: Int,
+    scale: u16,
+    value: Ratio,
+}
+
 /// A line that has been read: figures in units of the rule's scale.
 struct Read<'a> {
     id: &'a str,
     amounts: Vec<Int>,
     /// The rule's positions of the levies named.
     named: BTreeSet<usize>,
+    /// The ids of the levies as the line lists them, for the position of a fault.
+    listed: &'a [String],
+    quantities: BTreeMap<&'a str, Quantity>,
 }
 
 /// One levy on one line while it is worked out, in units of the rule's scale.
@@ -290,14 +331,18 @@ struct Figure {
     base: Int,
     exact: Ratio,
     amount: Int,
+    picks: Vec<usize>,
 }
 
 /// What inclusive prices make of one set of levies, whatever the price.
 struct Solved {
     /// The exact net, as a share of the price.
     net: Ratio,
-    /// Each levy's exact amount, as a share of the price, in the rule's order.
+    /// Each levy's exact amount, as a share of the price, in the rule's order. Both shares are of
+    /// what is left of a price once the parts that don't depend on the net are taken from it.
     levies: Vec<Ratio>,
+    /// Whether a levy has an amount per unit, so that there are such parts.
+    specific: bool,
 }
 
 /// A line's net as it is reported, and what rounding left out of it.
@@ -316,16 +361,19 @@ struct Sum {
 
 /// What the rule asks for that isn't done here, the rule's parts first.
 fn gate(rule: &LevyRuleBuilder, document: &LevyDocument) -> Option<Unsupported> {
+    let mut converts = false;
     for levy in &rule.levies {
-        if !matches!(levy.rate.kind, RateKind::Percent(_)) {
-            return Some(Unsupported::RateKind);
-        }
         if !levy.when.is_empty() {
             return Some(Unsupported::Conditions);
         }
         if levy.min.is_some() || levy.max.is_some() {
             return Some(Unsupported::Bounds);
         }
+        // an amount per unit in another currency needs an exchange rate
+        converts |= writes_another(&levy.rate, rule.currency);
+    }
+    if converts {
+        return Some(Unsupported::Conversion);
     }
     if !document.rates.is_empty() {
         return Some(Unsupported::Rates);
@@ -336,6 +384,12 @@ fn gate(rule: &LevyRuleBuilder, document: &LevyDocument) -> Option<Unsupported> 
         .flat_map(|line| &line.amounts)
         .any(|(_, amount)| amount.currency().as_str() != rule.currency.as_str())
         .then_some(Unsupported::Conversion)
+}
+
+/// Whether an amount per unit in `rate`, however deep, is in another currency than `own`.
+fn writes_another(rate: &LevyRate, own: CurrencyCode) -> bool {
+    matches!(&rate.kind, RateKind::PerUnit { currency: Some(currency), .. } if currency.as_str() != own.as_str())
+        || rate.parts().iter().any(|part| writes_another(part, own))
 }
 
 fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
@@ -352,9 +406,9 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
     let mut positions: BTreeMap<&str, usize> = amounts.iter().copied().zip(0..).collect();
     let mut levies = Vec::with_capacity(rule.levies.len());
     for levy in &rule.levies {
-        let RateKind::Percent(percent) = &levy.rate.kind else {
-            return Err(AssessError::Unsupported(Unsupported::RateKind));
-        };
+        let mut units = Units::default();
+        let mut share = Ratio::ZERO;
+        let tree = plant(&levy.rate, scale, &mut units, &mut share)?;
         let base = match &levy.base {
             None => (0..amounts.len()).collect(),
             // `build` has checked that every name is an amount or an earlier levy
@@ -379,7 +433,9 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
         levies.push(CompiledLevy {
             id: &levy.id,
             rate: &levy.rate,
-            share: percent.parse::<Ratio>()?.div(&Ratio::from(100))?,
+            tree,
+            units: units.written,
+            share,
             base,
             level,
             step,
@@ -395,6 +451,115 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
         amounts,
         levies,
     })
+}
+
+/// The units a rate names: each once, in the order written, and where each is.
+#[derive(Default)]
+struct Units<'a> {
+    written: Vec<&'a str>,
+    positions: BTreeMap<&'a str, usize>,
+}
+
+/// The tree of `rate`, adding the units it names to `units` and its percentages to `share`.
+fn plant<'a>(
+    rate: &'a LevyRate,
+    scale: u16,
+    units: &mut Units<'a>,
+    share: &mut Ratio,
+) -> Result<Tree, Error> {
+    let mut parts = |rates: &'a [LevyRate]| {
+        rates
+            .iter()
+            .map(|rate| plant(rate, scale, units, share))
+            .collect::<Result<Vec<_>, _>>()
+    };
+    Ok(match &rate.kind {
+        RateKind::Sum(rates) => Tree::Sum(parts(rates)?),
+        RateKind::Greatest(rates) => Tree::Greatest(parts(rates)?),
+        RateKind::Least(rates) => Tree::Least(parts(rates)?),
+        RateKind::Percent(percent) => {
+            let own = percent.parse::<Ratio>()?.div(&Ratio::from(100))?;
+            *share = share.add(&own);
+            Tree::Percent(own)
+        }
+        // `gate` has refused another currency than the rule's
+        RateKind::PerUnit { amount, unit, .. } => {
+            let unit = *units.positions.entry(unit).or_insert_with(|| {
+                units.written.push(unit);
+                units.written.len() - 1
+            });
+            let steps = Ratio::new(Int::ONE.mul_pow10(u32::from(scale)), 1)?;
+            Tree::PerUnit {
+                unit,
+                each: Ratio::from_decimal(parse_decimal(amount)?).mul(&steps),
+            }
+        }
+    })
+}
+
+impl Tree {
+    /// The exact value on a line, of `base` and the quantities in the levy's units. `picks` gets
+    /// the choice of every greatest and least, outer ones first, those not chosen too. `None` for a
+    /// greatest or least of amounts of both signs.
+    fn evaluate(
+        &self,
+        base: &Ratio,
+        quantities: &[&Ratio],
+        picks: &mut Vec<usize>,
+    ) -> Option<Ratio> {
+        let (parts, wanted) = match self {
+            Self::Percent(share) => return Some(base.mul(share)),
+            Self::PerUnit { unit, each } => return Some(quantities[*unit].mul(each)),
+            Self::Sum(parts) => {
+                return parts.iter().try_fold(Ratio::ZERO, |sum, part| {
+                    Some(sum.add(&part.evaluate(base, quantities, picks)?))
+                });
+            }
+            Self::Greatest(parts) => (parts, core::cmp::Ordering::Greater),
+            Self::Least(parts) => (parts, core::cmp::Ordering::Less),
+        };
+        let place = picks.len();
+        picks.push(0);
+        let mut values = parts
+            .iter()
+            .map(|part| part.evaluate(base, quantities, picks))
+            .collect::<Option<Vec<_>>>()?;
+        if values.iter().any(|value| *value > Ratio::ZERO)
+            && values.iter().any(|value| *value < Ratio::ZERO)
+        {
+            return None;
+        }
+        let mut chosen = 0;
+        for at in 1..values.len() {
+            // the first of equal magnitudes stays
+            if values[at].abs().cmp(&values[chosen].abs()) == wanted {
+                chosen = at;
+            }
+        }
+        picks[place] = chosen;
+        Some(values.swap_remove(chosen))
+    }
+}
+
+impl CompiledLevy<'_> {
+    /// The line's quantities in the levy's units, which `read` has found there.
+    fn quantities<'q>(&self, line: &'q Read<'_>) -> Vec<&'q Ratio> {
+        self.units
+            .iter()
+            .map(|unit| &line.quantities[*unit].value)
+            .collect()
+    }
+}
+
+impl Read<'_> {
+    /// A fault of the levy `id`, which the line lists.
+    fn fault(&self, fault: DocumentFault, line: usize, id: &str) -> AssessError {
+        AssessError::Document {
+            fault,
+            line,
+            levy: self.listed.iter().position(|listed| listed == id),
+        }
+    }
 }
 
 impl Compiled<'_> {
@@ -461,19 +626,21 @@ impl Compiled<'_> {
                         .ok_or_else(|| fault(DocumentFault::OffStep))?,
                 );
             }
-            // no levy here asks for a consignment or a quantity, but what is given is checked
             if line.consignment.as_deref() == Some("") {
                 return Err(fault(DocumentFault::EmptyConsignment));
             }
-            let mut units = BTreeSet::new();
+            // every quantity given is checked, whether a levy asks for it or not
+            let mut quantities = BTreeMap::new();
             for (unit, quantity) in &line.quantities {
                 if unit.is_empty() {
                     return Err(fault(DocumentFault::EmptyUnit));
                 }
-                if !units.insert(unit.as_str()) {
+                if quantities.contains_key(unit.as_str()) {
                     return Err(fault(DocumentFault::DuplicateUnit));
                 }
-                parse_decimal(quantity).map_err(|_| fault(DocumentFault::Quantity))?;
+                let quantity =
+                    Quantity::parse(quantity).map_err(|_| fault(DocumentFault::Quantity))?;
+                quantities.insert(unit.as_str(), quantity);
             }
             let mut named = BTreeSet::new();
             for (position, id) in line.levies.iter().enumerate() {
@@ -488,14 +655,38 @@ impl Compiled<'_> {
                 if !named.insert(levy) {
                     return Err(fault(DocumentFault::DuplicateLevy));
                 }
+                let needed = &self.levies[levy].units;
+                if needed.iter().any(|unit| !quantities.contains_key(unit)) {
+                    return Err(fault(DocumentFault::MissingQuantity));
+                }
             }
             read.push(Read {
                 id: &line.id,
                 amounts,
                 named,
+                listed: &line.levies,
+                quantities,
             });
         }
         Ok(read)
+    }
+
+    /// A quantity left positive on a credit would charge an amount per unit again, so each one a
+    /// line's levies ask for has the sign of the line's amounts together, or one of them is zero.
+    fn check_signs(&self, lines: &[Read<'_>]) -> Result<(), AssessError> {
+        for (at, line) in lines.iter().enumerate() {
+            let total = line.price().signum();
+            for levy in line.named.iter().map(|&levy| &self.levies[levy]) {
+                if levy
+                    .quantities(line)
+                    .iter()
+                    .any(|quantity| quantity.numer().signum() * total < 0)
+                {
+                    return Err(line.fault(DocumentFault::OppositeSigns, at, levy.id));
+                }
+            }
+        }
+        Ok(())
     }
 
     /// Every levy that a line names, rounded: in the order of the lines, then the rule's. Each
@@ -515,6 +706,7 @@ impl Compiled<'_> {
                     base: Int::ZERO,
                     exact: Ratio::ZERO,
                     amount: Int::ZERO,
+                    picks: Vec::new(),
                 });
             }
         }
@@ -550,8 +742,13 @@ impl Compiled<'_> {
         let together: Vec<usize> = (0..figures.len())
             .filter(|&at| self.levies[figures[at].levy].level == Level::Document)
             .collect();
-        for &at in &together {
-            self.figure_out(lines, &starts, &mut figures, at)?;
+        // worked out levy by levy, so that the first fault is the one TypeScript finds
+        for (index, levy) in self.levies.iter().enumerate() {
+            if levy.level == Level::Document {
+                for &at in &naming[index] {
+                    self.figure_out(lines, &starts, &mut figures, at)?;
+                }
+            }
         }
         if let Some(&first) = together.first() {
             // `build` has checked that they all have one step and mode
@@ -569,7 +766,7 @@ impl Compiled<'_> {
         starts: &[usize],
         figures: &mut [Figure],
         at: usize,
-    ) -> Result<(), Error> {
+    ) -> Result<(), AssessError> {
         let Figure { line, levy, .. } = figures[at];
         let own = &figures[starts[line]..starts[line + 1]];
         let amounts = &lines[line].amounts;
@@ -584,7 +781,18 @@ impl Compiled<'_> {
                 base = &base + &own[found].amount;
             }
         }
-        figures[at].exact = Ratio::new(base.clone(), 1)?.mul(&self.levies[levy].share);
+        let compiled = &self.levies[levy];
+        let read = &lines[line];
+        let mut picks = Vec::new();
+        figures[at].exact = compiled
+            .tree
+            .evaluate(
+                &Ratio::new(base.clone(), 1)?,
+                &compiled.quantities(read),
+                &mut picks,
+            )
+            .ok_or_else(|| read.fault(DocumentFault::MixedSigns, line, compiled.id))?;
+        figures[at].picks = picks;
         figures[at].base = base;
         Ok(())
     }
@@ -620,7 +828,40 @@ impl Compiled<'_> {
             .iter()
             .map(|(_, multiple)| multiple.mul(&net))
             .collect();
-        Ok(Some(Solved { net, levies }))
+        let specific = named
+            .iter()
+            .any(|&levy| !self.levies[levy].units.is_empty());
+        Ok(Some(Solved {
+            net,
+            levies,
+            specific,
+        }))
+    }
+
+    /// What each levy of a line comes to whatever the net, in the rule's order: its amounts per
+    /// unit, and its percentages of such parts of earlier levies.
+    fn fixed_parts(&self, line: &Read<'_>) -> Vec<Ratio> {
+        let mut parts: Vec<(usize, Ratio)> = Vec::with_capacity(line.named.len());
+        for &levy in &line.named {
+            let compiled = &self.levies[levy];
+            let mut of = Ratio::ZERO;
+            for &part in &compiled.base {
+                // a levy the line doesn't name is zero
+                if part >= self.amounts.len()
+                    && let Ok(found) =
+                        parts.binary_search_by_key(&(part - self.amounts.len()), |&(levy, _)| levy)
+                {
+                    of = of.add(&parts[found].1);
+                }
+            }
+            // the percentages of no base are nothing: what is left of the rate is per unit
+            let own = compiled
+                .tree
+                .evaluate(&Ratio::ZERO, &compiled.quantities(line), &mut Vec::new())
+                .expect("inclusive prices have no greatest or least");
+            parts.push((levy, own.add(&of.mul(&compiled.share))));
+        }
+        parts.into_iter().map(|(_, part)| part).collect()
     }
 
     /// Inclusive prices: every figure in the order of the lines, then the rule's, and each
@@ -632,6 +873,8 @@ impl Compiled<'_> {
         let mut solved: Vec<Solved> = Vec::new();
         let mut members: Vec<Vec<usize>> = Vec::new();
         let mut set_of = Vec::with_capacity(lines.len());
+        // each line's price less the parts that don't depend on its net
+        let mut left = Vec::with_capacity(lines.len());
         let mut figures = Vec::new();
         let mut starts = Vec::with_capacity(lines.len() + 1);
         for (at, line) in lines.iter().enumerate() {
@@ -652,16 +895,30 @@ impl Compiled<'_> {
             members[set].push(at);
             set_of.push(set);
             starts.push(figures.len());
-            let price = Ratio::new(line.price(), 1)?;
-            for (&levy, share) in line.named.iter().zip(&solved[set].levies) {
+            let fixed = if solved[set].specific {
+                self.fixed_parts(line)
+            } else {
+                Vec::new()
+            };
+            let price = fixed
+                .iter()
+                .fold(Ratio::new(line.price(), 1)?, |price, part| price.sub(part));
+            for (position, (&levy, share)) in line.named.iter().zip(&solved[set].levies).enumerate()
+            {
+                let of_net = price.mul(share);
                 figures.push(Figure {
                     line: at,
                     levy,
                     base: Int::ZERO,
-                    exact: price.mul(share),
+                    exact: match fixed.get(position) {
+                        Some(part) => of_net.add(part),
+                        None => of_net,
+                    },
                     amount: Int::ZERO,
+                    picks: Vec::new(),
                 });
             }
+            left.push(price);
         }
         starts.push(figures.len());
 
@@ -676,7 +933,10 @@ impl Compiled<'_> {
             let price = group
                 .iter()
                 .fold(Int::ZERO, |sum, &at| &sum + &lines[at].price());
-            let exact = Ratio::new(price.clone(), 1)?.mul(&solved[set].net);
+            let exact = group
+                .iter()
+                .fold(Ratio::ZERO, |sum, &at| sum.add(&left[at]))
+                .mul(&solved[set].net);
             let net = to_step(&exact, &self.step, self.mode).map_err(|error| {
                 AssessError::Calculation {
                     error,
@@ -711,7 +971,7 @@ impl Compiled<'_> {
                 }
                 figures[figure].base = base;
             }
-            let exact = Ratio::new(line.price(), 1)?.mul(&solved[set_of[at]].net);
+            let exact = left[at].mul(&solved[set_of[at]].net);
             let residual = exact.sub(&Ratio::new(units.clone(), 1)?);
             nets.push(Net { units, residual });
         }
@@ -738,6 +998,12 @@ impl Compiled<'_> {
                 exact: self.major(&figure.exact)?,
                 amount: self.money(figure.amount.clone())?,
                 residual: self.major(&residual)?,
+                quantities: levy
+                    .units
+                    .iter()
+                    .map(|&unit| (unit.into(), line.quantities[unit].written()))
+                    .collect(),
+                picks: figure.picks.clone(),
             });
             let sum = sums[figure.levy].get_or_insert(Sum {
                 base: Int::ZERO,
@@ -768,6 +1034,42 @@ impl Read<'_> {
         self.amounts
             .iter()
             .fold(Int::ZERO, |sum, units| &sum + units)
+    }
+}
+
+impl Quantity {
+    fn parse(text: &str) -> Result<Self, Error> {
+        let Decimal {
+            mut digits,
+            mut scale,
+            written,
+        } = parse_decimal(text)?;
+        // an exponent can leave zeros after the point
+        let ten = Int::from(10);
+        while scale > 0 {
+            let (shorter, rest) = digits.div_rem(&ten);
+            if !rest.is_zero() {
+                break;
+            }
+            (digits, scale) = (shorter, scale - 1);
+        }
+        let value = Ratio::from_decimal(Decimal {
+            digits: digits.clone(),
+            scale,
+            written,
+        });
+        Ok(Self {
+            digits,
+            scale,
+            value,
+        })
+    }
+
+    fn written(&self) -> String {
+        let mut text = String::new();
+        // writing to a string doesn't fail
+        let _ = write_scaled(&mut text, &self.digits, self.scale);
+        text
     }
 }
 
@@ -853,6 +1155,7 @@ impl LevyRule {
         }
         let rule = compile(builder)?;
         let read = rule.read(&document.lines)?;
+        rule.check_signs(&read)?;
 
         let (figures, nets) = match builder.prices {
             Prices::Exclusive => {

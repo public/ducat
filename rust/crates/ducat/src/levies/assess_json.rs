@@ -10,6 +10,7 @@ use ducat::levies::{Assessment, LevyDocument, LevyLine, LevyRate};
 use ducat::{AnyMoney, Ratio, Rounding};
 use serde_json::{Map, Value, json};
 
+use super::RateKind;
 use super::rule_json::{Read, Refusal, currency, names, object, optional, required, text};
 
 /// Why the reader gave no document.
@@ -90,9 +91,26 @@ fn exact(exact: &AnyExactMoney) -> Value {
     Value::from(format!("{}/{}", value.numer(), value.denom()))
 }
 
-/// The rate as it was written. The gate lets only percentages through.
-fn rate(rate: &LevyRate) -> Value {
-    json!({ "percent": rate.written_percent().expect("a percentage") })
+/// The rate as it was written.
+fn rate(tree: &LevyRate) -> Value {
+    let parts = |rates: &[LevyRate]| rates.iter().map(rate).collect::<Vec<_>>();
+    match &tree.kind {
+        RateKind::Percent(percent) => json!({ "percent": percent }),
+        RateKind::PerUnit {
+            amount,
+            unit,
+            currency,
+        } => {
+            let mut per = json!({ "amount": amount, "unit": unit });
+            if let Some(currency) = currency {
+                per["currency"] = Value::from(currency.as_str());
+            }
+            json!({ "perUnit": per })
+        }
+        RateKind::Sum(rates) => json!({ "sum": parts(rates) }),
+        RateKind::Greatest(rates) => json!({ "greatest": parts(rates) }),
+        RateKind::Least(rates) => json!({ "least": parts(rates) }),
+    }
 }
 
 pub(super) fn written(assessment: &Assessment) -> Value {
@@ -104,15 +122,28 @@ pub(super) fn written(assessment: &Assessment) -> Value {
                 .levies()
                 .iter()
                 .map(|cell| {
-                    json!({
+                    let mut decided = Map::new();
+                    if !cell.picks().is_empty() {
+                        decided.insert("picks".into(), json!(cell.picks()));
+                    }
+                    let mut written = json!({
                         "id": cell.id(),
                         "base": money(cell.base()),
                         "rate": rate(cell.rate()),
                         "exact": exact(cell.exact()),
                         "amount": money(cell.amount()),
                         "residual": exact(cell.residual()),
-                        "decided": {},
-                    })
+                        "decided": decided,
+                    });
+                    if !cell.quantities().is_empty() {
+                        let quantities: Map<String, Value> = cell
+                            .quantities()
+                            .iter()
+                            .map(|(unit, quantity)| (unit.clone(), Value::from(quantity.as_str())))
+                            .collect();
+                        written["quantities"] = Value::Object(quantities);
+                    }
+                    written
                 })
                 .collect();
             json!({
