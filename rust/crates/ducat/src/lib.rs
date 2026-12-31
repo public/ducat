@@ -35,6 +35,12 @@
 
 extern crate alloc;
 
+// the test glue that the integration tests share names this crate and `std` as they do
+#[cfg(all(test, feature = "levies", feature = "convert"))]
+extern crate self as ducat;
+#[cfg(all(test, feature = "levies", feature = "convert"))]
+extern crate std;
+
 /// Defines the ISO marker types, from the generated table.
 #[cfg(feature = "iso")]
 macro_rules! iso_markers {

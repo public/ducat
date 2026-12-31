@@ -94,6 +94,19 @@ use core::fmt;
 use crate::decimal::{Decimal, MAX_SCALE, parse_decimal};
 use crate::{CurrencyCode, Error, Int, Ratio, Rounding};
 
+// Assessment, private until all of it is ported. Its tests need the exact figures and rates that
+// `convert` has; `levies` itself doesn't turn it on.
+#[cfg(all(test, feature = "convert"))]
+mod assess;
+#[cfg(all(test, feature = "convert"))]
+mod assess_json;
+#[cfg(all(test, feature = "convert"))]
+mod assess_tests;
+#[cfg(all(test, feature = "convert"))]
+mod rule_json;
+#[cfg(all(test, feature = "convert"))]
+pub(crate) use assess::{Assessment, LevyDocument, LevyLine};
+
 /// The most rates inside one another, the levy's own rate being the first.
 pub const MAX_RATE_DEPTH: u8 = 10;
 
@@ -375,6 +388,15 @@ impl LevyRate {
             kind: kind(rates),
             depth: deepest + 1,
         })
+    }
+
+    /// A percentage's text.
+    #[cfg(all(test, feature = "convert"))]
+    pub(crate) fn written_percent(&self) -> Option<&str> {
+        match &self.kind {
+            RateKind::Percent(percent) => Some(percent),
+            _ => None,
+        }
     }
 
     fn parts(&self) -> &[Self] {
