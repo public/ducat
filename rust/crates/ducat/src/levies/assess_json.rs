@@ -11,6 +11,7 @@ use ducat::{AnyMoney, Ratio, Rounding};
 use serde_json::{Map, Value, json};
 
 use super::RateKind;
+use super::assess::BoundSide;
 use super::rule_json::{Read, Refusal, currency, names, object, optional, required, text};
 
 /// Why the reader gave no document.
@@ -141,6 +142,13 @@ pub(super) fn written(assessment: &Assessment) -> Value {
                     }
                     if !cell.picks().is_empty() {
                         decided.insert("picks".into(), json!(cell.picks()));
+                    }
+                    if let Some(side) = cell.bound() {
+                        let side = match side {
+                            BoundSide::Min => "min",
+                            BoundSide::Max => "max",
+                        };
+                        decided.insert("bound".into(), Value::from(side));
                     }
                     let mut written = json!({
                         "id": cell.id(),

@@ -509,11 +509,13 @@ struct Test {
     threshold: usize,
 }
 
-struct Taxed {
+pub(super) struct Taxed {
     charge: Charge,
     level: Level,
     base: Vec<usize>,
     when: Vec<Test>,
+    /// The minimum and maximum per line, in steps.
+    pub(super) limits: [Option<i64>; 2],
 }
 
 struct Good {
@@ -524,11 +526,21 @@ struct Good {
     named: Vec<usize>,
 }
 
-struct Mix {
+pub(super) struct Mix {
     step: u64,
     mode: Rounding,
-    levies: Vec<Taxed>,
+    pub(super) levies: Vec<Taxed>,
     lines: Vec<Good>,
+}
+
+impl Mix {
+    /// The same case for the credit of every line.
+    pub(super) fn mirror(&mut self) {
+        for line in &mut self.lines {
+            line.amounts = line.amounts.map(|amount| -amount);
+            line.kg = line.kg.map(|kg| -kg);
+        }
+    }
 }
 
 fn name(part: usize) -> String {
@@ -548,7 +560,7 @@ fn some_of(draw: &mut Draw, names: &[usize]) -> Vec<usize> {
     chosen
 }
 
-fn mix(draw: &mut Draw) -> Mix {
+pub(super) fn mix(draw: &mut Draw) -> Mix {
     // what a base or a condition may name: nothing rounded over the document
     let mut names = vec![0, 1];
     let levies = (0..1 + usize::try_from(draw.below(4)).unwrap())
@@ -578,6 +590,7 @@ fn mix(draw: &mut Draw) -> Mix {
                 level,
                 base,
                 when,
+                limits: [None; 2],
             }
         })
         .collect::<Vec<_>>();
@@ -645,6 +658,16 @@ impl Mix {
                 made =
                     made.when(Condition::new(test.on, of, test.comparison, amount, eur()).unwrap());
             }
+            let step = i64::try_from(self.step).unwrap();
+            let [min, max] = levy.limits.map(|limit| {
+                limit.map(|steps| Bound::new(Scope::Line, &cents(steps * step), None).unwrap())
+            });
+            if let Some(min) = min {
+                made = made.min(min);
+            }
+            if let Some(max) = max {
+                made = made.max(max);
+            }
             rule = rule.levy(made);
         }
         // the amounts are multiples of the finest step
@@ -672,7 +695,7 @@ impl Mix {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Halt {
+pub(super) enum Halt {
     Missing(usize),
     NoConsignment(usize),
     Signs(usize),
@@ -688,6 +711,7 @@ struct Modelled {
     picks: Vec<usize>,
     /// For each condition, whether it held and the sum in cents.
     when: Vec<(bool, i64)>,
+    bound: Option<BoundSide>,
 }
 
 fn frac(top: i64, bottom: i64) -> Frac {
@@ -781,9 +805,26 @@ fn model(case: &Mix) -> Result<Vec<Vec<Option<Modelled>>>, Halt> {
         } else {
             frac(0, 1)
         };
+        // past a bound strictly, and nothing is no amount to raise
+        let mut exact = exact;
+        let mut bound = None;
+        let past = |steps: i64, side: core::cmp::Ordering| {
+            let size = BigInt::from(exact.0.magnitude().clone());
+            size.cmp(&(&exact.1 * steps * step)) == side
+        };
+        if exact.0 != 0.into() {
+            let sign = if exact.0 < 0.into() { -1 } else { 1 };
+            let [min, max] = taxed.limits;
+            if let Some(min) = min.filter(|&min| past(min, core::cmp::Ordering::Less)) {
+                (exact, bound) = (frac(sign * min * step, 1), Some(BoundSide::Min));
+            } else if let Some(max) = max.filter(|&max| past(max, core::cmp::Ordering::Greater)) {
+                (exact, bound) = (frac(sign * max * step, 1), Some(BoundSide::Max));
+            }
+        }
         cells[at][levy] = Some(Modelled {
             base,
             exact,
+            bound,
             amount: 0.into(),
             picks,
             when,
@@ -861,8 +902,9 @@ fn model(case: &Mix) -> Result<Vec<Vec<Option<Modelled>>>, Halt> {
     Ok(cells)
 }
 
-/// The assessment of `case` held against the model. Also how many cells didn't apply and did.
-fn check(case: &Mix, at: usize) -> Result<[u32; 2], Halt> {
+/// The assessment of `case` held against the model. Also how many cells didn't apply and did, and
+/// how many were at their minimum and maximum.
+pub(super) fn check(case: &Mix, at: usize) -> Result<[u32; 4], Halt> {
     let wanted = model(case);
     let found = match case.rule().assess(&case.document()) {
         Ok(found) => Ok(found),
@@ -899,7 +941,8 @@ fn check(case: &Mix, at: usize) -> Result<[u32; 2], Halt> {
         );
     };
     let major = |value: &Frac| Frac(value.0.clone(), &value.1 * 100);
-    let mut decided = [0; 2];
+    // cells with conditions that didn't apply and did, and cells at their minimum and maximum
+    let mut decided = [0; 4];
     // each levy's taxed base, exact value and amount
     let mut totals = vec![None; case.levies.len()];
     for (assessed, row) in found.lines().iter().zip(&cells) {
@@ -918,6 +961,10 @@ fn check(case: &Mix, at: usize) -> Result<[u32; 2], Halt> {
                 is(exact(test.compared()), frac(compared, 100), "compared");
             }
             assert_eq!(cell.picks(), wanted.picks, "case {at}");
+            assert_eq!(*cell.bound(), wanted.bound, "case {at}");
+            if let Some(side) = wanted.bound {
+                decided[2 + usize::from(side == BoundSide::Max)] += 1;
+            }
             let weighs = met && !matches!(case.levies[levy].charge, Charge::Percent(_));
             assert_eq!(cell.quantities().len(), usize::from(weighs), "case {at}");
             is(money(cell.base()), frac(wanted.base, 100), "base");
@@ -955,6 +1002,7 @@ fn drawn_conditions_agree_with_the_exact_calculation_and_mirror() {
     for at in 0..8000 {
         let mut case = mix(&mut draw);
         let outcome = check(&case, at).map(|cells| {
+            assert_eq!(cells[2..], [0, 0]);
             decided = [decided[0] + cells[0], decided[1] + cells[1]];
         });
         tally[match outcome {
@@ -965,10 +1013,7 @@ fn drawn_conditions_agree_with_the_exact_calculation_and_mirror() {
             Err(Halt::Mixed(_)) => 4,
             Err(Halt::Rounding) => 5,
         }] += 1;
-        for line in &mut case.lines {
-            line.amounts = line.amounts.map(|amount| -amount);
-            line.kg = line.kg.map(|kg| -kg);
-        }
+        case.mirror();
         assert_eq!(check(&case, at).map(drop), outcome, "case {at}: mirrored");
     }
     assert_eq!(tally, [4433, 787, 781, 1214, 304, 481]);

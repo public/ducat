@@ -11,7 +11,7 @@ use std::path::Path;
 use num_bigint::BigInt;
 use serde_json::{Value, json};
 
-use super::assess::{AssessError, AssessedLine, DocumentFault, Unsupported};
+use super::assess::{AssessError, AssessedLine, BoundSide, DocumentFault, Unsupported};
 use super::assess_json::{NoDocument, read_document, written};
 use super::rule_json::levy_rule;
 use super::*;
@@ -29,7 +29,13 @@ fn covered(rule: &Value, document: &Value) -> bool {
     let currency = rule["currency"].as_str().expect("a built rule's currency");
     let plain_levy = |levy: &Value| {
         !converts(&levy["rate"], currency)
-            && ["min", "max"].iter().all(|key| levy.get(key).is_none())
+            && ["min", "max"]
+                .iter()
+                .filter_map(|key| levy.get(key))
+                .all(|bound| {
+                    bound["per"] == "line"
+                        && bound.get("currency").is_none_or(|own| own == currency)
+                })
             && levy["when"]
                 .as_array()
                 .into_iter()
@@ -149,26 +155,26 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
     assert_eq!(
         matched,
         of(&[
-            ("assess", "ok", 667),
-            ("assess", "range", 40),
+            ("assess", "ok", 881),
+            ("assess", "range", 63),
             ("assess", "rounding", 10),
             ("reader", "range", 1),
             ("reader", "type", 13),
             ("build", "range", 1),
         ])
     );
-    assert_eq!(matched.values().sum::<u32>(), 732);
-    assert_eq!(left.values().sum::<u32>(), 780);
+    assert_eq!(matched.values().sum::<u32>(), 969);
+    assert_eq!(left.values().sum::<u32>(), 543);
     // Every row left out, by why:
     // - "unsupported": the gate of the typed assessment refused it
     // - "unread": it has `rates`, which this slice doesn't decode. See `unread_rates`.
     assert_eq!(
         left,
         of(&[
-            ("unsupported", "Bounds", 356),
-            ("unsupported", "Conversion", 11),
-            ("unread", "unsupported rule", 295),
-            ("unread", "rates listed", 113),
+            ("unsupported", "Bounds", 114),
+            ("unsupported", "Conversion", 16),
+            ("unread", "unsupported rule", 247),
+            ("unread", "rates listed", 161),
             ("unread", "rates, not a list", 2),
             ("unread", "empty rates, foreign amount", 1),
             ("unread", "empty rates only", 2),
@@ -517,9 +523,16 @@ fn what_is_not_ported_is_refused_before_the_document_is_read() {
         builder().levy(one().when(over(eur())).when(over(usd()))),
         Unsupported::Conversion,
     );
-    let bound = || Bound::new(Scope::Line, "1", None).unwrap();
-    gated(builder().levy(one().min(bound())), Unsupported::Bounds);
-    gated(builder().levy(one().max(bound())), Unsupported::Bounds);
+    // a bound per consignment or document, and one per line in another currency
+    for per in [Scope::Consignment, Scope::Document] {
+        let bound = || Bound::new(per, "1", None).unwrap();
+        let one = || percent("a", "5").rounding(rounding(Level::Rate));
+        gated(builder().levy(one().min(bound())), Unsupported::Bounds);
+        gated(builder().levy(one().max(bound())), Unsupported::Bounds);
+    }
+    let bound = || Bound::new(Scope::Line, "1", Some(usd())).unwrap();
+    gated(builder().levy(one().min(bound())), Unsupported::Conversion);
+    gated(builder().levy(one().max(bound())), Unsupported::Conversion);
 
     let rule = compound();
     let rate = AnyRate::parse(usd(), eur(), "0.9").unwrap();
@@ -2192,3 +2205,7 @@ mod rates;
 // --- conditions ----------------------------------------------------------------------------------
 
 mod conditions;
+
+// --- line bounds ---------------------------------------------------------------------------------
+
+mod bounds;

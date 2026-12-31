@@ -4,8 +4,9 @@
 //! prices a levy is rounded per line, per levy or over the document as it says. With inclusive
 //! prices the net is solved exactly and rounded per line, or once for the lines that name the same
 //! levies, and the tax that leaves is spread over them. A levy applies to a line when all its
-//! conditions hold, each a sum over the line, its consignment or the document. Private: compiled for tests only, with the
-//! `convert` feature that the rates of a document and the exact figures come from.
+//! conditions hold, each a sum over the line, its consignment or the document. A minimum or
+//! maximum per line clamps a levy's exact value before it is rounded. Private: compiled for tests
+//! only, with the `convert` feature that the rates of a document and the exact figures come from.
 //!
 //! Anything else a rule or a document can ask for is [`AssessError::Unsupported`], found before
 //! the document is judged.
@@ -15,7 +16,8 @@ use alloc::string::String;
 use alloc::vec::Vec;
 
 use super::{
-    Comparison, Condition, Level, LevyRate, LevyRule, LevyRuleBuilder, Prices, RateKind, Scope,
+    Bound, Comparison, Condition, Level, LevyRate, LevyRule, LevyRuleBuilder, Prices, RateKind,
+    Scope,
 };
 use crate::convert::AnyRate;
 use crate::decimal::{Decimal, parse_decimal, write_scaled};
@@ -94,6 +96,7 @@ impl LevyDocument {
 /// What this assessment doesn't do yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unsupported {
+    /// A minimum or maximum per consignment or document.
     Bounds,
     Rates,
     Conversion,
@@ -178,6 +181,14 @@ pub struct LevyCell {
     quantities: Vec<(String, String)>,
     picks: Vec<usize>,
     when: Vec<LevyTest>,
+    bound: Option<BoundSide>,
+}
+
+/// Which of a levy's bounds changed its value.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BoundSide {
+    Min,
+    Max,
 }
 
 /// What one condition of a levy found.
@@ -243,6 +254,7 @@ getters!(LevyCell {
     picks: [usize],
     // every condition of the levy, as written
     when: [LevyTest],
+    bound: Option<BoundSide>,
     base: AnyMoney,
     rate: LevyRate,
     exact: AnyExactMoney,
@@ -310,6 +322,9 @@ struct CompiledLevy<'a> {
     mode: Rounding,
     /// The conditions, as written: the levy applies when all of them hold.
     when: Vec<Test>,
+    /// The bounds per line, in units of the rule's scale.
+    min: Option<Ratio>,
+    max: Option<Ratio>,
 }
 
 /// A condition ready to compare.
@@ -387,6 +402,7 @@ struct Figure {
     /// Whether every condition holds.
     met: bool,
     when: Vec<Outcome>,
+    bound: Option<BoundSide>,
 }
 
 /// What inclusive prices make of one set of levies, whatever the price.
@@ -418,11 +434,13 @@ struct Sum {
 fn gate(rule: &LevyRuleBuilder, document: &LevyDocument) -> Option<Unsupported> {
     let mut converts = false;
     for levy in &rule.levies {
-        if levy.min.is_some() || levy.max.is_some() {
+        let mut bounds = [&levy.min, &levy.max].into_iter().flatten();
+        if bounds.clone().any(|bound| bound.per != Scope::Line) {
             return Some(Unsupported::Bounds);
         }
-        // an amount per unit or a threshold in another currency needs an exchange rate
+        // an amount per unit, a threshold or a bound in another currency needs an exchange rate
         converts |= writes_another(&levy.rate, rule.currency)
+            || bounds.any(|bound| bound.currency.is_some_and(|own| own != rule.currency))
             || levy
                 .when
                 .iter()
@@ -476,6 +494,8 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
             .iter()
             .map(|condition| test(condition, scale, &positions))
             .collect();
+        let min = limit(levy.min.as_ref(), scale)?;
+        let max = limit(levy.max.as_ref(), scale)?;
         positions.insert(&levy.id, amounts.len() + levies.len());
         // a levy's rounding replaces the whole of the rule's, its defaults too
         let (level, step, mode) = match levy.rounding {
@@ -503,6 +523,8 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
             step,
             mode,
             when,
+            min,
+            max,
         });
     }
     Ok(Compiled {
@@ -514,6 +536,13 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
         amounts,
         levies,
     })
+}
+
+/// `bound` in units of the rule's scale. `build` has checked that it is on the levy's step, and
+/// `gate` that it is in the rule's currency.
+fn limit(bound: Option<&Bound>, scale: u16) -> Result<Option<Ratio>, Error> {
+    let steps = Ratio::new(Int::ONE.mul_pow10(u32::from(scale)), 1)?;
+    Ok(bound.map(|bound| Ratio::from_decimal(bound.amount.clone()).mul(&steps)))
 }
 
 fn test(condition: &Condition, scale: u16, positions: &BTreeMap<&str, usize>) -> Test {
@@ -636,6 +665,23 @@ impl Tree {
 }
 
 impl CompiledLevy<'_> {
+    /// Takes the magnitude of `exact` to the bound it is strictly past, keeping its sign, and says
+    /// which. Nothing to tax is not raised to the minimum.
+    fn clamp(&self, exact: &mut Ratio) -> Option<BoundSide> {
+        let sign = exact.numer().signum();
+        if sign == 0 {
+            return None;
+        }
+        let magnitude = exact.abs();
+        let (side, limit) = match (&self.min, &self.max) {
+            (Some(min), _) if magnitude < *min => (BoundSide::Min, min),
+            (_, Some(max)) if magnitude > *max => (BoundSide::Max, max),
+            _ => return None,
+        };
+        *exact = if sign < 0 { limit.neg() } else { limit.clone() };
+        Some(side)
+    }
+
     /// The line's quantities in the levy's units, which `read` has found there.
     fn quantities<'q>(&self, line: &'q Read<'_>) -> Vec<&'q Ratio> {
         self.units
@@ -811,6 +857,7 @@ impl Compiled<'_> {
                     picks: Vec::new(),
                     met: true,
                     when: Vec::new(),
+                    bound: None,
                 });
             }
         }
@@ -936,8 +983,8 @@ impl Compiled<'_> {
     }
 
     /// The base and exact value of the figure at `at`, from the amounts of its line and the
-    /// levies before it as they were rounded, and what its conditions find. A levy that doesn't
-    /// apply is zero, and its rate isn't evaluated.
+    /// levies before it as they were rounded, what its conditions find and which bound it hit. A
+    /// levy that doesn't apply is zero, and its rate isn't evaluated.
     fn figure_out<'a>(
         &self,
         lines: &[Read<'a>],
@@ -978,6 +1025,7 @@ impl Compiled<'_> {
                 &mut picks,
             )
             .ok_or_else(|| read.fault(DocumentFault::MixedSigns, line, compiled.id))?;
+        figures[at].bound = compiled.clamp(&mut figures[at].exact);
         figures[at].picks = picks;
         Ok(())
     }
@@ -1103,6 +1151,7 @@ impl Compiled<'_> {
                     picks: Vec::new(),
                     met: true,
                     when: Vec::new(),
+                    bound: None,
                 });
             }
             left.push(price);
@@ -1193,6 +1242,7 @@ impl Compiled<'_> {
                     .map(|&unit| (unit.into(), line.quantities[unit].written()))
                     .collect(),
                 picks: figure.picks.clone(),
+                bound: figure.bound,
                 when: figure
                     .when
                     .iter()
