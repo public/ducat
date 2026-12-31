@@ -30,13 +30,10 @@ fn covered(rule: &Value, document: &Value) -> bool {
     let plain_levy = |levy: &Value| {
         let rate = levy["rate"].as_object().expect("a built rule's rate");
         rate.keys().all(|kind| kind == "percent")
-            && ["rounding", "min", "max"]
-                .iter()
-                .all(|key| levy.get(key).is_none())
+            && ["min", "max"].iter().all(|key| levy.get(key).is_none())
             && levy["when"].as_array().is_none_or(Vec::is_empty)
     };
     rule["prices"] == "exclusive"
-        && rule["rounding"]["level"] == "line"
         && rule["levies"]
             .as_array()
             .expect("levies")
@@ -138,16 +135,16 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
     assert_eq!(
         matched,
         of(&[
-            ("assess", "ok", 70),
+            ("assess", "ok", 209),
             ("assess", "range", 10),
-            ("assess", "rounding", 6),
+            ("assess", "rounding", 8),
             ("reader", "range", 1),
             ("reader", "type", 10),
             ("build", "range", 1),
         ])
     );
-    assert_eq!(matched.values().sum::<u32>(), 98);
-    assert_eq!(left.values().sum::<u32>(), 1414);
+    assert_eq!(matched.values().sum::<u32>(), 239);
+    assert_eq!(left.values().sum::<u32>(), 1273);
     // Every row left out, by why:
     // - "unsupported": the gate of the typed assessment refused it
     // - "reader": a quantity of the wrong JSON type, which no typed line can hold, so it is
@@ -157,15 +154,13 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
         left,
         of(&[
             ("unsupported", "Inclusive", 258),
-            ("unsupported", "RoundingLevel", 307),
-            ("unsupported", "OwnRounding", 122),
-            ("unsupported", "RateKind", 107),
-            ("unsupported", "Conditions", 144),
-            ("unsupported", "Bounds", 58),
+            ("unsupported", "RateKind", 208),
+            ("unsupported", "Conditions", 250),
+            ("unsupported", "Bounds", 139),
             ("unsupported", "Conversion", 2),
             ("reader", "type", 3),
-            ("unread", "unsupported rule", 381),
-            ("unread", "rates listed", 27),
+            ("unread", "unsupported rule", 370),
+            ("unread", "rates listed", 38),
             ("unread", "rates, not a list", 2),
             ("unread", "empty rates, foreign amount", 1),
             ("unread", "empty rates only", 2),
@@ -493,17 +488,9 @@ fn what_is_not_ported_is_refused_before_the_document_is_read() {
         );
     };
     let rounding = |level| LevyRounding::new(level);
-    let one = || percent("a", "5");
+    let one = || percent("a", "5").rounding(rounding(Level::Document));
     let inclusive = LevyRule::builder(eur(), Prices::Inclusive, rounding(Level::Line));
-    gated(inclusive.levy(one()), Unsupported::Inclusive);
-    for level in [Level::Rate, Level::Document] {
-        let rule = LevyRule::builder(eur(), Prices::Exclusive, rounding(level));
-        gated(rule, Unsupported::RoundingLevel);
-    }
-    gated(
-        builder().levy(one().rounding(rounding(Level::Line))),
-        Unsupported::OwnRounding,
-    );
+    gated(inclusive.levy(percent("a", "5")), Unsupported::Inclusive);
     let pc = || LevyRate::percent("5").unwrap();
     let per_unit = LevyRate::per_unit("1", "kg", None).unwrap();
     for rate in [
@@ -534,6 +521,243 @@ fn what_is_not_ported_is_refused_before_the_document_is_read() {
     assert_eq!(
         rule.assess(&LevyDocument::new(vec![foreign])).unwrap_err(),
         AssessError::Unsupported(Unsupported::Conversion)
+    );
+}
+
+// --- levels and the spread ---------------------------------------------------------------------
+
+fn rounded(level: Level) -> LevyRounding {
+    LevyRounding::new(level)
+}
+
+/// A rule rounded at `level` with `mode`, of one levy at `rate` for each id.
+fn levels(level: Level, mode: Rounding, levies: &[(&str, &str)]) -> LevyRule {
+    levies
+        .iter()
+        .fold(
+            LevyRule::builder(eur(), Prices::Exclusive, rounded(level).mode(mode)),
+            |rule, &(id, rate)| rule.levy(percent(id, rate)),
+        )
+        .build()
+        .unwrap()
+}
+
+/// Each line's amounts, in cents.
+fn cents(assessment: &Assessment) -> Vec<Vec<i64>> {
+    assessment
+        .lines()
+        .iter()
+        .map(|line| {
+            line.levies()
+                .iter()
+                .map(|cell| cell.amount().units().to_i64().unwrap())
+                .collect()
+        })
+        .collect()
+}
+
+/// A line for each price, numbered, naming `levies`.
+fn each(prices: &[&str], levies: &[&str]) -> Vec<LevyLine> {
+    prices
+        .iter()
+        .enumerate()
+        .map(|(at, price)| line(&at.to_string(), price, levies))
+        .collect()
+}
+
+#[test]
+fn the_missing_steps_go_to_the_largest_errors_and_ties_to_the_first() {
+    let rule = levels(Level::Rate, Rounding::HalfExpand, &[("a", "10")]);
+    let of = |prices: &[&str]| cents(&assess(&rule, each(prices, &["a"])));
+    // 1.4, 1.4, 1.4 and 1.3, 1.4, 1.4: a step is missing
+    assert_eq!(of(&["0.14", "0.14", "0.14"]), [[2], [1], [1]]);
+    assert_eq!(of(&["0.13", "0.14", "0.14"]), [[1], [2], [1]]);
+    assert_eq!(of(&["0.14", "0.14", "0.13"]), [[2], [1], [1]]);
+    // 1.6, 1.6, 1.6 and 1.7, 1.6, 1.6: a step too many
+    assert_eq!(of(&["0.16", "0.16", "0.16"]), [[1], [2], [2]]);
+    assert_eq!(of(&["0.17", "0.16", "0.16"]), [[2], [1], [2]]);
+    assert_eq!(of(&["-0.14", "-0.14", "-0.14"]), [[-2], [-1], [-1]]);
+    assert_eq!(of(&["-0.16", "-0.16", "-0.16"]), [[-1], [-2], [-2]]);
+    // both signs in one group: 1.4 and -1.6 are zero together
+    assert_eq!(of(&["0.14", "-0.16"]), [[2], [-2]]);
+    // a negative rate
+    let discount = levels(Level::Rate, Rounding::HalfExpand, &[("a", "-10")]);
+    let lines = each(&["0.14", "0.14", "0.14"], &["a"]);
+    assert_eq!(cents(&assess(&discount, lines)), [[-2], [-1], [-1]]);
+    // the sum rounds outwards, and neither zero nor an exact cell takes the step
+    let outwards = levels(Level::Rate, Rounding::Expand, &[("a", "10")]);
+    let lines = each(&["0.10", "0.14", "0.00"], &["a"]);
+    let result = assess(&outwards, lines);
+    assert_eq!(cents(&result), [[1], [2], [0]]);
+    assert!(result.lines()[0].levies()[0].residual().value().is_zero());
+    assert_eq!(result.totals()[0].amount().to_decimal(), "0.03");
+    assert_eq!(
+        *result.totals()[0].residual().value(),
+        "-3/500".parse().unwrap()
+    );
+}
+
+#[test]
+fn a_group_is_one_levy_or_every_line_and_levy_rounded_over_the_document() {
+    let same = [("a", "10"), ("b", "10")];
+    // named the other way round, which changes nothing
+    let lines = || each(&["0.14", "0.14", "0.14"], &["b", "a"]);
+    let rate = assess(&levels(Level::Rate, Rounding::HalfExpand, &same), lines());
+    assert_eq!(cents(&rate), [[2, 2], [1, 1], [1, 1]]);
+    // 8.4 over six cells: the two steps go by line, then by the rule's levies
+    let rule = levels(Level::Document, Rounding::HalfExpand, &same);
+    assert_eq!(cents(&assess(&rule, lines())), [[2, 2], [1, 1], [1, 1]]);
+    let apart = assess(&rule, each(&["0.14", "0.14", "0.14"], &["a"]));
+    assert_eq!(cents(&apart), [[2], [1], [1]]);
+    let line = assess(&levels(Level::Line, Rounding::HalfExpand, &same), lines());
+    assert_eq!(cents(&line), [[1, 1], [1, 1], [1, 1]]);
+}
+
+#[test]
+fn every_mode_rounds_the_sum_of_a_group_and_only_the_sum() {
+    // 1.5 and 1.0 are 2.5
+    let cases = [
+        (Rounding::HalfEven, Some([1, 1])),
+        (Rounding::HalfExpand, Some([2, 1])),
+        (Rounding::HalfTrunc, Some([1, 1])),
+        (Rounding::Expand, Some([2, 1])),
+        (Rounding::Trunc, Some([1, 1])),
+        (Rounding::Unnecessary, None),
+    ];
+    for level in [Level::Rate, Level::Document] {
+        let levy = (level == Level::Rate).then_some(0);
+        for (mode, expected) in cases {
+            let rule = levels(level, mode, &[("a", "10")]);
+            for (sign, prices) in [(1, ["0.15", "0.10"]), (-1, ["-0.15", "-0.10"])] {
+                let found = rule.assess(&LevyDocument::new(each(&prices, &["a"])));
+                match expected {
+                    Some(expected) => assert_eq!(
+                        cents(&found.expect("assessed")),
+                        expected.map(|amount| [sign * amount]),
+                        "{level:?} {mode:?}"
+                    ),
+                    None => assert_eq!(
+                        found.unwrap_err(),
+                        AssessError::Calculation {
+                            error: crate::Error::Rounding,
+                            line: None,
+                            levy,
+                        }
+                    ),
+                }
+            }
+        }
+        // 1.5 and 2.5 are a whole 4, though neither is
+        let exact = levels(level, Rounding::Unnecessary, &[("a", "10")]);
+        let result = assess(&exact, each(&["0.15", "0.25"], &["a"]));
+        assert_eq!(cents(&result), [[1], [3]], "{level:?}");
+    }
+}
+
+#[test]
+fn a_levy_s_own_rounding_replaces_all_of_the_rule_s() {
+    let amount = |rule_rounding: LevyRounding, own: LevyRounding, price| {
+        let rule = LevyRule::builder(eur(), Prices::Exclusive, rule_rounding)
+            .levy(percent("a", "10").rounding(own))
+            .build()
+            .unwrap();
+        assess(&rule, vec![line("1", price, &["a"])]).lines()[0].levies()[0]
+            .amount()
+            .to_decimal()
+    };
+    let fine = rounded(Level::Line).scale(4).mode(Rounding::Trunc);
+    let own = rounded(Level::Line);
+    // the currency's places and half away from zero, written at the rule's places
+    assert_eq!(amount(fine, own, "0.25"), "0.0300");
+    assert_eq!(amount(fine, own.scale(3), "0.2549"), "0.0250");
+    assert_eq!(amount(fine, own.scale(0), "25.00"), "3.0000");
+    // a finer scale whose increment makes a coarser step: 500 of the fourth place is 0.05
+    let cents = rounded(Level::Line);
+    assert_eq!(amount(cents, own.scale(4).increment(500), "1.27"), "0.15");
+    assert_eq!(
+        amount(cents.increment(5), own.increment(25), "1.30"),
+        "0.25"
+    );
+}
+
+#[test]
+fn what_is_rounded_over_the_document_comes_after_every_other_levy() {
+    let mixed = |mode| {
+        LevyRule::builder(eur(), Prices::Exclusive, rounded(Level::Line).mode(mode))
+            .levy(percent("d", "10").rounding(rounded(Level::Document).mode(mode)))
+            .levy(percent("v", "10"))
+            .build()
+            .unwrap()
+    };
+    let refused =
+        mixed(Rounding::Unnecessary).assess(&LevyDocument::new(each(&["0.15"], &["d", "v"])));
+    assert_eq!(
+        refused.unwrap_err(),
+        AssessError::Calculation {
+            error: crate::Error::Rounding,
+            line: Some(0),
+            levy: Some(1),
+        }
+    );
+    // every line of a levy before the next levy
+    let rule = levels(
+        Level::Line,
+        Rounding::Unnecessary,
+        &[("a", "10"), ("b", "10")],
+    );
+    let lines = vec![line("1", "0.15", &["b"]), line("2", "0.15", &["a"])];
+    assert_eq!(
+        rule.assess(&LevyDocument::new(lines)).unwrap_err(),
+        AssessError::Calculation {
+            error: crate::Error::Rounding,
+            line: Some(1),
+            levy: Some(0),
+        }
+    );
+}
+
+#[test]
+fn a_later_base_reads_what_the_spread_left_on_its_line() {
+    let rule = LevyRule::builder(eur(), Prices::Exclusive, rounded(Level::Rate))
+        .levy(percent("a", "10"))
+        .levy(percent("b", "100").base(["a"]))
+        .levy(
+            percent("c", "100")
+                .base(["b"])
+                .rounding(rounded(Level::Document)),
+        )
+        .build()
+        .unwrap();
+    let result = assess(&rule, each(&["0.14", "0.14", "0.14"], &["a", "b", "c"]));
+    assert_eq!(cents(&result), [[2, 2, 2], [1, 1, 1], [1, 1, 1]]);
+}
+
+#[test]
+fn a_spread_of_large_amounts_stays_exact() {
+    let rule = levels(Level::Document, Rounding::HalfExpand, &[("a", "1/3")]);
+    let big = "1000000000000000000000000000000000000000.01";
+    let result = assess(&rule, each(&[big, big, big], &["a"]));
+    // each is a third of a cent and a little past a whole cent, and together they are a cent
+    let cells: Vec<String> = result
+        .lines()
+        .iter()
+        .map(|line| line.levies()[0].amount().to_decimal())
+        .collect();
+    assert_eq!(
+        cells,
+        [
+            "3333333333333333333333333333333333333.34",
+            "3333333333333333333333333333333333333.33",
+            "3333333333333333333333333333333333333.33",
+        ]
+    );
+    assert_eq!(
+        result.totals()[0].amount().to_decimal(),
+        "10000000000000000000000000000000000000.00"
+    );
+    assert_eq!(
+        *result.totals()[0].residual().value(),
+        "1/10000".parse().unwrap()
     );
 }
 
@@ -631,15 +855,47 @@ impl Draw {
 }
 
 struct Case {
+    level: Level,
     scale: u16,
     step: u64,
     mode: Rounding,
     payable: Option<(u16, u64, Rounding)>,
     /// Percent, and the base as positions among `price`, `discount` and then the levies.
     levies: Vec<(usize, Option<Vec<usize>>)>,
+    /// Each levy's own rounding, if the case draws any: empty when none has one.
+    own: Vec<Option<Own>>,
     /// Price and discount in units, the decimals they are written with beyond the scale, and the
     /// levies named.
     lines: Vec<([BigInt; 2], u16, Vec<usize>)>,
+}
+
+/// A levy's rounding as it is written: what is left out has the currency's default.
+#[derive(Clone, Copy, PartialEq)]
+struct Own {
+    level: Level,
+    scale: Option<u16>,
+    increment: Option<u64>,
+    mode: Option<Rounding>,
+}
+
+impl Case {
+    fn own(&self, levy: usize) -> Option<Own> {
+        self.own.get(levy).copied().flatten()
+    }
+
+    /// The level, the step in units of the rule's scale, and the mode a levy is rounded with.
+    fn effective(&self, levy: usize) -> (Level, BigInt, Rounding) {
+        match self.own(levy) {
+            None => (self.level, self.step.into(), self.mode),
+            Some(own) => {
+                // the euro's two places
+                let places = own.scale.unwrap_or(2);
+                let step = BigInt::from(own.increment.unwrap_or(1)) * ten(self.scale) / ten(places);
+                let mode = own.mode.unwrap_or(Rounding::HalfExpand);
+                (own.level, step, mode)
+            }
+        }
+    }
 }
 
 fn case(draw: &mut Draw) -> Case {
@@ -674,13 +930,85 @@ fn case(draw: &mut Draw) -> Case {
         })
         .collect();
     Case {
+        level: Level::Line,
         scale,
         step,
         mode,
         payable,
         levies,
+        own: Vec::new(),
         lines,
     }
+}
+
+const LEVELS: &[Level] = &[Level::Line, Level::Rate, Level::Document];
+
+/// A rounding whose step is a multiple of the rule's, or `None` if the drawn one isn't.
+fn own(draw: &mut Draw, scale: u16, step: u64) -> Option<Own> {
+    let own = Own {
+        level: draw.of(LEVELS),
+        scale: draw.of(&[None, Some(0), Some(1), Some(2), Some(4), Some(5)]),
+        increment: draw.of(&[None, Some(1), Some(5), Some(25), Some(500), Some(1000)]),
+        mode: draw.flip().then(|| draw.of(MODES)),
+    };
+    let top = BigInt::from(own.increment.unwrap_or(1)) * ten(scale);
+    let bottom = ten(own.scale.unwrap_or(2)) * step;
+    (&top % &bottom == BigInt::from(0)).then_some(own)
+}
+
+/// Cases with every level and own roundings, and lines small and alike enough to tie.
+fn spread_case(draw: &mut Draw) -> Case {
+    let mut case = case(draw);
+    case.level = draw.of(LEVELS);
+    case.own = (0..case.levies.len())
+        .map(|_| {
+            draw.flip()
+                .then(|| own(draw, case.scale, case.step))
+                .flatten()
+        })
+        .collect();
+    // more lines, a few small amounts among them, and repeats
+    let more = draw.below(5);
+    for _ in 0..more {
+        let amounts = [(); 2].map(|()| (BigInt::from(draw.below(61)) - 30) * case.step);
+        let named = (0..case.levies.len())
+            .filter(|_| draw.below(4) > 0)
+            .collect();
+        case.lines.push((amounts, 0, named));
+        if draw.flip() {
+            let repeated = case.lines[case.lines.len() - 1].clone();
+            case.lines.push(repeated);
+        }
+    }
+    // the levies rounded over the document have one step and mode
+    let mut first: Option<(BigInt, Rounding, usize)> = None;
+    for at in 0..case.levies.len() {
+        let (level, step, mode) = case.effective(at);
+        if level != Level::Document {
+            continue;
+        }
+        match &first {
+            None => first = Some((step, mode, at)),
+            Some((wanted, other, from)) => {
+                if (&step, mode) != (wanted, *other) {
+                    case.own[at] = case.own[*from];
+                }
+            }
+        }
+    }
+    // and no base names one
+    for at in 0..case.levies.len() {
+        let together: Vec<usize> = (0..at)
+            .filter(|&earlier| case.effective(earlier).0 == Level::Document)
+            .collect();
+        if let Some(base) = &mut case.levies[at].1 {
+            base.retain(|&part| part < 2 || !together.contains(&(part - 2)));
+            if base.is_empty() {
+                base.push(0);
+            }
+        }
+    }
+    case
 }
 
 /// Every figure of an assessment in order: its name and its value in major units.
@@ -689,48 +1017,182 @@ type Figures = Vec<(String, Frac)>;
 /// The line and levy a rounding was refused at; neither for the payable.
 type Refused = (Option<usize>, Option<usize>);
 
-fn oracle(case: &Case) -> Result<Figures, Refused> {
+/// Every percentage is a whole number of this part of a unit.
+const PART: i64 = 3000;
+
+/// How often the spread had something to do.
+#[derive(Debug, Default, PartialEq)]
+struct Spreads {
+    up: u32,
+    down: u32,
+    /// The last step went to one of several equal errors.
+    tied_up: u32,
+    tied_down: u32,
+    /// Groups with cells of both signs that needed steps.
+    mixed: u32,
+}
+
+/// The exact values are in parts of a unit; the amounts returned are in units.
+fn spread(
+    exact: &[BigInt],
+    step: &BigInt,
+    mode: Rounding,
+    seen: &mut Spreads,
+) -> Option<Vec<BigInt>> {
+    let zero = BigInt::from(0);
+    let whole = step * PART;
+    let sum: BigInt = exact.iter().sum();
+    let goal = round(&Frac(sum, whole.clone()), mode)?;
+    let mut steps: Vec<BigInt> = exact
+        .iter()
+        .map(|value| round(&Frac(value.clone(), whole.clone()), Rounding::HalfExpand).unwrap())
+        .collect();
+    let mut missing = goal - steps.iter().sum::<BigInt>();
+    if missing == zero {
+        return Some(steps.into_iter().map(|steps| steps * step).collect());
+    }
+    let sign = if missing > zero { 1 } else { -1 };
+    let errors: Vec<BigInt> = exact
+        .iter()
+        .zip(&steps)
+        .map(|(value, steps)| (value - steps * &whole) * sign)
+        .collect();
+    *(if sign > 0 {
+        &mut seen.up
+    } else {
+        &mut seen.down
+    }) += 1;
+    seen.mixed += u32::from(
+        exact.iter().any(|value| *value > zero) && exact.iter().any(|value| *value < zero),
+    );
+    // one at a time, the first of the largest errors not yet taken
+    let mut taken = vec![false; exact.len()];
+    let mut last = 0;
+    while missing != zero {
+        let mut best: Option<usize> = None;
+        for at in 0..exact.len() {
+            if !taken[at] && best.is_none_or(|best| errors[at] > errors[best]) {
+                best = Some(at);
+            }
+        }
+        let best = best.expect("a figure for every missing step");
+        assert!(errors[best] > zero, "an exact figure is never changed");
+        taken[best] = true;
+        steps[best] += sign;
+        missing -= sign;
+        last = best;
+    }
+    if (0..exact.len()).any(|at| !taken[at] && errors[at] == errors[last]) {
+        *(if sign > 0 {
+            &mut seen.tied_up
+        } else {
+            &mut seen.tied_down
+        }) += 1;
+    }
+    Some(steps.into_iter().map(|steps| steps * step).collect())
+}
+
+fn oracle(case: &Case, seen: &mut Spreads) -> Result<Figures, Refused> {
     let major = |value: &BigInt| units(value, case.scale);
+    let in_parts = |value: &BigInt| Frac(value.clone(), ten(case.scale) * PART);
     let zero = || BigInt::from(0);
-    let step = BigInt::from(case.step);
+    let count = case.levies.len();
+    // for each line, its amounts and then every levy as rounded
+    let mut values: Vec<Vec<BigInt>> = case
+        .lines
+        .iter()
+        .map(|(amounts, ..)| {
+            let mut values = amounts.to_vec();
+            values.resize(2 + count, zero());
+            values
+        })
+        .collect();
+    let mut bases = vec![vec![zero(); count]; case.lines.len()];
+    let mut exacts = vec![vec![zero(); count]; case.lines.len()];
+    let work = |line: usize, levy: usize, values: &[Vec<BigInt>]| {
+        let (percent, base) = &case.levies[levy];
+        let base: BigInt = match base {
+            None => &values[line][0] + &values[line][1],
+            Some(of) => of.iter().map(|&part| &values[line][part]).sum(),
+        };
+        let (_, top, bottom) = PERCENTS[*percent];
+        let exact = &base * top * (PART / (bottom * 100));
+        (base, exact)
+    };
+    let naming =
+        |levy: usize| (0..case.lines.len()).filter(move |&line| case.lines[line].2.contains(&levy));
+    for levy in 0..count {
+        let (level, step, mode) = case.effective(levy);
+        if level == Level::Document {
+            continue;
+        }
+        let lines: Vec<usize> = naming(levy).collect();
+        for &line in &lines {
+            (bases[line][levy], exacts[line][levy]) = work(line, levy, &values);
+        }
+        let groups: Vec<Vec<usize>> = if level == Level::Line {
+            lines.iter().map(|&line| vec![line]).collect()
+        } else if lines.is_empty() {
+            Vec::new()
+        } else {
+            vec![lines]
+        };
+        for group in groups {
+            let exact: Vec<BigInt> = group
+                .iter()
+                .map(|&line| exacts[line][levy].clone())
+                .collect();
+            let at = (level == Level::Line).then(|| group[0]);
+            let amounts = spread(&exact, &step, mode, seen).ok_or((at, Some(levy)))?;
+            for (line, amount) in group.into_iter().zip(amounts) {
+                values[line][2 + levy] = amount;
+            }
+        }
+    }
+    let mut together = Vec::new();
+    for line in 0..case.lines.len() {
+        for levy in 0..count {
+            if case.effective(levy).0 == Level::Document && case.lines[line].2.contains(&levy) {
+                (bases[line][levy], exacts[line][levy]) = work(line, levy, &values);
+                together.push((line, levy));
+            }
+        }
+    }
+    if let Some(&(_, first)) = together.first() {
+        let (_, step, mode) = case.effective(first);
+        let exact: Vec<BigInt> = together
+            .iter()
+            .map(|&(line, levy)| exacts[line][levy].clone())
+            .collect();
+        let amounts = spread(&exact, &step, mode, seen).ok_or((None, None))?;
+        for ((line, levy), amount) in together.into_iter().zip(amounts) {
+            values[line][2 + levy] = amount;
+        }
+    }
+
     let mut figures = Figures::new();
     let mut push = |name: String, value| figures.push((name, value));
-    let mut totals: Vec<Option<(BigInt, Frac, BigInt)>> = vec![None; case.levies.len()];
+    let mut totals: Vec<Option<(BigInt, BigInt, BigInt)>> = vec![None; count];
     let (mut net_all, mut gross_all) = (zero(), zero());
     for (at, (amounts, _, named)) in case.lines.iter().enumerate() {
         let net = &amounts[0] + &amounts[1];
         let mut gross = net.clone();
-        let mut values = amounts.to_vec();
         push(format!("net {at}"), major(&net));
-        for (index, (percent, base)) in case.levies.iter().enumerate() {
-            if !named.contains(&index) {
-                values.push(zero());
-                continue;
-            }
-            let base: BigInt = match base {
-                None => net.clone(),
-                Some(of) => of.iter().map(|&part| &values[part]).sum(),
-            };
-            let (_, top, bottom) = PERCENTS[*percent];
-            let exact = Frac(&base * top, BigInt::from(bottom * 100));
-            let steps = round(&Frac(exact.0.clone(), &exact.1 * &step), case.mode)
-                .ok_or((Some(at), Some(index)))?;
-            let amount = steps * &step;
-            let exact_major = Frac(exact.0.clone(), &exact.1 * ten(case.scale));
-            push(format!("base {at} l{index}"), major(&base));
-            push(format!("exact {at} l{index}"), exact_major.clone());
-            push(format!("amount {at} l{index}"), major(&amount));
+        for index in (0..count).filter(|index| named.contains(index)) {
+            let amount = &values[at][2 + index];
+            let exact = &exacts[at][index];
+            push(format!("base {at} l{index}"), major(&bases[at][index]));
+            push(format!("exact {at} l{index}"), in_parts(exact));
+            push(format!("amount {at} l{index}"), major(amount));
             push(
                 format!("residual {at} l{index}"),
-                exact_major.add(&major(&amount).neg()),
+                in_parts(&(exact - amount * PART)),
             );
-            let total =
-                totals[index].get_or_insert_with(|| (zero(), Frac(zero(), 1.into()), zero()));
-            total.0 += &base;
-            total.1 = total.1.add(&exact_major);
-            total.2 += &amount;
-            gross += &amount;
-            values.push(amount);
+            let total = totals[index].get_or_insert_with(|| (zero(), zero(), zero()));
+            total.0 += &bases[at][index];
+            total.1 += exact;
+            total.2 += amount;
+            gross += amount;
         }
         push(format!("gross {at}"), major(&gross));
         net_all += net;
@@ -741,11 +1203,11 @@ fn oracle(case: &Case) -> Result<Figures, Refused> {
             continue;
         };
         push(format!("total base l{index}"), major(&base));
-        push(format!("total exact l{index}"), exact.clone());
+        push(format!("total exact l{index}"), in_parts(&exact));
         push(format!("total amount l{index}"), major(&amount));
         push(
             format!("total residual l{index}"),
-            exact.add(&major(&amount).neg()),
+            in_parts(&(exact - amount * PART)),
         );
     }
     let payable = match case.payable {
@@ -769,7 +1231,7 @@ fn native(case: &Case) -> Result<Figures, Refused> {
         1 => "discount".into(),
         _ => format!("l{}", at - 2),
     };
-    let mut rounding = LevyRounding::new(Level::Line)
+    let mut rounding = LevyRounding::new(case.level)
         .scale(case.scale)
         .increment(case.step);
     rounding = rounding.mode(case.mode);
@@ -779,6 +1241,19 @@ fn native(case: &Case) -> Result<Figures, Refused> {
         let mut levy = percent(&name(at + 2), PERCENTS[*percent_at].0);
         if let Some(of) = base {
             levy = levy.base(of.iter().map(|&part| name(part)));
+        }
+        if let Some(own) = case.own(at) {
+            let mut rounding = LevyRounding::new(own.level);
+            if let Some(scale) = own.scale {
+                rounding = rounding.scale(scale);
+            }
+            if let Some(increment) = own.increment {
+                rounding = rounding.increment(increment);
+            }
+            if let Some(mode) = own.mode {
+                rounding = rounding.mode(mode);
+            }
+            levy = levy.rounding(rounding);
         }
         rule = rule.levy(levy);
     }
@@ -887,27 +1362,28 @@ fn adds_up(figures: &Figures) -> bool {
     of("net").add(&of("total amount")).same(&of("gross"))
 }
 
-#[test]
-fn drawn_cases_agree_with_the_exact_calculation_and_mirror() {
-    let mut draw = Draw(0x0064_7563_6174);
-    let (mut accepted, mut line_refused, mut payable_refused) = (0, 0, 0);
-    let mut inexact = 0;
-    for at in 0..4000 {
-        let mut case = case(&mut draw);
-        let expected = oracle(&case);
+/// Draws and compares `count` cases and their mirrors: how many were accepted, refused at a
+/// line, at a levy's group, or at the document or payable, and left something over.
+fn compare(count: usize, mut draw: impl FnMut() -> Case, seen: &mut Spreads) -> [u32; 5] {
+    let mut tally = [0; 5];
+    for at in 0..count {
+        let mut case = draw();
+        let expected = oracle(&case, seen);
         let found = native(&case);
         agree(&found, &expected, at);
         match &found {
             Ok(figures) => {
-                accepted += 1;
+                tally[0] += 1;
                 assert!(adds_up(figures), "case {at}");
+                within_a_step(&case, figures, at);
                 let residual = figures
                     .iter()
                     .any(|(name, value)| name.starts_with("residual") && value.0 != 0.into());
-                inexact += i32::from(residual);
+                tally[4] += u32::from(residual);
             }
-            Err((Some(_), _)) => line_refused += 1,
-            Err((None, _)) => payable_refused += 1,
+            Err((Some(_), _)) => tally[1] += 1,
+            Err((None, Some(_))) => tally[2] += 1,
+            Err((None, None)) => tally[3] += 1,
         }
         // every mode a rule may have mirrors, so a credit is the sale negated
         for (amounts, ..) in &mut case.lines {
@@ -923,8 +1399,53 @@ fn drawn_cases_agree_with_the_exact_calculation_and_mirror() {
         });
         agree(&native(&case), &mirrored, at);
     }
+    tally
+}
+
+/// Every cell is less than its levy's step from its exact value.
+fn within_a_step(case: &Case, figures: &Figures, at: usize) {
+    for (name, value) in figures {
+        let Some((_, levy)) = name
+            .strip_prefix("residual ")
+            .and_then(|rest| rest.split_once(" l"))
+        else {
+            continue;
+        };
+        let step = case.effective(levy.parse().unwrap()).1;
+        let size = if value.0 < 0.into() {
+            -&value.0
+        } else {
+            value.0.clone()
+        };
+        assert!(
+            size * ten(case.scale) < step * &value.1,
+            "case {at}: {name}"
+        );
+    }
+}
+
+#[test]
+fn drawn_cases_agree_with_the_exact_calculation_and_mirror() {
+    let mut draw = Draw(0x0064_7563_6174);
+    let mut seen = Spreads::default();
+    let tally = compare(4000, || case(&mut draw), &mut seen);
+    assert_eq!(tally, [3534, 345, 0, 121, 1751]);
+}
+
+#[test]
+fn drawn_cases_with_every_level_and_own_roundings_agree() {
+    let mut draw = Draw(0x6c65_7679);
+    let mut seen = Spreads::default();
+    let tally = compare(6000, || spread_case(&mut draw), &mut seen);
+    assert_eq!(tally, [5056, 271, 256, 417, 3353]);
     assert_eq!(
-        (accepted, line_refused, payable_refused, inexact),
-        (3534, 345, 121, 1751)
+        seen,
+        Spreads {
+            up: 1633,
+            down: 1661,
+            tied_up: 278,
+            tied_down: 274,
+            mixed: 1231,
+        }
     );
 }
