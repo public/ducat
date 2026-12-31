@@ -531,12 +531,12 @@ impl Node {
 }
 
 impl Frac {
-    fn mul(&self, other: &Self) -> Self {
+    pub(super) fn mul(&self, other: &Self) -> Self {
         Self(&self.0 * &other.0, &self.1 * &other.1).reduced()
     }
 
     /// With a positive denominator and no common divisor.
-    fn reduced(&self) -> Self {
+    pub(super) fn reduced(&self) -> Self {
         let (mut a, mut b) = (BigInt::from(self.0.magnitude().clone()), self.1.clone());
         let negative = b < 0.into();
         if negative {

@@ -3,7 +3,8 @@
 //! of those, all exact until the levy is rounded. With exclusive
 //! prices a levy is rounded per line, per levy or over the document as it says. With inclusive
 //! prices the net is solved exactly and rounded per line, or once for the lines that name the same
-//! levies, and the tax that leaves is spread over them. Private: compiled for tests only, with the
+//! levies, and the tax that leaves is spread over them. A levy applies to a line when all its
+//! conditions hold, each a sum over the line, its consignment or the document. Private: compiled for tests only, with the
 //! `convert` feature that the rates of a document and the exact figures come from.
 //!
 //! Anything else a rule or a document can ask for is [`AssessError::Unsupported`], found before
@@ -13,7 +14,9 @@ use alloc::collections::{BTreeMap, BTreeSet};
 use alloc::string::String;
 use alloc::vec::Vec;
 
-use super::{Level, LevyRate, LevyRule, LevyRuleBuilder, Prices, RateKind};
+use super::{
+    Comparison, Condition, Level, LevyRate, LevyRule, LevyRuleBuilder, Prices, RateKind, Scope,
+};
 use crate::convert::AnyRate;
 use crate::decimal::{Decimal, parse_decimal, write_scaled};
 use crate::exact::AnyExactMoney;
@@ -91,7 +94,6 @@ impl LevyDocument {
 /// What this assessment doesn't do yet.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Unsupported {
-    Conditions,
     Bounds,
     Rates,
     Conversion,
@@ -120,6 +122,8 @@ pub enum DocumentFault {
     NoNet,
     /// A levy of the line asks for a quantity in a unit the line doesn't give.
     MissingQuantity,
+    /// A levy of the line has a condition on its consignment, and the line has none.
+    MissingConsignment,
     /// The line's amounts together and a quantity that one of its levies asks for have opposite
     /// signs.
     OppositeSigns,
@@ -173,6 +177,14 @@ pub struct LevyCell {
     residual: AnyExactMoney,
     quantities: Vec<(String, String)>,
     picks: Vec<usize>,
+    when: Vec<LevyTest>,
+}
+
+/// What one condition of a levy found.
+#[derive(Debug)]
+pub struct LevyTest {
+    met: bool,
+    compared: AnyExactMoney,
 }
 
 /// One levy over the lines that name it.
@@ -218,12 +230,19 @@ macro_rules! getters {
     };
 }
 
+getters!(LevyTest {
+    met: bool,
+    // the signed sum, whichever way it was compared
+    compared: AnyExactMoney
+});
 getters!(LevyCell {
     id: str,
     // the line's quantity in each unit the rate names, as a plain decimal
     quantities: [(String, String)],
     // the chosen part of each greatest and least, outer ones first
     picks: [usize],
+    // every condition of the levy, as written
+    when: [LevyTest],
     base: AnyMoney,
     rate: LevyRate,
     exact: AnyExactMoney,
@@ -289,6 +308,38 @@ struct CompiledLevy<'a> {
     level: Level,
     step: Int,
     mode: Rounding,
+    /// The conditions, as written: the levy applies when all of them hold.
+    when: Vec<Test>,
+}
+
+/// A condition ready to compare.
+struct Test {
+    on: Scope,
+    /// Positions among the amounts and then the levies.
+    of: Vec<usize>,
+    comparison: Comparison,
+    /// The threshold is `limit / 10^places` units of the rule's scale.
+    places: u16,
+    limit: Int,
+}
+
+/// What a condition compared, in units of the rule's scale, and whether it held.
+#[derive(Clone)]
+struct Outcome {
+    met: bool,
+    compared: Int,
+}
+
+/// What the conditions on consignments and the document share between the lines, each worked
+/// out once. A name's sum is asked for only once that levy is wholly rounded.
+struct Shared<'a> {
+    /// The lines of each consignment, and all of them.
+    consignments: BTreeMap<&'a str, Vec<usize>>,
+    all: Vec<usize>,
+    /// What a name adds up to over a consignment, or over the document.
+    sums: BTreeMap<(usize, Option<&'a str>), Int>,
+    /// What a condition of a levy found, by the levy, the condition and the consignment.
+    outcomes: BTreeMap<(usize, usize, Option<&'a str>), Outcome>,
 }
 
 /// A rate ready to evaluate, in units of the rule's scale.
@@ -320,6 +371,7 @@ struct Read<'a> {
     named: BTreeSet<usize>,
     /// The ids of the levies as the line lists them, for the position of a fault.
     listed: &'a [String],
+    consignment: Option<&'a str>,
     quantities: BTreeMap<&'a str, Quantity>,
 }
 
@@ -332,6 +384,9 @@ struct Figure {
     exact: Ratio,
     amount: Int,
     picks: Vec<usize>,
+    /// Whether every condition holds.
+    met: bool,
+    when: Vec<Outcome>,
 }
 
 /// What inclusive prices make of one set of levies, whatever the price.
@@ -363,14 +418,15 @@ struct Sum {
 fn gate(rule: &LevyRuleBuilder, document: &LevyDocument) -> Option<Unsupported> {
     let mut converts = false;
     for levy in &rule.levies {
-        if !levy.when.is_empty() {
-            return Some(Unsupported::Conditions);
-        }
         if levy.min.is_some() || levy.max.is_some() {
             return Some(Unsupported::Bounds);
         }
-        // an amount per unit in another currency needs an exchange rate
-        converts |= writes_another(&levy.rate, rule.currency);
+        // an amount per unit or a threshold in another currency needs an exchange rate
+        converts |= writes_another(&levy.rate, rule.currency)
+            || levy
+                .when
+                .iter()
+                .any(|condition| condition.currency.as_str() != rule.currency.as_str());
     }
     if converts {
         return Some(Unsupported::Conversion);
@@ -414,6 +470,12 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
             // `build` has checked that every name is an amount or an earlier levy
             Some(names) => names.iter().map(|name| positions[name.as_str()]).collect(),
         };
+        // `build` has checked these names as it has the base's
+        let when = levy
+            .when
+            .iter()
+            .map(|condition| test(condition, scale, &positions))
+            .collect();
         positions.insert(&levy.id, amounts.len() + levies.len());
         // a levy's rounding replaces the whole of the rule's, its defaults too
         let (level, step, mode) = match levy.rounding {
@@ -440,6 +502,7 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
             level,
             step,
             mode,
+            when,
         });
     }
     Ok(Compiled {
@@ -451,6 +514,37 @@ fn compile(rule: &LevyRuleBuilder) -> Result<Compiled<'_>, AssessError> {
         amounts,
         levies,
     })
+}
+
+fn test(condition: &Condition, scale: u16, positions: &BTreeMap<&str, usize>) -> Test {
+    Test {
+        on: condition.on,
+        of: condition
+            .of
+            .iter()
+            .map(|name| positions[name.as_str()])
+            .collect(),
+        comparison: condition.comparison,
+        places: condition.threshold.scale,
+        limit: condition.threshold.digits.mul_pow10(u32::from(scale)),
+    }
+}
+
+impl Test {
+    /// The magnitude of `compared` against the threshold, exactly.
+    fn compare(&self, compared: Int) -> Outcome {
+        let side = compared
+            .abs()
+            .mul_pow10(u32::from(self.places))
+            .cmp(&self.limit);
+        let met = match self.comparison {
+            Comparison::AtLeast => side.is_ge(),
+            Comparison::Over => side.is_gt(),
+            Comparison::UpTo => side.is_le(),
+            Comparison::Below => side.is_lt(),
+        };
+        Outcome { met, compared }
+    }
 }
 
 /// The units a rate names: each once, in the order written, and where each is.
@@ -659,12 +753,19 @@ impl Compiled<'_> {
                 if needed.iter().any(|unit| !quantities.contains_key(unit)) {
                     return Err(fault(DocumentFault::MissingQuantity));
                 }
+                let when = &self.levies[levy].when;
+                if line.consignment.is_none()
+                    && when.iter().any(|test| test.on == Scope::Consignment)
+                {
+                    return Err(fault(DocumentFault::MissingConsignment));
+                }
             }
             read.push(Read {
                 id: &line.id,
                 amounts,
                 named,
                 listed: &line.levies,
+                consignment: line.consignment.as_deref(),
                 quantities,
             });
         }
@@ -691,7 +792,8 @@ impl Compiled<'_> {
 
     /// Every levy that a line names, rounded: in the order of the lines, then the rule's. Each
     /// levy is wholly rounded before the next, and those rounded over the document come last.
-    fn figures(&self, lines: &[Read<'_>]) -> Result<Vec<Figure>, AssessError> {
+    fn figures<'a>(&self, lines: &[Read<'a>]) -> Result<Vec<Figure>, AssessError> {
+        let mut shared = Shared::new(lines);
         let mut figures = Vec::new();
         // for each levy, its figures; where each line's begin
         let mut naming: Vec<Vec<usize>> = self.levies.iter().map(|_| Vec::new()).collect();
@@ -707,6 +809,8 @@ impl Compiled<'_> {
                     exact: Ratio::ZERO,
                     amount: Int::ZERO,
                     picks: Vec::new(),
+                    met: true,
+                    when: Vec::new(),
                 });
             }
         }
@@ -718,7 +822,7 @@ impl Compiled<'_> {
             }
             let group = &naming[index];
             for &at in group {
-                self.figure_out(lines, &starts, &mut figures, at)?;
+                self.figure_out(lines, &starts, &mut figures, &mut shared, at)?;
             }
             let fails = |line| {
                 move |error| AssessError::Calculation {
@@ -746,7 +850,7 @@ impl Compiled<'_> {
         for (index, levy) in self.levies.iter().enumerate() {
             if levy.level == Level::Document {
                 for &at in &naming[index] {
-                    self.figure_out(lines, &starts, &mut figures, at)?;
+                    self.figure_out(lines, &starts, &mut figures, &mut shared, at)?;
                 }
             }
         }
@@ -758,13 +862,88 @@ impl Compiled<'_> {
         Ok(figures)
     }
 
-    /// The base and exact value of the figure at `at`, from the amounts of its line and the
-    /// levies before it as they were rounded.
-    fn figure_out(
+    /// What `name`, an amount or an earlier levy as it was rounded, adds up to over the lines
+    /// `members`.
+    fn sum_over(
         &self,
+        name: usize,
+        members: &[usize],
         lines: &[Read<'_>],
         starts: &[usize],
+        figures: &[Figure],
+    ) -> Int {
+        members.iter().fold(Int::ZERO, |sum, &line| {
+            if name < self.amounts.len() {
+                return &sum + &lines[line].amounts[name];
+            }
+            let own = &figures[starts[line]..starts[line + 1]];
+            // a levy the line doesn't name is zero
+            match own.binary_search_by_key(&(name - self.amounts.len()), |figure| figure.levy) {
+                Ok(found) => &sum + &own[found].amount,
+                Err(_) => sum,
+            }
+        })
+    }
+
+    /// What each condition of the levy of the figure at `at` finds: all of them, whether or not
+    /// an earlier one failed.
+    fn outcomes<'a>(
+        &self,
+        lines: &[Read<'a>],
+        starts: &[usize],
+        figures: &[Figure],
+        shared: &mut Shared<'a>,
+        at: usize,
+    ) -> Vec<Outcome> {
+        let Figure { line, levy, .. } = figures[at];
+        let tests = &self.levies[levy].when;
+        tests
+            .iter()
+            .enumerate()
+            .map(|(index, test)| {
+                let consignment = match test.on {
+                    Scope::Line => {
+                        let compared = test.of.iter().fold(Int::ZERO, |sum, &name| {
+                            &sum + &self.sum_over(name, &[line], lines, starts, figures)
+                        });
+                        return test.compare(compared);
+                    }
+                    // `read` has found it there
+                    Scope::Consignment => lines[line].consignment,
+                    Scope::Document => None,
+                };
+                if let Some(found) = shared.outcomes.get(&(levy, index, consignment)) {
+                    return found.clone();
+                }
+                let members = match consignment {
+                    Some(consignment) => &shared.consignments[consignment],
+                    None => &shared.all,
+                };
+                let compared = test.of.iter().fold(Int::ZERO, |sum, &name| {
+                    let part = shared
+                        .sums
+                        .entry((name, consignment))
+                        .or_insert_with(|| self.sum_over(name, members, lines, starts, figures));
+                    &sum + part
+                });
+                let outcome = test.compare(compared);
+                shared
+                    .outcomes
+                    .insert((levy, index, consignment), outcome.clone());
+                outcome
+            })
+            .collect()
+    }
+
+    /// The base and exact value of the figure at `at`, from the amounts of its line and the
+    /// levies before it as they were rounded, and what its conditions find. A levy that doesn't
+    /// apply is zero, and its rate isn't evaluated.
+    fn figure_out<'a>(
+        &self,
+        lines: &[Read<'a>],
+        starts: &[usize],
         figures: &mut [Figure],
+        shared: &mut Shared<'a>,
         at: usize,
     ) -> Result<(), AssessError> {
         let Figure { line, levy, .. } = figures[at];
@@ -781,19 +960,25 @@ impl Compiled<'_> {
                 base = &base + &own[found].amount;
             }
         }
+        figures[at].base = base.clone();
+        let when = self.outcomes(lines, starts, figures, shared, at);
+        figures[at].met = when.iter().all(|outcome| outcome.met);
+        figures[at].when = when;
+        if !figures[at].met {
+            return Ok(());
+        }
         let compiled = &self.levies[levy];
         let read = &lines[line];
         let mut picks = Vec::new();
         figures[at].exact = compiled
             .tree
             .evaluate(
-                &Ratio::new(base.clone(), 1)?,
+                &Ratio::new(base, 1)?,
                 &compiled.quantities(read),
                 &mut picks,
             )
             .ok_or_else(|| read.fault(DocumentFault::MixedSigns, line, compiled.id))?;
         figures[at].picks = picks;
-        figures[at].base = base;
         Ok(())
     }
 
@@ -916,6 +1101,8 @@ impl Compiled<'_> {
                     },
                     amount: Int::ZERO,
                     picks: Vec::new(),
+                    met: true,
+                    when: Vec::new(),
                 });
             }
             left.push(price);
@@ -998,19 +1185,34 @@ impl Compiled<'_> {
                 exact: self.major(&figure.exact)?,
                 amount: self.money(figure.amount.clone())?,
                 residual: self.major(&residual)?,
+                // no quantity was taxed if the levy doesn't apply
                 quantities: levy
                     .units
                     .iter()
+                    .filter(|_| figure.met)
                     .map(|&unit| (unit.into(), line.quantities[unit].written()))
                     .collect(),
                 picks: figure.picks.clone(),
+                when: figure
+                    .when
+                    .iter()
+                    .map(|outcome| {
+                        Ok(LevyTest {
+                            met: outcome.met,
+                            compared: self.major(&Ratio::new(outcome.compared.clone(), 1)?)?,
+                        })
+                    })
+                    .collect::<Result<_, Error>>()?,
             });
             let sum = sums[figure.levy].get_or_insert(Sum {
                 base: Int::ZERO,
                 exact: BTreeMap::new(),
                 amount: Int::ZERO,
             });
-            sum.base = &sum.base + &figure.base;
+            // a base that wasn't taxed is left out of the total
+            if figure.met {
+                sum.base = &sum.base + &figure.base;
+            }
             let same = sum.exact.entry(figure.exact.denom().clone());
             let same = same.or_insert(Int::ZERO);
             *same = &*same + figure.exact.numer();
@@ -1025,6 +1227,23 @@ impl Compiled<'_> {
             gross: self.money(gross.clone())?,
         };
         Ok((assessed, gross))
+    }
+}
+
+impl<'a> Shared<'a> {
+    fn new(lines: &[Read<'a>]) -> Self {
+        let mut consignments: BTreeMap<&str, Vec<usize>> = BTreeMap::new();
+        for (at, line) in lines.iter().enumerate() {
+            if let Some(consignment) = line.consignment {
+                consignments.entry(consignment).or_default().push(at);
+            }
+        }
+        Self {
+            consignments,
+            all: (0..lines.len()).collect(),
+            sums: BTreeMap::new(),
+            outcomes: BTreeMap::new(),
+        }
     }
 }
 

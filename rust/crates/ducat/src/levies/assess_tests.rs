@@ -30,7 +30,11 @@ fn covered(rule: &Value, document: &Value) -> bool {
     let plain_levy = |levy: &Value| {
         !converts(&levy["rate"], currency)
             && ["min", "max"].iter().all(|key| levy.get(key).is_none())
-            && levy["when"].as_array().is_none_or(Vec::is_empty)
+            && levy["when"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .all(|condition| condition["amount"]["currency"] == currency)
     };
     // either kind of prices: a rule that builds has one of the two
     rule["levies"]
@@ -145,27 +149,26 @@ fn every_covered_row_is_matched_and_no_other_is_computed() {
     assert_eq!(
         matched,
         of(&[
-            ("assess", "ok", 523),
-            ("assess", "range", 36),
+            ("assess", "ok", 667),
+            ("assess", "range", 40),
             ("assess", "rounding", 10),
             ("reader", "range", 1),
             ("reader", "type", 13),
             ("build", "range", 1),
         ])
     );
-    assert_eq!(matched.values().sum::<u32>(), 584);
-    assert_eq!(left.values().sum::<u32>(), 928);
+    assert_eq!(matched.values().sum::<u32>(), 732);
+    assert_eq!(left.values().sum::<u32>(), 780);
     // Every row left out, by why:
     // - "unsupported": the gate of the typed assessment refused it
     // - "unread": it has `rates`, which this slice doesn't decode. See `unread_rates`.
     assert_eq!(
         left,
         of(&[
-            ("unsupported", "Conditions", 321),
-            ("unsupported", "Bounds", 189),
-            ("unsupported", "Conversion", 5),
-            ("unread", "unsupported rule", 333),
-            ("unread", "rates listed", 75),
+            ("unsupported", "Bounds", 356),
+            ("unsupported", "Conversion", 11),
+            ("unread", "unsupported rule", 295),
+            ("unread", "rates listed", 113),
             ("unread", "rates, not a list", 2),
             ("unread", "empty rates, foreign amount", 1),
             ("unread", "empty rates only", 2),
@@ -507,10 +510,12 @@ fn what_is_not_ported_is_refused_before_the_document_is_read() {
             );
         }
     }
-    let condition = Condition::new(Scope::Line, ["price"], Comparison::Over, "1", eur()).unwrap();
+    // a threshold in another currency, after one in the rule's
+    let over =
+        |currency| Condition::new(Scope::Line, ["price"], Comparison::Over, "1", currency).unwrap();
     gated(
-        builder().levy(one().when(condition)),
-        Unsupported::Conditions,
+        builder().levy(one().when(over(eur())).when(over(usd()))),
+        Unsupported::Conversion,
     );
     let bound = || Bound::new(Scope::Line, "1", None).unwrap();
     gated(builder().levy(one().min(bound())), Unsupported::Bounds);
@@ -2183,3 +2188,7 @@ fn drawn_inclusive_cases_agree_with_the_exact_calculation_and_mirror() {
 // --- rates of amounts per unit, sums, greatest and least ----------------------------------------
 
 mod rates;
+
+// --- conditions ----------------------------------------------------------------------------------
+
+mod conditions;

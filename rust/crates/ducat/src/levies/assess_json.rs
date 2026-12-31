@@ -123,6 +123,22 @@ pub(super) fn written(assessment: &Assessment) -> Value {
                 .iter()
                 .map(|cell| {
                     let mut decided = Map::new();
+                    if !cell.when().is_empty() {
+                        let when: Vec<Value> = cell
+                            .when()
+                            .iter()
+                            .map(|test| {
+                                json!({
+                                    "met": test.met(),
+                                    "compared": {
+                                        "amount": exact(test.compared()),
+                                        "currency": test.compared().currency().as_str(),
+                                    },
+                                })
+                            })
+                            .collect();
+                        decided.insert("when".into(), Value::Array(when));
+                    }
                     if !cell.picks().is_empty() {
                         decided.insert("picks".into(), json!(cell.picks()));
                     }
